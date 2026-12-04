@@ -2203,9 +2203,28 @@ final class AppModel {
                 activeEndpointId: id
             )
             agentConfig = try await api.setAgentConfig(input)
+            if let h = agentConfig?.defaultHeadless {
+                UserDefaults.standard.set(h, forKey: HollowPrefs.agentHeadless)
+            }
             agentConfigHealth = nil
         } catch {
             report(error, doing: "select active agent endpoint")
+        }
+    }
+
+    func setDefaultAgentHeadless(_ enabled: Bool) async {
+        UserDefaults.standard.set(enabled, forKey: HollowPrefs.agentHeadless)
+        guard let api = server.api else { return }
+        do {
+            agentConfig = try await api.setAgentConfig(AgentConfigInput(defaultHeadless: enabled))
+            banner = Banner(
+                level: .success,
+                text: enabled
+                    ? "Agent tasks will now launch headless by default."
+                    : "Agent tasks will now open visible browser windows by default."
+            )
+        } catch {
+            report(error, doing: "update headless default")
         }
     }
 
@@ -2235,7 +2254,8 @@ final class AppModel {
         closureTier: String? = nil,
         inputRealism: String? = nil,
         proofs: [ProofSpecInputModel]? = nil,
-        humanTimeoutSecs: Int? = nil
+        humanTimeoutSecs: Int? = nil,
+        headless: Bool? = nil
     ) async {
         guard let api = server.api else {
             banner = Banner(level: .failure, text: "hollow-api is not connected — start the server from the Server tab.")
@@ -2262,7 +2282,8 @@ final class AppModel {
                 requireActionApproval: autoApprove ? false : requireActionApproval,
                 autoApprove: autoApprove,
                 targetTabId: targetTabId,
-                humanTimeoutSecs: timeout
+                humanTimeoutSecs: timeout,
+                headless: headless
             )
             let created = try await api.startTask(profileId: profileId, spec: spec)
             if let i = agentTasks.firstIndex(where: { $0.id == created.id }) {

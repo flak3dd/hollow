@@ -332,6 +332,12 @@ nonisolated struct APIClient: Sendable {
     func cancelOrchestration(id: String) async throws -> OrchestrationDetail {
         try await send("/agent/orchestrate/\(id)/cancel", "POST")
     }
+    func steerOrchestration(id: String, note: String) async throws -> OrchestrationDetail {
+        try await send("/agent/orchestrate/\(id)/steer", "POST", body: encoder.encode(SteerOrchestrationRequest(note: note)))
+    }
+    func deleteOrchestration(id: String) async throws {
+        _ = try await raw("/agent/orchestrate/\(id)", "DELETE")
+    }
     func listAgentActivity(limit: Int = 120) async throws -> [AgentActivityItem] {
         try await send("/agent/activity?limit=\(limit)", "GET")
     }

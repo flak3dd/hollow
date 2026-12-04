@@ -155,6 +155,8 @@ pub struct ScheduleSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_steps: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub headless: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idempotency_key: Option<String>,
 }
 
@@ -588,6 +590,7 @@ impl ScheduleCoordinator {
                         task: schedule.spec.task.clone(),
                         url: schedule.spec.positions.first().map(|p| p.url.clone()),
                         max_steps: schedule.spec.max_steps,
+                        headless: schedule.spec.headless,
                         idempotency_key: Some(format!("sched:{}:{}", schedule.id, now_unix)),
                         ..Default::default()
                     },

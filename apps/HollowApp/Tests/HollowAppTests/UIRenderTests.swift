@@ -3490,6 +3490,155 @@ struct UIRenderTests {
             )
             #expect(try sampledColorCount(tabImg) > 25)
         }
+
+        let launcherImg = try capture(
+            TeamRunLauncherSheet(
+                model: model,
+                initialSeed: TeamRunStarterTemplate.presets.first?.seed,
+                onLaunched: { _, _ in },
+                onDismiss: {}
+            )
+            .environment(\.colorScheme, .dark),
+            width: 680, height: 640
+        )
+        #expect(try sampledColorCount(launcherImg) > 25)
+
+        let workbenchImg = try capture(
+            TeamRunProcessReviewView(
+                model: model,
+                initialRun: model.orchestrationRuns[0],
+                loadingTaskId: nil,
+                onInspectBrowserTask: { _, _ in },
+                onDismiss: {}
+            )
+            .background(Palette.panel)
+            .environment(\.colorScheme, .dark),
+            width: 820, height: 680
+        )
+        #expect(try sampledColorCount(workbenchImg) > 25)
+
+        // Render Unified Run Inspector Drawer, Headless Ticker Strip, and Global Floating Capsule
+        let drawerImg = try capture(
+            UnifiedRunInspectorDrawer(
+                model: model,
+                item: .teamRun(model.orchestrationRuns[0]),
+                onSelectItem: { _ in },
+                onOpenFullReview: { _ in },
+                onClose: {}
+            )
+            .background(Palette.panel)
+            .environment(\.colorScheme, .dark),
+            width: 420, height: 680
+        )
+        #expect(try sampledColorCount(drawerImg) > 25)
+
+        let decoder = HollowWireCoding.makeDecoder()
+        let liveHeadlessTask = try decoder.decode(
+            AgentTaskView.self,
+            from: Data("""
+            {
+              "id": "task-live-headless",
+              "profile_id": "p-1",
+              "state": "running",
+              "task": "Verify live dashboard metrics invisibly",
+              "steps": [],
+              "result": null,
+              "error": null,
+              "human_gate": null,
+              "proof_results": [],
+              "headless": true,
+              "created_at": "2026-12-04T08:00:00Z",
+              "updated_at": "2026-12-04T08:00:01Z"
+            }
+            """.utf8)
+        )
+        model.replaceAgentTask(liveHeadlessTask)
+
+        let tickerImg = try capture(
+            HeadlessLiveTickerStrip(
+                task: liveHeadlessTask,
+                mirrorFrame: nil,
+                steerInput: .constant(""),
+                onExpandViewport: {},
+                onShowWindow: {},
+                onSteer: { _ in },
+                onStop: {}
+            )
+            .padding(16)
+            .background(Palette.base)
+            .environment(\.colorScheme, .dark),
+            width: 780, height: 120
+        )
+        #expect(try sampledColorCount(tickerImg) > 20)
+
+        let capsuleImg = try capture(
+            AgentLiveCapsuleOverlay(
+                model: model,
+                currentNav: .overview,
+                onOpenAgents: {},
+                onOpenProfile: { _ in }
+            )
+            .background(Palette.base)
+            .environment(\.colorScheme, .dark),
+            width: 520, height: 120
+        )
+        #expect(try sampledColorCount(capsuleImg) > 20)
+        await Task.yield()
+    }
+
+    @Test @MainActor
+    func structuredAgentVerdictViewRendersMarkdownTableAndWorkspaceFindings() async throws {
+        let workspace = TaskWorkspaceModel(
+            taskId: "t_verdict",
+            profileId: "default",
+            goal: "Compare pricing across stores",
+            milestones: [WorkspaceMilestoneModel(label: "Gather prices", done: true)],
+            entities: [
+                WorkspaceEntityModel(
+                    key: "Shipping",
+                    value: "Free 2-day delivery",
+                    sourceUrl: "https://example.com/shipping",
+                    rawQuote: "Free 2-day delivery",
+                    verified: true
+                ),
+            ],
+            updatedAt: "2026-12-04T08:00:00Z"
+        )
+        let proofs = [
+            ProofResultModel(passed: true, detail: "url_contains: example.com"),
+        ]
+        let sampleVerdict = """
+        ### Verdict
+        Found a lower price at **B&H Photo** ($949 USD) compared with the Apple Store ($999 USD).
+
+        ### Key Findings & Evidence
+        - **Cheapest Option**: $949 USD at B&H Photo
+        - **Warranty**: Standard 1-year limited warranty included
+
+        | Store | Price | Availability |
+        | --- | --- | --- |
+        | Apple Store | $999 | In Stock |
+        | B&H Photo | $949 | In Stock |
+        """
+
+        for (name, scheme) in [("verdict-dark.png", ColorScheme.dark), ("verdict-light.png", ColorScheme.light)] {
+            let appearance: NSAppearance.Name = scheme == .dark ? .darkAqua : .aqua
+            let view = StructuredAgentVerdictView(
+                title: "Final Verdict",
+                promptGoal: "Compare pricing across stores",
+                rawText: sampleVerdict,
+                isError: false,
+                workspace: workspace,
+                proofResults: proofs
+            )
+            .padding(16)
+            .background(Palette.base)
+            .environment(\.colorScheme, scheme)
+
+            let img = try capture(view, width: 640, height: 420, appearance: appearance)
+            #expect(try sampledColorCount(img) > 20)
+            try saveIfRequested(img, name: name)
+        }
         await Task.yield()
     }
 

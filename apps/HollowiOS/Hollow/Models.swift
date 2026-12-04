@@ -362,6 +362,7 @@ nonisolated struct AgentTaskSpec: Codable, Sendable {
     var closureTier: String? = nil
     var inputRealism: String? = nil
     var outputFormat: String? = nil
+    var headless: Bool? = nil
 }
 
 nonisolated struct AgentAction: Codable, Hashable, Sendable {
@@ -495,6 +496,7 @@ nonisolated struct AgentTaskView: Codable, Identifiable, Hashable, Sendable {
     var humanGate: HumanGate? = nil
     var pendingApproval: PendingApproval? = nil
     var autoApprove: Bool = false
+    var headless: Bool = false
     var usage: TaskUsage? = nil
     var recalledMemories: [String] = []
     var matchedSkills: [String] = []
@@ -515,6 +517,7 @@ nonisolated struct AgentTaskView: Codable, Identifiable, Hashable, Sendable {
         humanGate: HumanGate? = nil,
         pendingApproval: PendingApproval? = nil,
         autoApprove: Bool = false,
+        headless: Bool = false,
         ledger: TaskLedger? = nil,
         createdAt: String,
         updatedAt: String
@@ -530,6 +533,7 @@ nonisolated struct AgentTaskView: Codable, Identifiable, Hashable, Sendable {
         self.humanGate = humanGate
         self.pendingApproval = pendingApproval
         self.autoApprove = autoApprove
+        self.headless = headless
         self.ledger = ledger
         self.createdAt = createdAt
         self.updatedAt = updatedAt
@@ -552,6 +556,7 @@ nonisolated struct AgentTaskView: Codable, Identifiable, Hashable, Sendable {
         humanGate = try? c.decodeIfPresent(HumanGate.self, forKey: .humanGate)
         pendingApproval = try? c.decodeIfPresent(PendingApproval.self, forKey: .pendingApproval)
         autoApprove = try c.decodeIfPresent(Bool.self, forKey: .autoApprove) ?? false
+        headless = try c.decodeIfPresent(Bool.self, forKey: .headless) ?? false
         usage = try? c.decodeIfPresent(TaskUsage.self, forKey: .usage)
         recalledMemories = (try? c.decodeIfPresent([String].self, forKey: .recalledMemories)) ?? []
         matchedSkills = (try? c.decodeIfPresent([String].self, forKey: .matchedSkills)) ?? []
@@ -1324,14 +1329,42 @@ nonisolated struct OrchestrationWorkerArtifact: Codable, Hashable, Sendable {
     var blockers: [String] = []
 
     var dispatchedBrowserTaskId: String? {
-        for claim in claims {
-            guard let obj = claim.objectValue else { continue }
-            let key = obj["key"]?.stringValue
-            if key == "browser_task_id" || key == "browserTaskId" {
-                if let val = obj["value"]?.stringValue, !val.isEmpty { return val }
+        allDispatchedBrowserTasks.first?.taskId
+    }
+
+    var allDispatchedBrowserTasks: [(taskId: String, profileId: String?)] {
+        var seen = Set<String>()
+        var out: [(taskId: String, profileId: String?)] = []
+        for act in proposedActions {
+            if let obj = act.objectValue,
+               let tid = obj["dispatched_browser_task_id"]?.stringValue
+                ?? obj["dispatchedBrowserTaskId"]?.stringValue,
+               !tid.isEmpty,
+               seen.insert(tid).inserted
+            {
+                let pid = obj["profile_id"]?.stringValue ?? obj["profileId"]?.stringValue
+                out.append((tid, pid))
             }
         }
-        return nil
+        for claim in claims {
+            guard let obj = claim.objectValue else { continue }
+            let key = obj["key"]?.stringValue ?? ""
+            if key == "browser_task_id" || key == "browserTaskId" {
+                if let val = obj["value"]?.stringValue, !val.isEmpty, seen.insert(val).inserted {
+                    out.append((val, nil))
+                }
+            } else if key == "browser_observation" || key.hasPrefix("profile_observation:") {
+                if let valObj = obj["value"]?.objectValue,
+                   let tid = valObj["browser_task_id"]?.stringValue ?? valObj["browserTaskId"]?.stringValue,
+                   !tid.isEmpty,
+                   seen.insert(tid).inserted
+                {
+                    let pid = valObj["profile_id"]?.stringValue ?? valObj["profileId"]?.stringValue
+                    out.append((tid, pid))
+                }
+            }
+        }
+        return out
     }
 
     init(from decoder: Decoder) throws {
@@ -1399,6 +1432,33 @@ nonisolated struct OrchestrationRun: Codable, Identifiable, Hashable, Sendable {
     var updatedAt: String = ""
 
     var isLive: Bool { state == "running" || state == "queued" }
+
+    var inferredTopology: OrchestrationTopologyOption {
+        let ids = Set(planDag.map(\.id))
+        if ids.contains("subtask_blinded_a") || ids.contains("subtask_devils_advocate") {
+            return .adversarialDebate
+        }
+        if ids.contains("subtask_arbiter_matrix") || ids.contains(where: { $0.hasPrefix("subtask_operate_") }) {
+            return .parallelProfiles
+        }
+        if !ids.isEmpty && !ids.contains("subtask_build") {
+            return .researchVerify
+        }
+        return .hierarchicalDag
+    }
+
+    var inferredTopologyLabel: String { inferredTopology.title }
+
+    var allDispatchedBrowserTasks: [(taskId: String, profileId: String?)] {
+        var seen = Set<String>()
+        var out: [(taskId: String, profileId: String?)] = []
+        for art in artifacts {
+            for item in art.allDispatchedBrowserTasks where seen.insert(item.taskId).inserted {
+                out.append(item)
+            }
+        }
+        return out
+    }
 
     init(
         id: String,
@@ -1509,6 +1569,8 @@ nonisolated struct ProactiveFireResponse: Codable, Sendable {
 
 nonisolated struct OrchestrateRequest: Codable, Sendable {
     var profileId: String?
+    var profileIds: [String]? = nil
+    var topology: String? = nil
     var goal: String
     var url: String? = nil
     var doneCriteria: String? = nil
@@ -1516,5 +1578,38 @@ nonisolated struct OrchestrateRequest: Codable, Sendable {
     var maxSteps: Int? = nil
     var maxTokens: Int = 24000
     var executeBrowser: Bool = false
+    var headless: Bool? = nil
+    var awaitBrowser: Bool? = nil
     var background: Bool = true
+}
+
+nonisolated struct SteerOrchestrationRequest: Codable, Sendable {
+    var note: String
+}
+
+nonisolated enum OrchestrationTopologyOption: String, Codable, CaseIterable, Identifiable, Sendable {
+    case hierarchicalDag = "hierarchical_dag"
+    case parallelProfiles = "parallel_profiles"
+    case adversarialDebate = "adversarial_debate"
+    case researchVerify = "research_verify"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .hierarchicalDag: "Pipeline DAG"
+        case .parallelProfiles: "Parallel Profiles"
+        case .adversarialDebate: "Adversarial Debate"
+        case .researchVerify: "Research & Verify"
+        }
+    }
+
+    var summary: String {
+        switch self {
+        case .hierarchicalDag: "Researcher → Builder → Operator → Critic"
+        case .parallelProfiles: "Disjoint N-profile fan-out + Arbiter synthesis"
+        case .adversarialDebate: "Blinded dual drafts + Devil's Advocate + Arbiter"
+        case .researchVerify: "Fast low-token Researcher → Critic loop"
+        }
+    }
 }

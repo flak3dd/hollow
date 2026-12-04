@@ -35,4 +35,57 @@ struct AppearanceModeTests {
         #expect(AppearanceMode.from("dark") == .dark)
         #expect(AppearanceMode.light.colorScheme == .light)
     }
+
+    @Test("applySelection and resolvedColorScheme keep Preferences and legacy toggles in sync")
+    func applySelectionAndResolution() {
+        let (defaults, name) = scratchDefaults()
+        defer { defaults.removePersistentDomain(forName: name) }
+
+        #expect(
+            AppearanceMode.resolvedColorScheme(
+                appearanceModeRaw: AppearanceMode.system.rawValue,
+                lightSchemePref: false,
+                systemScheme: .light,
+                defaults: defaults
+            ) == .light
+        )
+
+        // Explicit light selection
+        AppearanceMode.applySelection(.light, in: defaults)
+        #expect(defaults.string(forKey: HollowPrefs.appearanceMode) == "light")
+        #expect(defaults.bool(forKey: HollowPrefs.lightColorScheme) == true)
+        #expect(
+            AppearanceMode.resolvedColorScheme(
+                appearanceModeRaw: "light",
+                lightSchemePref: true,
+                systemScheme: .dark,
+                defaults: defaults
+            ) == .light
+        )
+
+        // Explicit dark selection
+        AppearanceMode.applySelection(.dark, in: defaults)
+        #expect(defaults.string(forKey: HollowPrefs.appearanceMode) == "dark")
+        #expect(defaults.bool(forKey: HollowPrefs.lightColorScheme) == false)
+        #expect(
+            AppearanceMode.resolvedColorScheme(
+                appearanceModeRaw: "dark",
+                lightSchemePref: false,
+                systemScheme: .light,
+                defaults: defaults
+            ) == .dark
+        )
+
+        // System clears explicit override
+        AppearanceMode.applySelection(.system, in: defaults)
+        #expect(defaults.object(forKey: HollowPrefs.lightColorScheme) == nil)
+        #expect(
+            AppearanceMode.resolvedColorScheme(
+                appearanceModeRaw: "system",
+                lightSchemePref: false,
+                systemScheme: .light,
+                defaults: defaults
+            ) == .light
+        )
+    }
 }

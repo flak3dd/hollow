@@ -409,10 +409,17 @@ fn router_with_schedules(
             "/agent/orchestrate",
             get(list_orchestrations_http).post(start_orchestration_http),
         )
-        .route("/agent/orchestrate/{id}", get(get_orchestration_http))
+        .route(
+            "/agent/orchestrate/{id}",
+            get(get_orchestration_http).delete(delete_orchestration_http),
+        )
         .route(
             "/agent/orchestrate/{id}/cancel",
             post(cancel_orchestration_http),
+        )
+        .route(
+            "/agent/orchestrate/{id}/steer",
+            post(steer_orchestration_http),
         )
         .route("/agent/recipes", get(list_recipes).post(upsert_recipe))
         .route("/agent/recipes/{id}", get(get_recipe).delete(delete_recipe))
@@ -4524,6 +4531,24 @@ async fn get_orchestration_http(State(s): State<AppState>, Path(id): Path<String
 async fn cancel_orchestration_http(State(s): State<AppState>, Path(id): Path<String>) -> Response {
     match s.orchestrator.cancel(&id).await {
         Ok(detail) => Json(detail).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn steer_orchestration_http(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+    Json(req): Json<crate::orchestrator::SteerOrchestrationRequest>,
+) -> Response {
+    match s.orchestrator.steer(&id, &req.note).await {
+        Ok(detail) => Json(detail).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn delete_orchestration_http(State(s): State<AppState>, Path(id): Path<String>) -> Response {
+    match s.orchestrator.delete(&id).await {
+        Ok(()) => Json(serde_json::json!({ "deleted": true, "id": id })).into_response(),
         Err(e) => e.into_response(),
     }
 }

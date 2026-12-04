@@ -107,6 +107,9 @@ pub struct AgentConfig {
         skip_serializing_if = "Option::is_none"
     )]
     pub cost_per_1m_output_usd: Option<f64>,
+    /// Launch agent browser tasks headlessly (`--headless=new`, no visible window) by default.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub default_headless: bool,
 }
 
 impl Default for AgentConfig {
@@ -136,6 +139,7 @@ impl Default for AgentConfig {
             context_window_tokens: None,
             cost_per_1m_input_usd: None,
             cost_per_1m_output_usd: None,
+            default_headless: false,
         }
     }
 }
@@ -217,7 +221,9 @@ impl AgentConfig {
         }
         self.endpoints.retain(|e| !e.id.trim().is_empty());
         if self.endpoints.is_empty() {
+            let preserve_headless = self.default_headless;
             *self = Self::default();
+            self.default_headless = preserve_headless;
             return;
         }
         let active_ok = self
@@ -273,6 +279,11 @@ impl AgentConfig {
         }
         if let Ok(v) = std::env::var("HOLLOW_AGENT_API_KEY") {
             self.api_key = (!v.trim().is_empty()).then(|| v.trim().to_string());
+        }
+        if let Ok(v) = std::env::var("HOLLOW_AGENT_HEADLESS") {
+            if matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on") {
+                self.default_headless = true;
+            }
         }
     }
 
@@ -417,6 +428,7 @@ impl AgentConfig {
             context_window_tokens: self.context_window_tokens,
             cost_per_1m_input_usd: self.cost_per_1m_input_usd,
             cost_per_1m_output_usd: self.cost_per_1m_output_usd,
+            default_headless: self.default_headless,
         }
     }
 }
@@ -465,6 +477,8 @@ pub struct AgentConfigView {
     pub cost_per_1m_input_usd: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost_per_1m_output_usd: Option<f64>,
+    #[serde(default)]
+    pub default_headless: bool,
 }
 
 /// Lightweight liveness probe result for the active OpenAI-compatible model endpoint.
@@ -511,6 +525,8 @@ pub struct LocalEndpointInput {
         skip_serializing_if = "Option::is_none"
     )]
     pub cost_per_1m_output_usd: Option<Option<f64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_headless: Option<bool>,
 }
 
 /// A config replacement, as supplied by a client.
@@ -546,6 +562,8 @@ pub struct AgentConfigInput {
         skip_serializing_if = "Option::is_none"
     )]
     pub cost_per_1m_output_usd: Option<Option<f64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_headless: Option<bool>,
 }
 
 fn validate_base_url(base: &str) -> Result<String, String> {
@@ -734,6 +752,9 @@ impl AgentConfigInput {
         if let Some(out_rate) = self.cost_per_1m_output_usd {
             cfg.cost_per_1m_output_usd = validate_rate(out_rate)?;
         }
+        if let Some(h) = self.default_headless {
+            cfg.default_headless = h;
+        }
 
         cfg.sync_endpoint_from_active();
         cfg.normalize_endpoints();
@@ -771,5 +792,16 @@ mod tests {
         input.apply_to(&mut cfg).unwrap();
         assert_eq!(cfg.cost_per_1m_input_usd, Some(0.35));
         assert_eq!(cfg.cost_per_1m_output_usd, Some(1.25));
+    }
+
+    #[test]
+    fn default_headless_roundtrips_through_input_and_view() {
+        let mut cfg = AgentConfig::default();
+        assert!(!cfg.default_headless);
+        let input: AgentConfigInput =
+            serde_json::from_value(serde_json::json!({ "default_headless": true })).unwrap();
+        input.apply_to(&mut cfg).unwrap();
+        assert!(cfg.default_headless);
+        assert!(cfg.view().default_headless);
     }
 }

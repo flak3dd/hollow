@@ -100,14 +100,13 @@ extension AgentsView {
 
         desktopAppsCard
 
-        threeTierMemoryCard
-
         CalmDisclosure(
-            title: "Developer API, Access Keys & Cloud Runners",
+            title: "Developer API, Memory & Cloud Runners",
             detail: showDeveloperApiSection ? "Hide" : "Show",
             isExpanded: $showDeveloperApiSection
         ) {
             VStack(alignment: .leading, spacing: 16) {
+                threeTierMemoryCard
                 apiAccessKeysCard
                 httpConfigCard
                 manualMcpSnippetsCard
@@ -142,9 +141,21 @@ extension AgentsView {
                     // Saved Models Strip (only shown when at least 1 valid model is configured)
                     if !validSavedEndpoints.isEmpty {
                         VStack(alignment: .leading, spacing: 8) {
-                            Text("Connected models")
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundStyle(Palette.text)
+                            HStack {
+                                Text("Connected models")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(Palette.text)
+                                Spacer()
+                                if !showAddModelForm {
+                                    Button("+ Add Another Model") {
+                                        beginNewEndpoint()
+                                        showAddModelForm = true
+                                    }
+                                    .font(.system(size: 12, weight: .medium))
+                                    .foregroundStyle(Palette.accent)
+                                    .buttonStyle(.plain)
+                                }
+                            }
 
                             ForEach(validSavedEndpoints) { ep in
                                 let isActive = ep.id == model.agentConfig?.activeEndpointId
@@ -175,6 +186,7 @@ extension AgentsView {
                                     }
                                     Button("Edit") {
                                         loadEndpointIntoForm(ep)
+                                        showAddModelForm = true
                                     }
                                     .buttonStyle(SlabButtonStyle(tint: Palette.textDim, compact: true))
 
@@ -217,19 +229,20 @@ extension AgentsView {
                         Rectangle().fill(Palette.stroke).frame(height: 1)
                     }
 
-                    // 1-Click Provider Tiles
+                    // 1-Click Provider Tiles (collapsed automatically once a model is connected unless adding/editing)
+                    if validSavedEndpoints.isEmpty || showAddModelForm {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {
                             Text(editingEndpointId == nil ? "Choose a provider" : "Edit model connection")
                                 .font(.system(size: 13.5, weight: .semibold))
                                 .foregroundStyle(Palette.text)
                             Spacer()
-                            if editingEndpointId != nil && !validSavedEndpoints.isEmpty {
-                                Button("+ Add Another Model") {
-                                    beginNewEndpoint()
+                            if !validSavedEndpoints.isEmpty {
+                                Button("Done") {
+                                    showAddModelForm = false
                                 }
                                 .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(Palette.accent)
+                                .foregroundStyle(Palette.textDim)
                                 .buttonStyle(.plain)
                             }
                         }
@@ -393,6 +406,16 @@ extension AgentsView {
                                         .toggleStyle(.checkbox)
                                         .font(Typo.small)
                                         .foregroundStyle(Palette.textDim)
+                                    Toggle(
+                                        "Run agent tasks headless by default",
+                                        isOn: Binding(
+                                            get: { model.agentConfig?.defaultHeadless ?? UserDefaults.standard.bool(forKey: HollowPrefs.agentHeadless) },
+                                            set: { enabled in Task { await model.setDefaultAgentHeadless(enabled) } }
+                                        )
+                                    )
+                                    .toggleStyle(.checkbox)
+                                    .font(Typo.small)
+                                    .foregroundStyle(Palette.textDim)
                                     Spacer()
                                 }
                             }
@@ -413,6 +436,7 @@ extension AgentsView {
 
                             Spacer()
                         }
+                    }
                     }
                 }
             }
@@ -456,6 +480,12 @@ extension AgentsView {
         }
     }
 
+    func beginNewEndpoint() {
+        applySetupProvider(SimpleSetupProviderOption.options[0])
+        editingEndpointId = nil
+        showAddModelForm = true
+    }
+
     func loadEndpointIntoForm(_ ep: LocalEndpointView) {
         editingEndpointId = ep.id
         agentEndpointNameInput = ep.name
@@ -483,11 +513,6 @@ extension AgentsView {
         } else {
             selectedSetupProviderId = "custom"
         }
-    }
-
-    func beginNewEndpoint() {
-        applySetupProvider(SimpleSetupProviderOption.options[0])
-        editingEndpointId = nil
     }
 
     func selectActiveEndpoint(id: String) {
@@ -581,6 +606,7 @@ extension AgentsView {
             }
             applyAgentConfigToForm()
             agentApiKeyInput = ""
+            showAddModelForm = false
             await model.checkAgentConfigHealth()
         }
     }

@@ -814,11 +814,11 @@ impl Decider for LlmDecider {
             let sys = if high_stakes {
                 "You are a strict Hostile Reviewer & Verification Critic for an autonomous browser agent. \
 Evaluate: (1) Did the agent verify every claim against the current page evidence? \
-(2) Does the proposed action/result genuinely satisfy the user's goal without hallucination or premature completion? \
+(2) Does the proposed result thoroughly and coherently answer the user's original goal, including all requested extracted data, numbers, titles, comparisons, or outcomes, without hallucination or premature completion? \
 (3) What would a hostile reviewer attack? \
 Reply with ONLY JSON: {\"verified\":true|false,\"satisfies_goal\":true|false,\"confidence\":0.0..1.0,\"critique\":\"concise finding\",\"suggested_fix\":\"next corrective browser step if false\"}."
             } else {
-                "You are a fast Verification Critic for a browser agent. Check whether the proposed result actually answers the goal based on the observed page. \
+                "You are a fast Verification Critic for a browser agent. Check whether the proposed result thoroughly, coherently, and completely answers the original task with the concrete facts observed on the page (not just a bare confirmation). \
 Reply with ONLY JSON: {\"verified\":true|false,\"satisfies_goal\":true|false,\"confidence\":0.0..1.0,\"critique\":\"short note\",\"suggested_fix\":null}."
             };
             let usr = format!(

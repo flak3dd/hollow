@@ -263,12 +263,15 @@ struct CommandPaletteView: View {
                 id: "ws-toggle-theme",
                 scope: .workspace,
                 groupTitle: "Actions",
-                title: lightColorScheme ? "Switch to Dark Mode" : "Switch to Light Mode",
+                title: colorScheme == .light ? "Switch to Dark Mode" : "Switch to Light Mode",
                 subtitle: "Toggle window appearance",
                 keywords: "theme light dark appearance mode",
-                icon: lightColorScheme ? "moon" : "sun.max",
+                icon: colorScheme == .light ? "moon" : "sun.max",
                 iconTint: Palette.accent,
-                action: { lightColorScheme.toggle() }
+                action: {
+                    let nextMode: AppearanceMode = colorScheme == .light ? .dark : .light
+                    AppearanceMode.applySelection(nextMode)
+                }
             )
         )
 
@@ -364,12 +367,75 @@ struct CommandPaletteView: View {
             }
         }
 
-        return scored
+        var results = scored
             .sorted { lhs, rhs in
                 if lhs.score != rhs.score { return lhs.score > rhs.score }
                 return lhs.entry.title < rhs.entry.title
             }
             .map(\.entry)
+
+        if trimmed.count >= 3, model.serverState.isRunning, let target = activeProfileContext {
+            let cleanTask = trimmed
+            let maxSteps = target.settings.defaultMaxSteps
+            let bgEntry = CommandPaletteEntry(
+                id: "cmdk-ask-bg-\(target.id)",
+                scope: .workspace,
+                groupTitle: "Ask Agent",
+                title: "Ask Agent in Background on \(target.name): “\(cleanTask)”",
+                subtitle: "Headless · auto-approves routine steps without leaving this screen",
+                keywords: cleanTask,
+                icon: "bolt.fill",
+                iconTint: Palette.live,
+                action: {
+                    Task {
+                        await model.startAgentTask(
+                            profileId: target.id,
+                            task: cleanTask,
+                            url: nil,
+                            maxSteps: maxSteps,
+                            credentials: [],
+                            requireActionApproval: false,
+                            autoApprove: true,
+                            headless: true
+                        )
+                    }
+                }
+            )
+            let copilotEntry = CommandPaletteEntry(
+                id: "cmdk-ask-copilot-\(target.id)",
+                scope: .workspace,
+                groupTitle: "Ask Agent",
+                title: "Co-Pilot on \(target.name): “\(cleanTask)”",
+                subtitle: "Visible browser · asks before sensitive submits",
+                keywords: cleanTask,
+                icon: "eyes",
+                iconTint: Palette.accent,
+                action: {
+                    onSelectNav(.profile(target.id))
+                    Task {
+                        await model.startAgentTask(
+                            profileId: target.id,
+                            task: cleanTask,
+                            url: nil,
+                            maxSteps: maxSteps,
+                            credentials: [],
+                            requireActionApproval: true,
+                            autoApprove: false,
+                            headless: false
+                        )
+                    }
+                }
+            )
+
+            let hasHighConfidenceMatch = scored.first.map { $0.score >= 120 } ?? false
+            if hasHighConfidenceMatch {
+                results.append(contentsOf: [bgEntry, copilotEntry])
+            } else {
+                results.insert(contentsOf: [bgEntry, copilotEntry], at: 0)
+            }
+        }
+
+        return results
     }
 
     var body: some View {
@@ -423,13 +489,7 @@ struct CommandPaletteView: View {
             }
             .frame(width: 560)
             .frame(maxHeight: 480)
-            .background(Palette.raised)
-            .overlay(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(Palette.strokeStrong, lineWidth: 1)
-            )
-            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.45 : 0.16), radius: 30, x: 0, y: 18)
+            .glassContainer(cornerRadius: 14, strokeColor: Palette.strokeStrong)
             .padding(.top, 96)
             .padding(.horizontal, 24)
         }

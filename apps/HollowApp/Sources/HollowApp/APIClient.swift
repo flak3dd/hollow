@@ -1137,6 +1137,22 @@ struct APIClient: Sendable {
         )
     }
 
+    func steerOrchestration(id: String, note: String) async throws -> OrchestrationDetailModel {
+        try await send(
+            path: "/agent/orchestrate/\(id)/steer",
+            method: "POST",
+            body: try encoder.encode(SteerOrchestrationRequestModel(note: note))
+        )
+    }
+
+    func deleteOrchestration(id: String) async throws {
+        let _: JSONValueModel = try await send(
+            path: "/agent/orchestrate/\(id)",
+            method: "DELETE",
+            body: Optional<Data>.none
+        )
+    }
+
     func listAgentActivity(
         limit: Int = 120,
         source: String? = nil,

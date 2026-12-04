@@ -1315,25 +1315,45 @@ final class WorkspaceStore {
         cognitiveOverview?.initiativeBudget = snap
     }
 
-    func startTeamRun(profileId: String?, goal: String, url: String?, doneCriteria: String?, executeBrowser: Bool, maxIterations: Int = 3, maxSteps: Int? = nil) async throws {
+    @discardableResult
+    func startTeamRun(
+        profileId: String?,
+        profileIds: [String] = [],
+        topology: String = "hierarchical_dag",
+        goal: String,
+        url: String?,
+        doneCriteria: String?,
+        executeBrowser: Bool,
+        headless: Bool? = nil,
+        awaitBrowser: Bool = true,
+        maxIterations: Int = 3,
+        maxSteps: Int? = nil,
+        maxTokens: Int = 24000
+    ) async throws -> OrchestrationRun {
         if mode == .sample {
-            let run = OrchestrationRun(id: Self.sampleId("orch"), profileId: profileId, goal: goal, state: "running", iterationsUsed: 1, maxIterations: maxIterations)
+            let run = OrchestrationRun(id: Self.sampleId("orch"), profileId: profileId, goal: goal, state: "running", iterationsUsed: 1, maxIterations: maxIterations, maxTokens: maxTokens)
             withAnimation(.snappy) { orchestrations.insert(run, at: 0) }
-            return
+            return run
         }
         let detail = try await run("POST /agent/orchestrate") {
             try await $0.startOrchestration(OrchestrateRequest(
                 profileId: profileId,
+                profileIds: profileIds.isEmpty ? nil : profileIds,
+                topology: topology,
                 goal: goal,
                 url: url?.isEmpty == true ? nil : url,
                 doneCriteria: doneCriteria?.isEmpty == true ? nil : doneCriteria,
                 maxIterations: max(1, min(maxIterations, 12)),
                 maxSteps: maxSteps.map { max(1, min($0, 200)) },
+                maxTokens: max(2048, min(maxTokens, 500_000)),
                 executeBrowser: executeBrowser,
+                headless: headless,
+                awaitBrowser: executeBrowser ? awaitBrowser : nil,
                 background: true
             ))
         }
         withAnimation(.snappy) { orchestrations.insert(detail.run, at: 0) }
+        return detail.run
     }
 
     func cancelTeamRun(id: String) async throws {
@@ -1341,6 +1361,28 @@ final class WorkspaceStore {
             _ = try await run("POST /agent/orchestrate/\(id)/cancel") { try await $0.cancelOrchestration(id: id) }
         }
         if let i = orchestrations.firstIndex(where: { $0.id == id }) { orchestrations[i].state = "cancelled" }
+    }
+
+    func steerTeamRun(id: String, note: String) async throws -> OrchestrationDetail {
+        let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        if mode == .sample {
+            let r = orchestrations.first(where: { $0.id == id }) ?? OrchestrationRun(id: id, goal: "Sample Team Run", state: "done")
+            return OrchestrationDetail(run: r)
+        }
+        let detail = try await run("POST /agent/orchestrate/\(id)/steer") {
+            try await $0.steerOrchestration(id: id, note: trimmed)
+        }
+        if let i = orchestrations.firstIndex(where: { $0.id == id }) {
+            orchestrations[i] = detail.run
+        }
+        return detail
+    }
+
+    func deleteTeamRun(id: String) async throws {
+        if mode == .live {
+            try await run("DELETE /agent/orchestrate/\(id)") { try await $0.deleteOrchestration(id: id) }
+        }
+        withAnimation(.snappy) { orchestrations.removeAll { $0.id == id } }
     }
 
     func fetchOrchestrationDetail(id: String) async throws -> OrchestrationDetail {

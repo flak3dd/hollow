@@ -139,6 +139,11 @@ pub struct TaskSpec {
     /// Optional prior `task_id` checkpoint to restore live DAG & Task Ledger state from (`Pillar 7`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume_checkpoint_task_id: Option<String>,
+    /// Optional per-task headless launch override (`true` launches `--headless=new` without a
+    /// visible window; `false` launches headed; omitted uses `AgentConfig.default_headless` or
+    /// the profile's saved `settings.headless`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub headless: Option<bool>,
 }
 
 impl TaskSpec {
@@ -246,6 +251,7 @@ impl TaskSpec {
                 .filter(|c| c.is_finite())
                 .map(|c| c.clamp(0.1, 0.99)),
             resume_checkpoint_task_id: clean_opt(&self.resume_checkpoint_task_id, 128),
+            headless: self.headless,
         })
     }
 
@@ -507,6 +513,9 @@ pub struct TaskView {
     /// Whether Auto-Approve is currently active for this task.
     #[serde(default)]
     pub auto_approve: bool,
+    /// Whether this task ran with a headless browser (`--headless=new`).
+    #[serde(default)]
+    pub headless: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_format: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -587,6 +596,7 @@ pub(crate) struct TaskInner {
     pub(crate) control: Option<String>,
     pub(crate) pending_approval: Option<crate::workflow::PendingApproval>,
     pub(crate) auto_approve: bool,
+    pub(crate) headless: bool,
     /// How the last approval wait was resolved: `approve`, `skip`, or `stop`.
     pub(crate) approval_resolution: Option<String>,
     /// Current lease deadline while awaiting a human or approval.
@@ -667,6 +677,7 @@ impl TaskShared {
                 control: None,
                 pending_approval: None,
                 auto_approve: spec.auto_approve,
+                headless: spec.headless.unwrap_or(false),
                 approval_resolution: None,
                 lease_deadline: None,
                 phase: None,
@@ -773,6 +784,10 @@ impl TaskShared {
         self.inner.lock().await.auto_approve
     }
 
+    pub(crate) async fn set_headless(&self, headless: bool) {
+        self.inner.lock().await.headless = headless;
+    }
+
     pub(crate) async fn max_steps(&self) -> u32 {
         self.inner.lock().await.max_steps
     }
@@ -808,6 +823,7 @@ impl TaskShared {
             control: inner.control.clone(),
             pending_approval: inner.pending_approval.clone(),
             auto_approve: inner.auto_approve,
+            headless: inner.headless,
             output_format: Some(inner.output_format.as_str().to_string()),
             structured_result: inner.structured_result.clone(),
             workspace: inner.workspace.clone(),

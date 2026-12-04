@@ -2939,3 +2939,32 @@ async fn auto_approve_spec_and_live_toggle_unblock_submit_gates_while_keeping_se
     assert_eq!(view_sens.state, TaskState::AwaitingHuman);
     assert!(view_sens.pending_approval.is_some());
 }
+
+#[tokio::test]
+async fn headless_task_spec_normalizes_and_roundtrips_through_stored_view() {
+    let spec = TaskSpec {
+        task: "Check status page headlessly".into(),
+        headless: Some(true),
+        ..Default::default()
+    }
+    .normalized()
+    .unwrap();
+    assert_eq!(spec.headless, Some(true));
+
+    let shared = registry::TaskShared::with_metadata(
+        hollow_core::ProfileId::new(),
+        None,
+        &spec,
+        None,
+        None,
+        None,
+    );
+    let live_view = shared.view().await;
+    assert!(live_view.headless);
+
+    let inner = shared.inner.lock().await;
+    let stored_row = shared.to_stored_row(&inner);
+    drop(inner);
+    let restored = super::stored_to_view(stored_row, vec![]);
+    assert!(restored.headless);
+}

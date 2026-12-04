@@ -78,8 +78,21 @@ struct ContentView: View {
     @State private var showStopAllConfirm = false
     @State private var showActivateSheet = false
     @State private var createProfileAfterTourDismiss = false
+    @Environment(\.colorScheme) private var systemColorScheme
     @AppStorage(HollowPrefs.hasSeenFirstRunTour) private var hasSeenFirstRunTour = false
+    @AppStorage(HollowPrefs.appearanceMode) private var appearanceModeRaw = AppearanceMode.storedDefault
     @AppStorage(HollowPrefs.lightColorScheme) private var lightColorScheme = false
+
+    private var explicitPreferredScheme: ColorScheme? {
+        AppearanceMode.explicitColorScheme(
+            appearanceModeRaw: appearanceModeRaw,
+            lightSchemePref: lightColorScheme
+        )
+    }
+
+    private var resolvedColorScheme: ColorScheme {
+        explicitPreferredScheme ?? systemColorScheme
+    }
 
     init(model: AppModel, initialNav: NavItem? = nil) {
         self.model = model
@@ -125,8 +138,8 @@ struct ContentView: View {
             }
         }
         .background(Palette.base.allowsHitTesting(false))
-        .environment(\.colorScheme, lightColorScheme ? .light : .dark)
-        .preferredColorScheme(lightColorScheme ? .light : .dark)
+        .environment(\.colorScheme, resolvedColorScheme)
+        .preferredColorScheme(explicitPreferredScheme)
         .confirmationDialog(
             "Delete \(pendingDeleteProfile?.name ?? "profile")?",
             isPresented: Binding(
@@ -217,19 +230,17 @@ struct ContentView: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .background(Palette.base.allowsHitTesting(false))
                         .overlay(alignment: .top) {
-                            if !lightColorScheme {
-                                LinearGradient(
-                                    colors: [
-                                        Palette.accent.opacity(0.065),
-                                        Palette.accent.opacity(0.018),
-                                        Color.clear,
-                                    ],
-                                    startPoint: .top,
-                                    endPoint: .bottom
-                                )
-                                .frame(height: 220)
-                                .allowsHitTesting(false)
-                            }
+                            LinearGradient(
+                                colors: [
+                                    Palette.accent.opacity(resolvedColorScheme == .dark ? 0.06 : 0.055),
+                                    Palette.accent.opacity(resolvedColorScheme == .dark ? 0.015 : 0.012),
+                                    Color.clear,
+                                ],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                            .frame(height: 200)
+                            .allowsHitTesting(false)
                         }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -295,6 +306,20 @@ struct ContentView: View {
                 )
                 .zIndex(20)
             }
+
+            AgentLiveCapsuleOverlay(
+                model: model,
+                currentNav: nav,
+                onOpenAgents: {
+                    userChoseNonProfileNav = true
+                    requestNav(.agents)
+                },
+                onOpenProfile: { pid in
+                    userChoseNonProfileNav = false
+                    requestNav(.profile(pid))
+                }
+            )
+            .zIndex(15)
         }
         .onChange(of: model.profiles) { _, profiles in
             if case let .profile(id) = nav, !profiles.contains(where: { $0.id == id }) {
@@ -757,12 +782,9 @@ struct CalmProfileSidebar: View {
                 } label: {
                     Image(systemName: "plus")
                         .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(model.serverState.isRunning ? Palette.textDim : Palette.textFaint.opacity(0.5))
+                        .foregroundStyle(model.serverState.isRunning ? Palette.text : Palette.textFaint.opacity(0.5))
                         .frame(width: 26, height: 26)
-                        .background(
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .fill(Palette.surface.opacity(0.65))
-                        )
+                        .glassPillButton(cornerRadius: 7)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -946,17 +968,18 @@ struct CalmProfileSidebar: View {
                     .accessibilityLabel("Quick jump")
 
                     Button {
-                        lightColorScheme.toggle()
+                        let nextMode: AppearanceMode = colorScheme == .light ? .dark : .light
+                        AppearanceMode.applySelection(nextMode)
                     } label: {
-                        Image(systemName: lightColorScheme ? "sun.max" : "moon")
+                        Image(systemName: colorScheme == .light ? "sun.max" : "moon")
                             .font(.system(size: 12, weight: .medium))
                             .foregroundStyle(Palette.textFaint)
                             .frame(width: 26, height: 26)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .help(lightColorScheme ? "Switch to Dark mode" : "Switch to Light mode")
-                    .accessibilityLabel(lightColorScheme ? "Switch to Dark mode" : "Switch to Light mode")
+                    .help(colorScheme == .light ? "Switch to Dark mode" : "Switch to Light mode")
+                    .accessibilityLabel(colorScheme == .light ? "Switch to Dark mode" : "Switch to Light mode")
                 }
             }
             .padding(12)
@@ -1083,9 +1106,19 @@ private struct CalmSidebarProfileRow: View {
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .fill(
                     isSelected
-                        ? Palette.surface
-                        : (hovering ? Palette.surface.opacity(0.45) : Color.clear)
+                        ? AnyShapeStyle(
+                            LinearGradient(
+                                colors: [Palette.glassButtonTop, Palette.glassButtonBottom],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        )
+                        : AnyShapeStyle(hovering ? Palette.surface.opacity(0.55) : Color.clear)
                 )
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(isSelected ? Palette.strokeStrong : Color.clear, lineWidth: 1)
         )
         .onHover { hovering = $0 }
         .contextMenu {
@@ -1172,9 +1205,19 @@ private struct CalmSidebarFooterItem: View {
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
                     .fill(
                         isSelected
-                            ? Palette.surface
-                            : (hovering ? Palette.surface.opacity(0.45) : Color.clear)
+                            ? AnyShapeStyle(
+                                LinearGradient(
+                                    colors: [Palette.glassButtonTop, Palette.glassButtonBottom],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                )
+                            )
+                            : AnyShapeStyle(hovering ? Palette.surface.opacity(0.55) : Color.clear)
                     )
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .strokeBorder(isSelected ? Palette.strokeStrong : Color.clear, lineWidth: 1)
             )
             .contentShape(Rectangle())
         }
@@ -1214,7 +1257,21 @@ private struct CalmHubContainer<Content: View>: View {
                                 .padding(.vertical, 5)
                                 .background(
                                     RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                        .fill(selected ? Palette.raised : Color.clear)
+                                        .fill(
+                                            selected
+                                                ? AnyShapeStyle(
+                                                    LinearGradient(
+                                                        colors: [Palette.glassCardTop, Palette.glassCardBottom],
+                                                        startPoint: .top,
+                                                        endPoint: .bottom
+                                                    )
+                                                )
+                                                : AnyShapeStyle(Color.clear)
+                                        )
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .strokeBorder(selected ? Palette.strokeStrong : Color.clear, lineWidth: 1)
                                 )
                                 .contentShape(Rectangle())
                         }
@@ -1225,6 +1282,10 @@ private struct CalmHubContainer<Content: View>: View {
                 .background(
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
                         .fill(Palette.inset)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(Palette.stroke, lineWidth: 1)
                 )
 
                 Color.clear

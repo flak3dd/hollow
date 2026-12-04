@@ -46,6 +46,7 @@ struct ProcessLogReviewSheet: View {
 
 private struct TeamRunDetailSheet: View {
     @Environment(WorkspaceStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
     let initialRun: OrchestrationRun
 
     enum SectionScope: String, CaseIterable, Identifiable {
@@ -59,6 +60,8 @@ private struct TeamRunDetailSheet: View {
     @State private var detail: OrchestrationDetail
     @State private var scope: SectionScope = .all
     @State private var copied = false
+    @State private var steerNote = ""
+    @State private var isSteering = false
 
     init(initialRun: OrchestrationRun) {
         self.initialRun = initialRun
@@ -75,6 +78,7 @@ private struct TeamRunDetailSheet: View {
             VStack(alignment: .leading, spacing: 16) {
                 HStack(spacing: 8) {
                     PillBadge(text: run.state.uppercased(), tint: run.isLive || run.state == "done" ? Palette.live : Palette.starting, filled: run.isLive)
+                    PillBadge(text: run.inferredTopologyLabel, tint: Palette.accent)
                     PillBadge(text: "Iter \(run.iterationsUsed)/\(run.maxIterations)", tint: Palette.accent)
                     PillBadge(text: "\(run.tokensUsed)/\(run.maxTokens) tok", tint: Palette.textSecondary)
                     Spacer()
@@ -82,19 +86,56 @@ private struct TeamRunDetailSheet: View {
                         UIPasteboard.general.string = exportSummary()
                         copied = true
                     } label: {
-                        Label(copied ? "Copied" : "Copy Log", systemImage: copied ? "checkmark" : "doc.on.doc")
+                        Label(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc")
                     }
                     .buttonStyle(SlabButtonStyle(tint: Palette.accent, compact: true))
+                    if run.isLive {
+                        Button("Stop") {
+                            Task { try? await store.cancelTeamRun(id: run.id) }
+                        }
+                        .buttonStyle(SlabButtonStyle(tint: Palette.failed, compact: true))
+                    } else {
+                        Button(role: .destructive) {
+                            Task {
+                                try? await store.deleteTeamRun(id: run.id)
+                                dismiss()
+                            }
+                        } label: {
+                            Image(systemName: "trash")
+                        }
+                        .buttonStyle(SlabButtonStyle(tint: Palette.failed, compact: true))
+                    }
                 }
 
-                VStack(alignment: .leading, spacing: 6) {
-                    SectionLabel(text: "Goal & Done Criteria")
+                VStack(alignment: .leading, spacing: 8) {
+                    SectionLabel(text: "Goal & Live Steering")
                     Text(run.goal).font(Typo.headline).foregroundStyle(Palette.text)
                     if !run.doneCriteria.isEmpty {
                         Text(run.doneCriteria).font(Typo.small).foregroundStyle(Palette.textSecondary)
                     }
                     if let err = run.error, !err.isEmpty {
                         Text(err).font(Typo.small).foregroundStyle(Palette.failed)
+                    }
+                    HStack(spacing: 8) {
+                        TextField("Send directive onto Shared Blackboard…", text: $steerNote)
+                            .textFieldStyle(.roundedBorder)
+                            .font(Typo.small)
+                        Button {
+                            let note = steerNote.trimmingCharacters(in: .whitespacesAndNewlines)
+                            guard !note.isEmpty else { return }
+                            isSteering = true
+                            Task {
+                                defer { isSteering = false }
+                                if let updated = try? await store.steerTeamRun(id: run.id, note: note) {
+                                    detail = updated
+                                    steerNote = ""
+                                }
+                            }
+                        } label: {
+                            Label(isSteering ? "Sending…" : "Steer", systemImage: "paperplane.fill")
+                        }
+                        .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: run.isLive, compact: true))
+                        .disabled(isSteering || steerNote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
                 }
                 .card(padding: 14)
@@ -206,11 +247,17 @@ private struct TeamRunDetailSheet: View {
             .padding(18)
         }
         .background(HollowBackdrop())
-        .navigationTitle("Team Process Log")
+        .navigationTitle("Team Workbench")
         .navigationBarTitleDisplayMode(.inline)
         .task(id: run.id) {
             if let fresh = try? await store.fetchOrchestrationDetail(id: run.id) {
                 detail = fresh
+            }
+            while !Task.isCancelled && detail.run.isLive {
+                try? await Task.sleep(for: .milliseconds(1500))
+                if let fresh = try? await store.fetchOrchestrationDetail(id: run.id) {
+                    detail = fresh
+                }
             }
         }
     }
@@ -229,9 +276,9 @@ private struct TeamRunDetailSheet: View {
             ForEach(Array(artifact.claims.enumerated()), id: \.offset) { _, c in
                 Text(c.prettyText).font(Typo.monoSmall).foregroundStyle(Palette.textSecondary)
             }
-            if let tid = artifact.dispatchedBrowserTaskId {
-                NavigationLink(value: TaskRoute(id: tid)) {
-                    Label("Inspect Browser Task \(String(tid.prefix(8)))…", systemImage: "play.rectangle")
+            ForEach(Array(artifact.allDispatchedBrowserTasks.enumerated()), id: \.offset) { _, item in
+                NavigationLink(value: TaskRoute(id: item.taskId)) {
+                    Label("Inspect Browser Task \(String(item.taskId.prefix(8)))…", systemImage: "play.rectangle")
                         .font(Typo.caption.weight(.semibold))
                         .foregroundStyle(Palette.live)
                 }

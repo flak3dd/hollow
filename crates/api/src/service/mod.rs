@@ -2980,6 +2980,13 @@ impl Service {
             .map_err(ApiError::from)
     }
 
+    pub async fn delete_orchestration_run(&self, id: &str) -> Result<bool, ApiError> {
+        let conn = self.conn.lock().await;
+        hollow_store::OrchestrationStore::new(&conn)
+            .delete_run(id)
+            .map_err(ApiError::from)
+    }
+
     pub async fn put_orchestration_blackboard(
         &self,
         run_id: &str,

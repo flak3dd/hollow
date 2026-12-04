@@ -116,6 +116,8 @@ struct AgentsView: View {
     @State var replayTaskTarget: AgentTaskView? = nil
     @State var quickAskProfileId: String? = nil
     @State var processReviewTarget: ProcessLogReviewTarget? = nil
+    @State var selectedInspectorItem: UnifiedActivityItem? = nil
+    @State var unifiedFilter: UnifiedActivityFilter = .all
 
     // MARK: - Routines Tab State
     @State var expandedPlaybookIds: Set<String> = []
@@ -126,13 +128,8 @@ struct AgentsView: View {
     @State var showStarterIdeas = true
     @State var showRecentPrompts = false
     @State var showTeamRunSheet = false
-    @State var teamGoalInput = ""
-    @State var teamUrlInput = ""
-    @State var teamDoneCriteriaInput = ""
-    @State var teamProfileId: String? = nil
-    @State var teamExecuteBrowser = false
-    @State var teamMaxIterations: Int = 3
-    @State var teamMaxSteps: Int = 24
+    @State var teamRunSeed: TeamRunSeedConfig? = nil
+    @State var teamRunFilter: String = "all"
     @State var showNewWatcherSheet = false
     @State var watcherNameInput = ""
     @State var watcherKindInput = "standing_goal"
@@ -155,6 +152,7 @@ struct AgentsView: View {
     @State var editingEndpointId: String? = nil
     @State var showAgentKey: Bool = false
     @State var showAdvancedModelSettings: Bool = false
+    @State var showAddModelForm: Bool = false
     @State var showDeveloperApiSection: Bool = false
     @State var showMcpToolCatalog: Bool = false
     @FocusState var agentKeyFocused: Bool
@@ -257,28 +255,52 @@ struct AgentsView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            SubnavTabBar(items: studioTabItems, selection: $studioTab)
+            unifiedHubTopBar
+            HairlineDivider()
 
-            ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    agentsHeader
-
-                    switch studioTab {
-                    case .activity:
-                        activityTabContent
-                    case .routines:
-                        routinesTabContent
-                    case .setup:
-                        setupTabContent
+            HStack(spacing: 0) {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 18) {
+                        switch studioTab {
+                        case .activity:
+                            activityTabContent
+                        case .routines:
+                            routinesTabContent
+                        case .setup:
+                            setupTabContent
+                        }
                     }
+                    .frame(maxWidth: 960, alignment: .leading)
+                    .frame(maxWidth: .infinity, alignment: .center)
+                    .padding(24)
                 }
-                .frame(maxWidth: 960, alignment: .leading)
-                .frame(maxWidth: .infinity, alignment: .center)
-                .padding(24)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                if studioTab == .activity, let inspected = selectedInspectorItem {
+                    Rectangle()
+                        .fill(Palette.stroke)
+                        .frame(width: 1)
+
+                    UnifiedRunInspectorDrawer(
+                        model: model,
+                        item: inspected,
+                        onSelectItem: { next in selectedInspectorItem = next },
+                        onOpenFullReview: { sheetTarget in processReviewTarget = sheetTarget },
+                        onClose: {
+                            withAnimation(.easeOut(duration: 0.16)) {
+                                selectedInspectorItem = nil
+                            }
+                        }
+                    )
+                    .transition(.move(edge: .trailing).combined(with: .opacity))
+                }
             }
         }
         .background(Palette.base)
         .onAppear {
+            if !model.agentRecipes.isEmpty || !model.savedPlaybooks.isEmpty {
+                showStarterIdeas = false
+            }
             if let requested = model.pendingAgentsStudioTab {
                 studioTab = requested
                 model.pendingAgentsStudioTab = nil
@@ -329,7 +351,21 @@ struct AgentsView: View {
             newRoutineSheetContent
         }
         .sheet(isPresented: $showTeamRunSheet) {
-            teamRunSheetContent
+            TeamRunLauncherSheet(
+                model: model,
+                initialSeed: teamRunSeed,
+                onLaunched: { startedRun, openAfter in
+                    showTeamRunSheet = false
+                    teamRunSeed = nil
+                    if openAfter {
+                        processReviewTarget = .teamRun(startedRun)
+                    }
+                },
+                onDismiss: {
+                    showTeamRunSheet = false
+                    teamRunSeed = nil
+                }
+            )
         }
         .sheet(isPresented: $showNewWatcherSheet) {
             newWatcherSheetContent
@@ -351,31 +387,100 @@ struct AgentsView: View {
         }
     }
 
-    // MARK: - Clean Plain-English Header
+    // MARK: - Single Unified 56pt Hub Top Bar
 
-    private var agentsHeader: some View {
-        HStack(alignment: .center, spacing: 12) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text("Agents")
-                    .font(.system(size: 20, weight: .semibold))
-                    .foregroundStyle(Palette.text)
-                Text(headerSubtitle)
-                    .font(.system(size: 13))
-                    .foregroundStyle(Palette.textDim)
+    private var unifiedHubTopBar: some View {
+        HStack(spacing: 16) {
+            Text("Agents")
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(Palette.text)
+
+            HStack(spacing: 2) {
+                ForEach(Array(studioTabItems.enumerated()), id: \.offset) { _, item in
+                    let selected = studioTab == item.tab
+                    Button {
+                        studioTab = item.tab
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: item.icon ?? "circle")
+                                .font(.system(size: 11, weight: selected ? .semibold : .regular))
+                                .foregroundStyle(selected ? Palette.accent : Palette.textFaint)
+                            Text(item.title)
+                                .font(.system(size: 12.5, weight: selected ? .semibold : .medium))
+                                .foregroundStyle(selected ? Palette.text : Palette.textDim)
+                            if let badge = item.badge {
+                                Text(badge)
+                                    .font(Typo.monoMicro.weight(.semibold))
+                                    .monospacedDigit()
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1.5)
+                                    .background(item.badgeTint.opacity(0.16))
+                                    .foregroundStyle(Palette.readableInk(for: item.badgeTint, scheme: colorScheme))
+                                    .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                            }
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(
+                                    selected
+                                        ? AnyShapeStyle(
+                                            LinearGradient(
+                                                colors: [Palette.glassCardTop, Palette.glassCardBottom],
+                                                startPoint: .top,
+                                                endPoint: .bottom
+                                            )
+                                        )
+                                        : AnyShapeStyle(Color.clear)
+                                )
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .strokeBorder(selected ? Palette.strokeStrong : Color.clear, lineWidth: 1)
+                        )
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
             }
-            Spacer()
+            .padding(3)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(Palette.inset)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(Palette.stroke, lineWidth: 1)
+            )
+
+            Color.clear
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .contentShape(Rectangle())
+                .modifier(TitlebarDragModifier())
 
             switch studioTab {
             case .activity:
                 if model.serverState.isRunning {
                     HStack(spacing: 8) {
                         Button {
-                            teamProfileId = model.selectedProfileId ?? model.profiles.first?.id
+                            teamRunSeed = TeamRunSeedConfig(
+                                goal: "",
+                                profileId: model.selectedProfileId ?? model.profiles.first?.id,
+                                profileIds: Array(model.profiles.prefix(2).map(\.id))
+                            )
                             showTeamRunSheet = true
                         } label: {
                             Label("Team Run…", systemImage: "person.3.sequence")
                         }
                         .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: true, compact: true))
+
+                        Button {
+                            processReviewTarget = .auditStream
+                        } label: {
+                            Label("Audit Log", systemImage: "list.bullet.rectangle")
+                        }
+                        .buttonStyle(SlabButtonStyle(tint: Palette.textDim, compact: true))
 
                         Button {
                             Task {
@@ -410,6 +515,15 @@ struct AgentsView: View {
                 }
             }
         }
+        .padding(.horizontal, 28)
+        .frame(height: 56)
+        .background(Palette.base)
+    }
+
+    // MARK: - Clean Plain-English Header (Retained for helper reference if needed)
+
+    private var agentsHeader: some View {
+        unifiedHubTopBar
     }
 
     private var headerSubtitle: String {
@@ -472,15 +586,19 @@ struct AgentsView: View {
             needsYourApprovalSection
         }
 
-        if !runningTasks.isEmpty || !liveBatches.isEmpty {
-            runningNowSection
-        }
-
-        multiAgentRunsSection
-
-        recentRunsSection
-
-        automationAuditSummarySection
+        UnifiedActivityFeedView(
+            model: model,
+            filter: $unifiedFilter,
+            selectedItem: $selectedInspectorItem,
+            onLaunchTeamSheet: { seed in
+                teamRunSeed = seed ?? TeamRunSeedConfig(
+                    goal: "",
+                    profileId: model.selectedProfileId ?? model.profiles.first?.id,
+                    profileIds: Array(model.profiles.prefix(2).map(\.id))
+                )
+                showTeamRunSheet = true
+            }
+        )
     }
 
     private var standaloneFillApprovals: [PendingFillApprovalViewModel] {
@@ -594,6 +712,13 @@ struct AgentsView: View {
                             }
                             .buttonStyle(SlabButtonStyle(tint: Palette.accent, compact: true))
 
+                            if task.isHeadless {
+                                Button("Show Window") {
+                                    Task { await model.openAgentProfileWindow(profileId: task.profileId) }
+                                }
+                                .buttonStyle(SlabButtonStyle(tint: Palette.textDim, compact: true))
+                            }
+
                             Spacer()
 
                             Button("Stop") {
@@ -671,6 +796,9 @@ struct AgentsView: View {
                                     if let skills = task.matchedSkills, !skills.isEmpty {
                                         PillBadge(text: "Skill", tint: Palette.accent)
                                     }
+                                    if task.isHeadless {
+                                        PillBadge(text: "Headless", tint: Palette.accent)
+                                    }
                                 }
                                 Text(latestNote)
                                     .font(.system(size: 12.5))
@@ -736,6 +864,13 @@ struct AgentsView: View {
                                 model.openProfileAgent(profileId: task.profileId)
                             }
                             .buttonStyle(SlabButtonStyle(tint: Palette.accent, compact: true))
+
+                            if task.isHeadless {
+                                Button("Show Window") {
+                                    Task { await model.openAgentProfileWindow(profileId: task.profileId) }
+                                }
+                                .buttonStyle(SlabButtonStyle(tint: Palette.textDim, compact: true))
+                            }
 
                             Button("Take Over") {
                                 Task {
@@ -897,6 +1032,9 @@ struct AgentsView: View {
                                     .font(Typo.small)
                                     .foregroundStyle(Palette.textFaint)
                             }
+                            if task.isHeadless {
+                                PillBadge(text: "Headless", tint: Palette.textDim)
+                            }
                         }
                         Text(task.task)
                             .font(.system(size: 12.5, weight: .medium))
@@ -980,104 +1118,198 @@ struct AgentsView: View {
         return parts.joined(separator: " · ")
     }
 
+    private var filteredTeamRuns: [OrchestrationRunModel] {
+        switch teamRunFilter {
+        case "live": return model.orchestrationRuns.filter(\.isLive)
+        case "done": return model.orchestrationRuns.filter { $0.state == "done" }
+        case "attention": return model.orchestrationRuns.filter { !$0.isLive && $0.state != "done" }
+        default: return model.orchestrationRuns
+        }
+    }
+
     private var multiAgentRunsSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            SectionLabel(
-                text: "Multi-Agent Team Runs",
-                trailing: model.orchestrationRuns.isEmpty ? nil : "\(model.orchestrationRuns.count)"
-            )
+            HStack(spacing: 8) {
+                SectionLabel(
+                    text: "Multi-Agent Team Runs",
+                    trailing: model.orchestrationRuns.isEmpty ? nil : "\(model.orchestrationRuns.count)"
+                )
+                if model.orchestrationRuns.count > 1 {
+                    ForEach([("all", "All"), ("live", "Live"), ("done", "Converged"), ("attention", "Other")], id: \.0) { key, title in
+                        let sel = teamRunFilter == key
+                        Button(title) { teamRunFilter = key }
+                            .buttonStyle(SlabButtonStyle(tint: sel ? Palette.accent : Palette.textDim, filled: sel, compact: true))
+                    }
+                }
+                Spacer()
+                if model.serverState.isRunning && !model.orchestrationRuns.isEmpty {
+                    Button {
+                        teamRunSeed = TeamRunSeedConfig(
+                            goal: "",
+                            profileId: model.selectedProfileId ?? model.profiles.first?.id,
+                            profileIds: Array(model.profiles.prefix(2).map(\.id))
+                        )
+                        showTeamRunSheet = true
+                    } label: {
+                        Label("New Team Run…", systemImage: "plus")
+                    }
+                    .buttonStyle(SlabButtonStyle(tint: Palette.accent, compact: true))
+                }
+            }
             Card {
                 if model.orchestrationRuns.isEmpty {
-                    HStack(spacing: 10) {
-                        Image(systemName: "person.3.sequence")
-                            .font(.system(size: 14))
-                            .foregroundStyle(Palette.accent)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("No team runs yet")
-                                .font(.system(size: 13.5, weight: .medium))
-                                .foregroundStyle(Palette.text)
-                            Text("Run Researcher, Builder, Operator, and Critic over a shared blackboard and inspect the full step-by-step audit log.")
-                                .font(Typo.small)
-                                .foregroundStyle(Palette.textDim)
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(spacing: 10) {
+                            Image(systemName: "person.3.sequence")
+                                .font(.system(size: 14))
+                                .foregroundStyle(Palette.accent)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Launch a Specialized Multi-Agent Team")
+                                    .font(.system(size: 13.5, weight: .medium))
+                                    .foregroundStyle(Palette.text)
+                                Text("Choose Pipeline DAG, Parallel Multi-Profile fan-out, Adversarial Debate, or Research & Verify over a lease-fenced blackboard.")
+                                    .font(Typo.small)
+                                    .foregroundStyle(Palette.textDim)
+                            }
+                            Spacer()
+                            Button {
+                                teamRunSeed = TeamRunSeedConfig(
+                                    goal: "",
+                                    profileId: model.selectedProfileId ?? model.profiles.first?.id,
+                                    profileIds: Array(model.profiles.prefix(2).map(\.id))
+                                )
+                                showTeamRunSheet = true
+                            } label: {
+                                Label("Team Studio…", systemImage: "plus")
+                            }
+                            .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: true, compact: true))
+                            .disabled(!model.serverState.isRunning)
                         }
-                        Spacer()
-                        Button {
-                            teamProfileId = model.selectedProfileId ?? model.profiles.first?.id
-                            showTeamRunSheet = true
-                        } label: {
-                            Label("Team Run…", systemImage: "plus")
-                        }
-                        .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: true, compact: true))
-                        .disabled(!model.serverState.isRunning)
-                    }
-                } else {
-                    VStack(spacing: 8) {
-                        ForEach(model.orchestrationRuns.prefix(8)) { run in
-                            HStack(alignment: .top, spacing: 10) {
-                                Button {
-                                    processReviewTarget = .teamRun(run)
-                                } label: {
-                                    HStack(alignment: .top, spacing: 10) {
-                                        StatusDot(
-                                            color: run.isLive ? Palette.live : (run.state == "done" ? Palette.live : Palette.starting),
-                                            size: 7,
-                                            glow: run.isLive
-                                        )
-                                        VStack(alignment: .leading, spacing: 3) {
-                                            HStack(spacing: 6) {
-                                                Text(run.goal)
-                                                    .font(.system(size: 13.5, weight: .semibold))
-                                                    .foregroundStyle(Palette.text)
-                                                    .lineLimit(1)
-                                                PillBadge(
-                                                    text: run.isLive ? "Running" : (run.state == "done" ? "Converged" : run.state.replacingOccurrences(of: "_", with: " ")),
-                                                    tint: run.isLive || run.state == "done" ? Palette.live : Palette.starting
-                                                )
-                                                PillBadge(
-                                                    text: "Iter \(run.iterationsUsed)/\(run.maxIterations)",
-                                                    tint: Palette.accent
-                                                )
-                                                if !run.arbiterNotes.isEmpty {
-                                                    PillBadge(
-                                                        text: "\(run.arbiterNotes.count) Arbiter fix\(run.arbiterNotes.count == 1 ? "" : "es")",
-                                                        tint: Palette.starting
-                                                    )
-                                                }
-                                            }
-                                            if let summary = run.finalResult ?? run.artifacts.last?.summary {
-                                                Text(summary.components(separatedBy: "\n").first ?? summary)
-                                                    .font(Typo.small)
-                                                    .foregroundStyle(Palette.textDim)
-                                                    .lineLimit(2)
-                                            }
+                        if model.serverState.isRunning {
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 8) {
+                                    ForEach(TeamRunStarterTemplate.presets) { preset in
+                                        Button {
+                                            var seeded = preset.seed
+                                            seeded.profileId = model.selectedProfileId ?? model.profiles.first?.id
+                                            seeded.profileIds = Array(model.profiles.prefix(2).map(\.id))
+                                            teamRunSeed = seeded
+                                            showTeamRunSheet = true
+                                        } label: {
+                                            Label(preset.title, systemImage: preset.icon)
                                         }
-                                        Spacer(minLength: 4)
+                                        .buttonStyle(SlabButtonStyle(tint: Palette.accent, compact: true))
                                     }
-                                    .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain)
-
-                                Button {
-                                    processReviewTarget = .teamRun(run)
-                                } label: {
-                                    Label("Review Log", systemImage: "doc.text.magnifyingglass")
-                                }
-                                .buttonStyle(SlabButtonStyle(tint: Palette.accent, compact: true))
-
-                                if run.isLive {
-                                    Button("Stop") {
-                                        Task { await model.cancelMultiAgentRun(id: run.id) }
-                                    }
-                                    .buttonStyle(SlabButtonStyle(tint: Palette.failed, compact: true))
                                 }
                             }
-                            .padding(10)
-                            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Palette.inset))
+                        }
+                    }
+                } else {
+                    VStack(spacing: 10) {
+                        ForEach(filteredTeamRuns.prefix(8)) { run in
+                            teamRunRowCard(run)
                         }
                     }
                 }
             }
         }
+    }
+
+    private func teamRunRowCard(_ run: OrchestrationRunModel) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top, spacing: 10) {
+                Button {
+                    processReviewTarget = .teamRun(run)
+                } label: {
+                    HStack(alignment: .top, spacing: 10) {
+                        StatusDot(
+                            color: run.isLive ? Palette.live : (run.state == "done" ? Palette.live : Palette.starting),
+                            size: 7,
+                            glow: run.isLive
+                        )
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(spacing: 6) {
+                                Text(run.goal)
+                                    .font(.system(size: 13.5, weight: .semibold))
+                                    .foregroundStyle(Palette.text)
+                                    .lineLimit(1)
+                                PillBadge(
+                                    text: run.isLive ? "Running" : (run.state == "done" ? "Converged" : run.state.replacingOccurrences(of: "_", with: " ")),
+                                    tint: run.isLive || run.state == "done" ? Palette.live : Palette.starting
+                                )
+                                PillBadge(
+                                    text: run.inferredTopology.title,
+                                    tint: Palette.accent
+                                )
+                                PillBadge(
+                                    text: "Iter \(run.iterationsUsed)/\(run.maxIterations)",
+                                    tint: Palette.textDim
+                                )
+                                if !run.arbiterNotes.isEmpty {
+                                    PillBadge(
+                                        text: "\(run.arbiterNotes.count) Arbiter",
+                                        tint: Palette.starting
+                                    )
+                                }
+                            }
+                            if let summary = run.finalResult ?? run.artifacts.last?.summary {
+                                Text(summary.components(separatedBy: "\n").first ?? summary)
+                                    .font(Typo.small)
+                                    .foregroundStyle(Palette.textDim)
+                                    .lineLimit(2)
+                            }
+                        }
+                        Spacer(minLength: 4)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    processReviewTarget = .teamRun(run)
+                } label: {
+                    Label("Workbench", systemImage: "slider.horizontal.below.square.and.square.filled")
+                }
+                .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: run.isLive, compact: true))
+
+                Button {
+                    teamRunSeed = TeamRunSeedConfig(
+                        goal: run.goal,
+                        doneCriteria: run.doneCriteria,
+                        topology: run.inferredTopology,
+                        profileId: run.profileId ?? model.selectedProfileId ?? model.profiles.first?.id,
+                        profileIds: Array(model.profiles.prefix(2).map(\.id)),
+                        executeBrowser: !run.allDispatchedBrowserTasks.isEmpty,
+                        maxIterations: run.maxIterations,
+                        maxTokens: run.maxTokens
+                    )
+                    showTeamRunSheet = true
+                } label: {
+                    Label("Re-run", systemImage: "arrow.counterclockwise")
+                }
+                .buttonStyle(SlabButtonStyle(tint: Palette.textDim, compact: true))
+                .disabled(!model.serverState.isRunning)
+
+                if run.isLive {
+                    Button("Stop") {
+                        Task { await model.cancelMultiAgentRun(id: run.id) }
+                    }
+                    .buttonStyle(SlabButtonStyle(tint: Palette.failed, compact: true))
+                } else {
+                    Button {
+                        Task { await model.deleteMultiAgentRun(id: run.id) }
+                    } label: {
+                        Image(systemName: "trash")
+                    }
+                    .buttonStyle(SlabButtonStyle(tint: Palette.failed, compact: true))
+                    .help("Delete team run")
+                }
+            }
+
+            TeamRunPipelineStrip(run: run, compact: true)
+        }
+        .padding(10)
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Palette.inset))
     }
 
     private var automationAuditSummarySection: some View {
@@ -1129,121 +1361,7 @@ struct AgentsView: View {
         }
     }
 
-    private var teamRunSheetContent: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("Start Multi-Agent Team Run")
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(Palette.text)
-            Text("A Coordinator delegates typed contracts across Researcher, Builder, Operator, and Critic specialists over a shared blackboard, with an Arbiter resolving any conflicting claims.")
-                .font(Typo.small)
-                .foregroundStyle(Palette.textDim)
 
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Goal")
-                    .font(Typo.small)
-                    .foregroundStyle(Palette.textDim)
-                TextField("e.g. Compare Pro vs Enterprise pricing and verify refund terms", text: $teamGoalInput)
-                    .textFieldStyle(.roundedBorder)
-            }
-
-            HStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Starting URL (optional)")
-                        .font(Typo.small)
-                        .foregroundStyle(Palette.textDim)
-                    TextField("https://example.com", text: $teamUrlInput)
-                        .textFieldStyle(.roundedBorder)
-                }
-                if !model.profiles.isEmpty {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("Profile")
-                            .font(Typo.small)
-                            .foregroundStyle(Palette.textDim)
-                        Picker("Profile", selection: $teamProfileId) {
-                            ForEach(model.profiles) { p in
-                                Text(p.name).tag(String?.some(p.id))
-                            }
-                        }
-                        .labelsHidden()
-                    }
-                }
-            }
-
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Done Criteria (optional)")
-                    .font(Typo.small)
-                    .foregroundStyle(Palette.textDim)
-                TextField("e.g. Both monthly and annual totals verified with no blockers", text: $teamDoneCriteriaInput)
-                    .textFieldStyle(.roundedBorder)
-            }
-
-            Toggle("Also launch live browser Operator on selected profile", isOn: $teamExecuteBrowser)
-                .font(Typo.small)
-                .foregroundStyle(Palette.textDim)
-
-            HStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Specialist rounds")
-                        .font(Typo.small)
-                        .foregroundStyle(Palette.textDim)
-                    Picker("Specialist rounds", selection: $teamMaxIterations) {
-                        ForEach([2, 3, 5, 8, 12], id: \.self) { n in
-                            Text("\(n) rounds").tag(n)
-                        }
-                    }
-                    .labelsHidden()
-                }
-                if teamExecuteBrowser {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("Browser step limit")
-                            .font(Typo.small)
-                            .foregroundStyle(Palette.textDim)
-                        Picker("Browser step limit", selection: $teamMaxSteps) {
-                            ForEach([12, 24, 40, 75, 120, 200], id: \.self) { n in
-                                Text("\(n) steps").tag(n)
-                            }
-                        }
-                        .labelsHidden()
-                    }
-                }
-            }
-
-            HStack {
-                Button("Cancel") {
-                    showTeamRunSheet = false
-                }
-                .buttonStyle(SlabButtonStyle(tint: Palette.textDim))
-                Spacer()
-                Button("Start Team Run") {
-                    let goal = teamGoalInput.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let url = teamUrlInput.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let criteria = teamDoneCriteriaInput.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let pid = teamProfileId
-                    let execBrowser = teamExecuteBrowser
-                    let maxIter = teamMaxIterations
-                    let maxStepsVal = teamMaxSteps
-                    showTeamRunSheet = false
-                    teamGoalInput = ""
-                    Task {
-                        await model.startMultiAgentTeamRun(
-                            profileId: pid,
-                            goal: goal,
-                            url: url.isEmpty ? nil : url,
-                            doneCriteria: criteria.isEmpty ? nil : criteria,
-                            executeBrowser: execBrowser,
-                            maxIterations: maxIter,
-                            maxSteps: execBrowser ? maxStepsVal : nil
-                        )
-                    }
-                }
-                .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: true))
-                .disabled(teamGoalInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            }
-        }
-        .padding(20)
-        .frame(width: 500)
-        .background(Palette.surface)
-    }
 
     var newWatcherSheetContent: some View {
         VStack(alignment: .leading, spacing: 14) {

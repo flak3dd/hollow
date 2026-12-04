@@ -170,6 +170,9 @@ struct TeamRunProcessReviewView: View {
     @State private var filter: SectionFilter = .all
     @State private var isRefreshing = false
     @State private var copiedFullLog = false
+    @State private var steerInput = ""
+    @State private var isSteering = false
+    @State private var savedAsRoutine = false
 
     init(
         model: AppModel,
@@ -191,23 +194,28 @@ struct TeamRunProcessReviewView: View {
         detail.messages.sorted { $0.seq < $1.seq }
     }
 
-    private var dispatchedBrowserTaskId: String? {
+    private var dispatchedBrowserTasks: [(taskId: String, profileId: String?)] {
+        var seen = Set<String>()
+        var out: [(taskId: String, profileId: String?)] = []
         for msg in sortedMessages {
-            if let tid = msg.artifact.dispatchedBrowserTaskId { return tid }
+            for item in msg.artifact.allDispatchedBrowserTasks where seen.insert(item.taskId).inserted {
+                out.append(item)
+            }
         }
-        for art in run.artifacts {
-            if let tid = art.dispatchedBrowserTaskId { return tid }
+        for item in run.allDispatchedBrowserTasks where seen.insert(item.taskId).inserted {
+            out.append(item)
         }
         let pid = run.profileId
-        if let entry = model.agentActivityLogs.first(where: {
-            $0.source == "orchestrator"
-                && $0.action == "orchestration_browser_dispatched"
-                && ($0.profileId == pid || pid == nil)
-                && $0.createdAt >= run.createdAt
-        }) {
-            return entry.taskId
+        for entry in model.agentActivityLogs where entry.source == "orchestrator"
+            && entry.action == "orchestration_browser_dispatched"
+            && (entry.profileId == pid || pid == nil)
+            && entry.createdAt >= run.createdAt
+        {
+            if let tid = entry.taskId, !tid.isEmpty, seen.insert(tid).inserted {
+                out.append((tid, entry.profileId))
+            }
         }
-        return nil
+        return out
     }
 
     private var runAuditRows: [AgentActivityLogEntryModel] {
@@ -228,6 +236,10 @@ struct TeamRunProcessReviewView: View {
                 VStack(alignment: .leading, spacing: 18) {
                     goalAndCriteriaCard
 
+                    if filter == .all && !detail.run.isLive {
+                        finalResultSection
+                    }
+
                     if filter == .all || filter == .dag {
                         planDagSection
                     }
@@ -239,7 +251,9 @@ struct TeamRunProcessReviewView: View {
                     }
                     if filter == .all || filter == .arbiter {
                         arbiterSection
-                        finalResultSection
+                        if filter == .arbiter || detail.run.isLive {
+                            finalResultSection
+                        }
                         auditEventsSection
                     }
                 }
@@ -264,12 +278,16 @@ struct TeamRunProcessReviewView: View {
 
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 8) {
-                    Text("Multi-Agent Process Log")
+                    Text("Multi-Agent Workbench")
                         .font(Typo.title)
                         .foregroundStyle(Palette.text)
                     PillBadge(
                         text: stateLabel(run.state),
                         tint: stateTint(run.state)
+                    )
+                    PillBadge(
+                        text: run.inferredTopology.title,
+                        tint: Palette.accent
                     )
                     if let pid = run.profileId {
                         PillBadge(text: profileDisplayName(for: pid, in: model), tint: Palette.accent)
@@ -309,6 +327,16 @@ struct TeamRunProcessReviewView: View {
                         await model.cancelMultiAgentRun(id: run.id)
                         await refreshDetail()
                     }
+                }
+                .buttonStyle(SlabButtonStyle(tint: Palette.failed, compact: true))
+            } else {
+                Button {
+                    Task {
+                        await model.deleteMultiAgentRun(id: run.id)
+                        onDismiss()
+                    }
+                } label: {
+                    Label("Delete", systemImage: "trash")
                 }
                 .buttonStyle(SlabButtonStyle(tint: Palette.failed, compact: true))
             }
@@ -358,28 +386,66 @@ struct TeamRunProcessReviewView: View {
 
     private var goalAndCriteriaCard: some View {
         Card {
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 12) {
                 HStack {
-                    SectionLabel(text: "Goal & Done Criteria")
+                    SectionLabel(text: "Goal, Stage Pipeline & Live Steering")
                     Spacer()
-                    if let browserTaskId = dispatchedBrowserTaskId {
-                        Button {
-                            onInspectBrowserTask(browserTaskId, run.profileId)
-                        } label: {
-                            Label(
-                                loadingTaskId == browserTaskId ? "Loading Steps…" : "Inspect Browser Steps →",
-                                systemImage: "play.rectangle.on.rectangle"
-                            )
-                        }
-                        .buttonStyle(SlabButtonStyle(tint: Palette.live, filled: true, compact: true))
-                        .disabled(loadingTaskId == browserTaskId)
-                    }
                 }
 
                 Text(run.goal)
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(Palette.text)
                     .textSelection(.enabled)
+
+                TeamRunPipelineStrip(run: run, compact: false)
+
+                if !dispatchedBrowserTasks.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(Array(dispatchedBrowserTasks.enumerated()), id: \.offset) { _, item in
+                                let pLabel = profileDisplayName(for: item.profileId ?? run.profileId, in: model)
+                                Button {
+                                    onInspectBrowserTask(item.taskId, item.profileId ?? run.profileId)
+                                } label: {
+                                    Label(
+                                        loadingTaskId == item.taskId
+                                            ? "Loading \(pLabel)…"
+                                            : "Inspect \(pLabel) Steps →",
+                                        systemImage: "play.rectangle.on.rectangle"
+                                    )
+                                }
+                                .buttonStyle(SlabButtonStyle(tint: Palette.live, filled: true, compact: true))
+                                .disabled(loadingTaskId == item.taskId)
+                            }
+                        }
+                    }
+                }
+
+                HStack(spacing: 8) {
+                    TextField(
+                        run.isLive
+                            ? "Steer live team run (writes high-priority operator directive onto Shared Blackboard)…"
+                            : "Append operator directive note onto Shared Blackboard…",
+                        text: $steerInput
+                    )
+                    .textFieldStyle(.roundedBorder)
+                    Button {
+                        let note = steerInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !note.isEmpty else { return }
+                        isSteering = true
+                        Task {
+                            defer { isSteering = false }
+                            if let updated = await model.steerMultiAgentRun(id: run.id, note: note) {
+                                detail = updated
+                                steerInput = ""
+                            }
+                        }
+                    } label: {
+                        Label(isSteering ? "Sending…" : "Send Steer", systemImage: "paperplane.fill")
+                    }
+                    .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: run.isLive, compact: true))
+                    .disabled(isSteering || steerInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
 
                 VStack(alignment: .leading, spacing: 4) {
                     Text("DONE CRITERIA")
@@ -682,15 +748,35 @@ struct TeamRunProcessReviewView: View {
 
     private var finalResultSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            SectionLabel(text: "Final Synthesized Output")
-            Card {
-                if let finalText = run.finalResult, !finalText.isEmpty {
-                    Text(finalText)
-                        .font(Typo.monoSmall)
-                        .foregroundStyle(Palette.text)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                } else {
+            HStack {
+                SectionLabel(text: "Final Synthesized Output")
+                Spacer()
+                Button {
+                    let routineName = String(run.goal.prefix(48))
+                    let promptText = """
+                    Goal: \(run.goal)
+                    Done Criteria: \(run.doneCriteria)
+                    \(run.finalResult ?? "")
+                    """.trimmingCharacters(in: .whitespacesAndNewlines)
+                    savedAsRoutine = true
+                    Task {
+                        await model.saveAgentRecipe(name: routineName, prompt: promptText)
+                    }
+                } label: {
+                    Label(savedAsRoutine ? "Saved to Routines" : "Save as Routine", systemImage: savedAsRoutine ? "checkmark" : "bookmark.fill")
+                }
+                .buttonStyle(SlabButtonStyle(tint: Palette.accent, compact: true))
+                .disabled(savedAsRoutine)
+            }
+            if let finalText = run.finalResult ?? run.error, !finalText.isEmpty {
+                StructuredAgentVerdictView(
+                    title: run.error != nil ? "Error / Partial Findings" : "Final Synthesized Verdict",
+                    promptGoal: run.goal,
+                    rawText: finalText,
+                    isError: run.error != nil
+                )
+            } else {
+                Card {
                     Text(run.isLive ? "Run in progress…" : "No final summary emitted.")
                         .font(Typo.small)
                         .foregroundStyle(Palette.textDim)

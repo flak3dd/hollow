@@ -178,8 +178,8 @@ struct WorkspaceOverview: View {
                         }
                         .padding(.horizontal, 11)
                         .frame(width: 196, height: 34)
-                        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Palette.surface))
-                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Palette.stroke, lineWidth: 1))
+                        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Palette.inset))
+                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Palette.strokeStrong, lineWidth: 1))
 
                         Button {
                             model.requestCreateProfile()
@@ -408,35 +408,6 @@ struct WorkspaceOverview: View {
 
                 Spacer(minLength: 6)
 
-                let deleteDisabled = isBusy || !model.serverState.isRunning
-                Button {
-                    model.requestDeleteProfile(id: profile.id)
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "trash")
-                            .font(.system(size: 11, weight: .medium))
-                        Text("Delete")
-                            .font(.system(size: 12.5, weight: .medium))
-                    }
-                    .foregroundStyle(failedInk)
-                    .padding(.horizontal, 11)
-                    .frame(height: 30)
-                    .background(
-                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .fill(Palette.failed.opacity(colorScheme == .light ? 0.10 : 0.13))
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .strokeBorder(Palette.failed.opacity(0.28), lineWidth: 1)
-                    )
-                    .opacity(deleteDisabled ? 0.45 : 1.0)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .disabled(deleteDisabled)
-                .help("Delete \(profile.name)")
-                .accessibilityLabel("Delete \(profile.name)")
-
                 if isRunning {
                     Text("Running")
                         .font(.system(size: 12, weight: .medium))
@@ -466,12 +437,11 @@ struct WorkspaceOverview: View {
                     onNavigate(.profile(profile.id))
                 } label: {
                     Text("Open")
-                        .font(.system(size: 12.5, weight: .medium))
+                        .font(.system(size: 12.5, weight: .semibold))
                         .foregroundStyle(Palette.text)
                         .padding(.horizontal, 12)
                         .frame(height: 30)
-                        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Palette.inset))
-                        .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(Palette.stroke, lineWidth: 1))
+                        .glassPillButton(cornerRadius: 7)
                 }
                 .buttonStyle(.plain)
 
@@ -497,25 +467,13 @@ struct WorkspaceOverview: View {
                 Button {
                     model.requestDeleteProfile(id: profile.id)
                 } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "trash")
-                            .font(.system(size: 11, weight: .medium))
-                        Text("Delete")
-                            .font(.system(size: 12.5, weight: .medium))
-                    }
-                    .foregroundStyle(failedInk)
-                    .padding(.horizontal, 11)
-                    .frame(height: 30)
-                    .background(
-                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .fill(Palette.failed.opacity(colorScheme == .light ? 0.10 : 0.13))
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .strokeBorder(Palette.failed.opacity(0.28), lineWidth: 1)
-                    )
-                    .opacity(deleteDisabled ? 0.45 : 1.0)
-                    .contentShape(Rectangle())
+                    Image(systemName: "trash")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(Palette.textDim)
+                        .frame(width: 30, height: 30)
+                        .glassPillButton(cornerRadius: 7)
+                        .opacity(deleteDisabled ? 0.45 : 1.0)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .disabled(deleteDisabled)
@@ -561,14 +519,7 @@ struct WorkspaceOverview: View {
             .padding(.top, 4)
         }
         .padding(18)
-        .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(Palette.surface)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(isSelected ? Palette.accent : Palette.stroke, lineWidth: isSelected ? 1.5 : 1)
-        )
+        .glassContainer(cornerRadius: 12, isHighlighted: isSelected)
         .contextMenu {
             organiseMenus([profile.id])
             Divider()

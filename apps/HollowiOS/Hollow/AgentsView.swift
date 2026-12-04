@@ -619,9 +619,10 @@ struct AgentsView: View {
 
     private func orchestrationCard(_ run: OrchestrationRun) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                StatusDot(color: run.isLive ? Palette.live : Palette.accent, pulsing: run.isLive, size: 7)
+            HStack(spacing: 6) {
+                StatusDot(color: run.isLive ? Palette.live : (run.state == "done" ? Palette.live : Palette.accent), pulsing: run.isLive, size: 7)
                 Text(run.state.uppercased()).font(Typo.label).foregroundStyle(run.isLive ? Palette.live : Palette.textSecondary)
+                PillBadge(text: run.inferredTopologyLabel, tint: Palette.accent)
                 Spacer()
                 Text("Iter \(run.iterationsUsed)/\(run.maxIterations)")
                     .font(Typo.monoSmall)
@@ -629,7 +630,7 @@ struct AgentsView: View {
                 Button {
                     processReviewTarget = .teamRun(run)
                 } label: {
-                    Label("Review Log", systemImage: "doc.text.magnifyingglass")
+                    Label("Workbench", systemImage: "doc.text.magnifyingglass")
                 }
                 .buttonStyle(SlabButtonStyle(tint: Palette.accent, compact: true))
                 if run.isLive {
@@ -637,10 +638,30 @@ struct AgentsView: View {
                         Task { try? await store.cancelTeamRun(id: run.id) }
                     }
                     .buttonStyle(SlabButtonStyle(tint: Palette.failed, compact: true))
+                } else {
+                    Button(role: .destructive) {
+                        Task { try? await store.deleteTeamRun(id: run.id) }
+                    } label: {
+                        Image(systemName: "trash")
+                    }
+                    .buttonStyle(SlabButtonStyle(tint: Palette.failed, compact: true))
                 }
             }
             Text(run.goal).font(Typo.body.weight(.medium)).foregroundStyle(Palette.text)
-            if let artifact = run.finalArtifactJson, !artifact.isEmpty {
+            if !run.planDag.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 5) {
+                        ForEach(run.planDag) { node in
+                            PillBadge(
+                                text: (node.assignedRole ?? node.id).capitalized,
+                                tint: node.status == "done" ? Palette.live : (node.status == "running" ? Palette.accent : Palette.textTertiary),
+                                filled: node.status == "running"
+                            )
+                        }
+                    }
+                }
+            }
+            if let artifact = run.finalArtifactJson ?? run.finalResult, !artifact.isEmpty {
                 Text(artifact)
                     .font(Typo.monoSmall)
                     .foregroundStyle(Palette.textSecondary)
@@ -803,6 +824,9 @@ struct TaskCard: View {
                 if task.autoApprove {
                     PillBadge(text: "AUTO-APPROVE", tint: Palette.live)
                 }
+                if task.headless {
+                    PillBadge(text: "HEADLESS", tint: Palette.accent)
+                }
                 if !task.matchedSkills.isEmpty {
                     PillBadge(text: "SKILL", tint: Palette.accent)
                 }
@@ -879,6 +903,9 @@ struct TaskDetailView: View {
                         Text(task.stateLabel.uppercased()).font(Typo.label).tracking(1.2).foregroundStyle(tint)
                         if task.autoApprove {
                             PillBadge(text: "AUTO-APPROVE ON", tint: Palette.live, filled: true)
+                        }
+                        if task.headless {
+                            PillBadge(text: "HEADLESS", tint: Palette.accent, filled: true)
                         }
                         Spacer()
                         Text(task.id).font(Typo.monoSmall).foregroundStyle(Palette.textTertiary).lineLimit(1)
@@ -1386,6 +1413,7 @@ struct NewTaskSheet: View {
     @State private var url = ""
     @State private var maxSteps = 25
     @AppStorage("hollow.ios.autoApprove") private var autoApprove = false
+    @AppStorage("hollow.ios.headless") private var headless = false
     @State private var working = false
     @State private var error: String?
     @FocusState private var focused: Bool
@@ -1448,6 +1476,11 @@ struct NewTaskSheet: View {
                         Label("Auto-Approve steps", systemImage: autoApprove ? "bolt.fill" : "hand.raised")
                     }
                     .tint(Palette.live)
+
+                    Toggle(isOn: $headless) {
+                        Label("Run headless", systemImage: headless ? "eye.slash.fill" : "macwindow")
+                    }
+                    .tint(Palette.accent)
 
                     TextField("Start URL (optional)", text: $url)
                         .keyboardType(.URL)
@@ -1548,7 +1581,8 @@ struct NewTaskSheet: View {
             idempotencyKey: UUID().uuidString,
             requireActionApproval: false,
             autoApprove: autoApprove,
-            closureTier: autoApprove ? "auto" : nil
+            closureTier: autoApprove ? "auto" : nil,
+            headless: headless ? true : nil
         )
         Task {
             do {
@@ -1726,33 +1760,86 @@ private struct NewWatcherSheet: View {
 private struct NewTeamRunSheet: View {
     @Environment(WorkspaceStore.self) private var store
     @Environment(\.dismiss) private var dismiss
+    @State private var topology = "hierarchical_dag"
     @State private var selectedProfile = ""
+    @State private var selectedProfiles: Set<String> = []
     @State private var goal = ""
     @State private var url = ""
     @State private var doneCriteria = ""
     @State private var executeBrowser = true
+    @AppStorage("hollow.ios.headless") private var headlessBrowser = false
     @State private var maxIterations = 3
     @State private var maxSteps = 24
+    @State private var maxTokens = 24000
     @State private var error: String?
 
     var body: some View {
         NavigationStack {
             Form {
-                Section("Multi-Agent Goal") {
+                Section("Quick Templates") {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            templateChip("Price & Policy Verify", topo: "hierarchical_dag", browser: true, tokens: 24000, goal: "Verify pricing tiers and refund terms in the live browser with cited evidence.")
+                            templateChip("Multi-Profile Matrix", topo: "parallel_profiles", browser: true, tokens: 48000, goal: "Compare page pricing and availability across selected profiles and synthesize a matrix.")
+                            templateChip("Adversarial Debate", topo: "adversarial_debate", browser: false, tokens: 32000, goal: "Run blinded dual assessments plus Devil's Advocate Critic and Arbiter synthesis.")
+                            templateChip("Fast Spot Check", topo: "research_verify", browser: false, tokens: 12000, goal: "Rapidly research key claims and verify against done criteria.")
+                        }
+                        .padding(.vertical, 2)
+                    }
+                }
+
+                Section("Topology & Target Profiles") {
+                    Picker("Topology", selection: $topology) {
+                        Text("Pipeline DAG").tag("hierarchical_dag")
+                        Text("Parallel Profiles").tag("parallel_profiles")
+                        Text("Adversarial Debate").tag("adversarial_debate")
+                        Text("Research & Verify").tag("research_verify")
+                    }
+
                     if !store.profiles.isEmpty {
-                        Picker("Profile", selection: $selectedProfile) {
-                            ForEach(store.profiles) { p in Text(p.name).tag(p.id) }
+                        if topology == "parallel_profiles" {
+                            ForEach(store.profiles) { p in
+                                let picked = selectedProfiles.contains(p.id)
+                                Button {
+                                    if picked { selectedProfiles.remove(p.id) } else { selectedProfiles.insert(p.id) }
+                                } label: {
+                                    HStack {
+                                        Image(systemName: picked ? "checkmark.circle.fill" : "circle")
+                                            .foregroundStyle(picked ? Palette.accent : Palette.textTertiary)
+                                        Text(p.name).foregroundStyle(Palette.text)
+                                        Spacer()
+                                    }
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        } else {
+                            Picker("Profile", selection: $selectedProfile) {
+                                ForEach(store.profiles) { p in Text(p.name).tag(p.id) }
+                            }
                         }
                     }
-                    TextField("Goal for Researcher, Builder, Critic & Arbiter…", text: $goal, axis: .vertical)
-                        .lineLimit(4...7)
+                }
+
+                Section("Multi-Agent Goal & Budgets") {
+                    TextField("Goal for specialist team…", text: $goal, axis: .vertical)
+                        .lineLimit(3...6)
                     TextField("Starting URL (optional)", text: $url).font(Typo.mono)
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
                     TextField("Done criteria (optional)", text: $doneCriteria)
-                    Toggle("Execute live browser actions", isOn: $executeBrowser)
+                    Toggle("Execute & await live browser actions", isOn: $executeBrowser)
                         .tint(Palette.live)
                     Stepper("Specialist rounds: \(maxIterations)", value: $maxIterations, in: 1...12)
+                    Picker("Token budget", selection: $maxTokens) {
+                        Text("12k tokens").tag(12000)
+                        Text("24k tokens").tag(24000)
+                        Text("48k tokens").tag(48000)
+                        Text("96k tokens").tag(96000)
+                    }
                     if executeBrowser {
+                        Toggle(isOn: $headlessBrowser) {
+                            Label("Run browser headless", systemImage: headlessBrowser ? "eye.slash.fill" : "macwindow")
+                        }
+                        .tint(Palette.accent)
                         Stepper("Browser step limit: \(maxSteps)", value: $maxSteps, in: 5...200, step: 5)
                     }
                 }
@@ -1768,14 +1855,21 @@ private struct NewTeamRunSheet: View {
                     Button("Launch") {
                         Task {
                             do {
+                                let multi = topology == "parallel_profiles" ? Array(selectedProfiles).sorted() : []
+                                let primary = topology == "parallel_profiles" ? multi.first : (selectedProfile.isEmpty ? nil : selectedProfile)
                                 try await store.startTeamRun(
-                                    profileId: selectedProfile.isEmpty ? nil : selectedProfile,
+                                    profileId: primary,
+                                    profileIds: multi,
+                                    topology: topology,
                                     goal: goal.trimmingCharacters(in: .whitespacesAndNewlines),
                                     url: url.trimmingCharacters(in: .whitespaces),
                                     doneCriteria: doneCriteria.trimmingCharacters(in: .whitespaces),
                                     executeBrowser: executeBrowser,
+                                    headless: (executeBrowser && headlessBrowser) ? true : nil,
+                                    awaitBrowser: true,
                                     maxIterations: maxIterations,
-                                    maxSteps: executeBrowser ? maxSteps : nil
+                                    maxSteps: executeBrowser ? maxSteps : nil,
+                                    maxTokens: maxTokens
                                 )
                                 dismiss()
                             } catch { self.error = describe(error) }
@@ -1784,7 +1878,20 @@ private struct NewTeamRunSheet: View {
                     .disabled(goal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
-            .onAppear { selectedProfile = store.profiles.first?.id ?? "" }
+            .onAppear {
+                selectedProfile = store.profiles.first?.id ?? ""
+                selectedProfiles = Set(store.profiles.prefix(2).map(\.id))
+            }
         }
+    }
+
+    private func templateChip(_ label: String, topo: String, browser: Bool, tokens: Int, goal presetGoal: String) -> some View {
+        Button(label) {
+            topology = topo
+            executeBrowser = browser
+            maxTokens = tokens
+            goal = presetGoal
+        }
+        .buttonStyle(SlabButtonStyle(tint: Palette.accent, compact: true))
     }
 }

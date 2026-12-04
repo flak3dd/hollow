@@ -78,7 +78,10 @@ pub use node::{
     encode_qr_matrix, parse_companion_scopes, render_terminal_qr, NodeInfoView, NodeMetadata,
     NodeRole,
 };
-pub use orchestrator::{MultiAgentCoordinator, OrchestrateRequest, OrchestrationDetailView};
+pub use orchestrator::{
+    MultiAgentCoordinator, OrchestrateRequest, OrchestrationDetailView, OrchestrationTopology,
+    SteerOrchestrationRequest,
+};
 pub use playbooks::{
     LocatorMissPolicy, PendingHealView, PlaybookInput, PlaybookParameter, PlaybookRunResult,
     PlaybookStep, PlaybookStepTrace, PlaybookView, PromoteHealsRequest, RunPlaybookRequest,

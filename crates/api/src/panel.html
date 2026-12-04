@@ -3255,6 +3255,10 @@
                 <input type="checkbox" id="task-approve" aria-label="Ask before write actions">
                 <span id="approve-toggle-label">Hands-free</span>
               </label>
+              <label for="task-headless" class="approve-toggle" title="Run browser in headless background mode without opening a window">
+                <input type="checkbox" id="task-headless" aria-label="Run task headless">
+                <span>Headless</span>
+              </label>
               <button type="button" class="ghost-action" id="tray-playbooks-btn" title="Open Models &amp; Playbooks">Playbooks</button>
             </div>
 
@@ -7358,6 +7362,7 @@
         closure_tier: document.getElementById("agent-closure-tier").value,
         ...(cadenceVal && cadenceVal !== "profile_default" ? { input_realism: cadenceVal } : {}),
         require_action_approval: document.getElementById("task-approve").checked,
+        ...(document.getElementById("task-headless")?.checked ? { headless: true } : {}),
         ...(pendingRecipeProofs.length ? { proofs: pendingRecipeProofs } : {}),
       };
       say(status, "Starting task on " + p.name + "…", false);

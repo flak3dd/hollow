@@ -34,38 +34,68 @@ enum Palette {
         })
     }
 
-    // Window backdrop, sidebar/header panel, raised card, elevated tile, and input well.
-    // Dark mode uses lifted dusk slate-indigo surfaces (#1F2638 -> #262F45 -> #2E3952 -> #384563)
-    // anchored by the signature OG dark Hollow navy rail (#141929);
-    // Light mode uses crisp pearl/alabaster tones (#F1F4F9 -> #E6ECF5 -> #FFFFFF).
+    // Window backdrop, sidebar/header panel, raised frosted card, smoked-glass controls, and recessed well.
+    // Dark mode pairs deep slate-indigo rail/wells with lifted frosted glass cards and contrasting smoked buttons;
+    // Light mode pairs a crisp pearl-mist canvas (#F1F4F9) with deeper smoked-slate sidebar/wells/buttons (#DFE5EF / #D2DAE9)
+    // so glassmorphic containers and interactive buttons pop cleanly against the background.
     static let void = adaptive(
-        dark: (0.122, 0.149, 0.220, 1.0),
-        light: (0.945, 0.961, 0.976, 1.0)
+        dark: (0.129, 0.157, 0.227, 1.0),
+        light: (0.945, 0.955, 0.975, 1.0)
     )
     static let panel = adaptive(
-        dark: (0.149, 0.184, 0.271, 1.0),
-        light: (0.906, 0.925, 0.957, 1.0)
+        dark: (0.157, 0.192, 0.278, 0.90),
+        light: (0.902, 0.920, 0.953, 0.90)
     )
     static let raised = adaptive(
-        dark: (0.180, 0.224, 0.322, 1.0),
-        light: (1.000, 1.000, 1.000, 1.0)
+        dark: (0.196, 0.239, 0.341, 0.86),
+        light: (0.984, 0.988, 0.996, 0.86)
     )
     static let elevated = adaptive(
-        dark: (0.220, 0.271, 0.388, 1.0),
-        light: (0.933, 0.949, 0.976, 1.0)
+        dark: (0.247, 0.302, 0.427, 0.90),
+        light: (0.824, 0.855, 0.912, 0.92)
     )
     static let inset = adaptive(
-        dark: (0.106, 0.133, 0.200, 1.0),
-        light: (0.957, 0.969, 0.984, 1.0)
+        dark: (0.098, 0.122, 0.180, 0.88),
+        light: (0.855, 0.880, 0.925, 0.88)
     )
-    /// Signature OG dark Hollow structural rail & viewport stage (`#141929` & `#192033`).
+    /// Darker smoked-glass structural rail & viewport stage.
     static let deep = adaptive(
-        dark: (0.078, 0.098, 0.161, 1.0),
-        light: (0.886, 0.910, 0.941, 1.0)
+        dark: (0.094, 0.116, 0.173, 1.0),
+        light: (0.875, 0.898, 0.937, 1.0)
     )
     static let deepRaised = adaptive(
-        dark: (0.098, 0.125, 0.200, 1.0),
-        light: (0.918, 0.937, 0.961, 1.0)
+        dark: (0.122, 0.149, 0.220, 1.0),
+        light: (0.910, 0.929, 0.961, 1.0)
+    )
+
+    /// Smoked-glass gradient stops, specular rim highlight, and contact shadow.
+    static let glassCardTop = adaptive(
+        dark: (0.224, 0.271, 0.384, 0.84),
+        light: (0.992, 0.995, 1.000, 0.88)
+    )
+    static let glassCardBottom = adaptive(
+        dark: (0.153, 0.188, 0.275, 0.90),
+        light: (0.918, 0.935, 0.965, 0.90)
+    )
+    static let glassButtonTop = adaptive(
+        dark: (0.275, 0.333, 0.467, 0.90),
+        light: (0.882, 0.906, 0.949, 0.92)
+    )
+    static let glassButtonBottom = adaptive(
+        dark: (0.196, 0.243, 0.353, 0.94),
+        light: (0.816, 0.849, 0.908, 0.95)
+    )
+    static let glassButtonPressed = adaptive(
+        dark: (0.157, 0.196, 0.290, 0.96),
+        light: (0.769, 0.808, 0.878, 0.97)
+    )
+    static let glassRimHighlight = adaptive(
+        dark: (1.0, 1.0, 1.0, 0.20),
+        light: (1.0, 1.0, 1.0, 0.78)
+    )
+    static let glassShadow = adaptive(
+        dark: (0.02, 0.04, 0.09, 0.42),
+        light: (0.06, 0.10, 0.20, 0.11)
     )
 
     /// Semantic aliases matching `design/tokens.json` (`bg.base`, `bg.surface`, `bg.deep.raised`).
@@ -74,12 +104,12 @@ enum Palette {
     static var well: Color { deepRaised }
 
     static let stroke = adaptive(
-        dark: (1.0, 1.0, 1.0, 0.13),
-        light: (0.08, 0.12, 0.20, 0.11)
+        dark: (1.0, 1.0, 1.0, 0.14),
+        light: (0.07, 0.11, 0.20, 0.15)
     )
     static let strokeStrong = adaptive(
-        dark: (1.0, 1.0, 1.0, 0.22),
-        light: (0.08, 0.12, 0.20, 0.20)
+        dark: (1.0, 1.0, 1.0, 0.24),
+        light: (0.07, 0.11, 0.20, 0.25)
     )
 
     static let text = adaptive(
@@ -109,8 +139,8 @@ enum Palette {
         light: (0.847, 0.216, 0.216, 1.0)
     )
     static let accent = adaptive(
-        dark: (0.482, 0.608, 1.000, 1.0),
-        light: (0.200, 0.365, 0.800, 1.0)
+        dark: (0.510, 0.635, 1.000, 1.0),
+        light: (0.220, 0.400, 0.890, 1.0)
     )
 
     /// Choose readable ink for filled semantic buttons in either appearance.
@@ -252,24 +282,119 @@ struct SectionLabel: View {
     }
 }
 
+// MARK: - Glassmorphic Containers & Buttons
+
+struct GlassContainerModifier: ViewModifier {
+    var cornerRadius: CGFloat = 10
+    var isHighlighted: Bool = false
+    var strokeColor: Color? = nil
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        content
+            .background {
+                ZStack {
+                    shape.fill(.ultraThinMaterial)
+                    shape.fill(
+                        LinearGradient(
+                            colors: [Palette.glassCardTop, Palette.glassCardBottom],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+                }
+            }
+            .overlay(
+                shape.strokeBorder(
+                    LinearGradient(
+                        colors: [Palette.glassRimHighlight, Color.clear],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    ),
+                    lineWidth: 1
+                )
+            )
+            .overlay(
+                shape.strokeBorder(
+                    isHighlighted ? Palette.accent : (strokeColor ?? Palette.strokeStrong),
+                    lineWidth: isHighlighted ? 1.5 : 1
+                )
+            )
+            .clipShape(shape)
+            .shadow(color: Palette.glassShadow, radius: 10, x: 0, y: 4)
+    }
+}
+
+struct GlassPillButtonModifier: ViewModifier {
+    var cornerRadius: CGFloat = 7
+    var tint: Color? = nil
+    var isActive: Bool = false
+    @Environment(\.colorScheme) private var colorScheme
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        let activeTint = tint ?? Palette.accent
+        content
+            .background {
+                ZStack {
+                    shape.fill(.ultraThinMaterial)
+                    if isActive {
+                        shape.fill(activeTint.opacity(colorScheme == .light ? 0.18 : 0.24))
+                    } else {
+                        shape.fill(
+                            LinearGradient(
+                                colors: [Palette.glassButtonTop, Palette.glassButtonBottom],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        )
+                    }
+                }
+            }
+            .overlay(
+                shape.strokeBorder(
+                    LinearGradient(
+                        colors: [Palette.glassRimHighlight, Color.clear],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    ),
+                    lineWidth: 1
+                )
+            )
+            .overlay(
+                shape.strokeBorder(
+                    isActive ? activeTint.opacity(0.48) : Palette.strokeStrong,
+                    lineWidth: 1
+                )
+            )
+            .clipShape(shape)
+            .shadow(color: Palette.glassShadow.opacity(0.75), radius: 3, x: 0, y: 1.5)
+    }
+}
+
+extension View {
+    func glassContainer(cornerRadius: CGFloat = 10, isHighlighted: Bool = false, strokeColor: Color? = nil) -> some View {
+        modifier(GlassContainerModifier(cornerRadius: cornerRadius, isHighlighted: isHighlighted, strokeColor: strokeColor))
+    }
+
+    func glassPillButton(cornerRadius: CGFloat = 7, tint: Color? = nil, isActive: Bool = false) -> some View {
+        modifier(GlassPillButtonModifier(cornerRadius: cornerRadius, tint: tint, isActive: isActive))
+    }
+}
+
 // MARK: - Card
 
-/// A raised panel with a crisp 1px border and tactical studio corner geometry.
+/// A frosted glassmorphic panel with darker smoked depth, top specular rim, and crisp border.
 struct Card<Content: View>: View {
     var padding: CGFloat = 15
-    var strokeColor: Color = Palette.stroke
+    var strokeColor: Color = Palette.strokeStrong
     @ViewBuilder var content: Content
 
     var body: some View {
         content
             .padding(padding)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Palette.raised)
-            .overlay(
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .strokeBorder(strokeColor, lineWidth: 1)
-            )
-            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .glassContainer(cornerRadius: 10, strokeColor: strokeColor)
     }
 }
 
@@ -288,7 +413,7 @@ struct MetricTile: View {
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(tint)
                     .frame(width: 18, height: 18)
-                    .background(tint.opacity(0.13))
+                    .background(tint.opacity(0.15))
                     .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
                 Text(label.uppercased())
                     .font(Typo.monoMicro)
@@ -315,12 +440,7 @@ struct MetricTile: View {
         .padding(.horizontal, 11)
         .padding(.vertical, 10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Palette.raised)
-        .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(Palette.stroke, lineWidth: 1)
-        )
-        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .glassContainer(cornerRadius: 9, strokeColor: Palette.strokeStrong)
     }
 }
 
@@ -406,12 +526,9 @@ struct SlabButtonStyle: ButtonStyle {
             ? Palette.contrastingInk(on: tint, scheme: colorScheme)
             : Palette.readableInk(for: tint, scheme: colorScheme)
         let fg: Color = isEnabled ? activeFg : Palette.textFaint
-        let bg: Color = isEnabled
-            ? (filled ? tint : Palette.elevated.opacity(configuration.isPressed ? 0.96 : 0.78))
-            : Palette.inset
         let border: Color = isEnabled
-            ? (filled ? tint.opacity(0.45) : tint.opacity(colorScheme == .light ? 0.42 : 0.32))
-            : Palette.strokeStrong
+            ? (filled ? tint.opacity(0.55) : (tint == Palette.text || tint == Palette.textDim ? Palette.strokeStrong : tint.opacity(0.38)))
+            : Palette.stroke
 
         configuration.label
             .font((compact ? Typo.small : Typo.body).weight(.medium))
@@ -419,9 +536,50 @@ struct SlabButtonStyle: ButtonStyle {
             .foregroundStyle(fg)
             .padding(.horizontal, compact ? 10 : 12.5)
             .padding(.vertical, compact ? 5 : 6.5)
-            .background(shape.fill(bg))
+            .background {
+                if isEnabled {
+                    if filled {
+                        ZStack {
+                            shape.fill(tint)
+                            shape.fill(
+                                LinearGradient(
+                                    colors: [Color.white.opacity(0.22), Color.black.opacity(0.14)],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                )
+                            )
+                        }
+                    } else {
+                        ZStack {
+                            shape.fill(.ultraThinMaterial)
+                            shape.fill(
+                                LinearGradient(
+                                    colors: configuration.isPressed
+                                        ? [Palette.glassButtonPressed, Palette.glassButtonPressed]
+                                        : [Palette.glassButtonTop, Palette.glassButtonBottom],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                )
+                            )
+                        }
+                    }
+                } else {
+                    shape.fill(Palette.inset)
+                }
+            }
+            .overlay(
+                shape.strokeBorder(
+                    LinearGradient(
+                        colors: [isEnabled ? Palette.glassRimHighlight.opacity(filled ? 0.45 : 0.9) : Color.clear, Color.clear],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    ),
+                    lineWidth: 1
+                )
+            )
             .overlay(shape.strokeBorder(border, lineWidth: 1))
-            .opacity(isEnabled && configuration.isPressed ? 0.86 : 1.0)
+            .shadow(color: isEnabled ? Palette.glassShadow.opacity(filled ? 0.9 : 0.75) : .clear, radius: 3, x: 0, y: 1.5)
+            .opacity(isEnabled && configuration.isPressed ? 0.88 : 1.0)
             .scaleEffect(isEnabled && configuration.isPressed && !reduceMotion ? 0.985 : 1.0)
             .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: configuration.isPressed)
             .contentShape(shape)
@@ -444,14 +602,57 @@ struct SlabMenuLabelStyle: ViewModifier {
         let activeFg: Color = filled
             ? Palette.contrastingInk(on: tint, scheme: colorScheme)
             : Palette.readableInk(for: tint, scheme: colorScheme)
+        let border: Color = isEnabled
+            ? (filled ? tint.opacity(0.55) : (tint == Palette.text || tint == Palette.textDim ? Palette.strokeStrong : tint.opacity(0.38)))
+            : Palette.stroke
+
         content
             .font((compact ? Typo.small : Typo.body).weight(.medium))
             .monospacedDigit()
             .foregroundStyle(isEnabled ? activeFg : Palette.textFaint)
             .padding(.horizontal, compact ? 10 : 12.5)
             .padding(.vertical, compact ? 5 : 6.5)
-            .background(shape.fill(isEnabled ? (filled ? tint : Palette.elevated.opacity(0.78)) : Palette.inset))
-            .overlay(shape.strokeBorder(isEnabled ? (filled ? tint.opacity(0.45) : tint.opacity(colorScheme == .light ? 0.42 : 0.32)) : Palette.strokeStrong, lineWidth: 1))
+            .background {
+                if isEnabled {
+                    if filled {
+                        ZStack {
+                            shape.fill(tint)
+                            shape.fill(
+                                LinearGradient(
+                                    colors: [Color.white.opacity(0.22), Color.black.opacity(0.14)],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                )
+                            )
+                        }
+                    } else {
+                        ZStack {
+                            shape.fill(.ultraThinMaterial)
+                            shape.fill(
+                                LinearGradient(
+                                    colors: [Palette.glassButtonTop, Palette.glassButtonBottom],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                )
+                            )
+                        }
+                    }
+                } else {
+                    shape.fill(Palette.inset)
+                }
+            }
+            .overlay(
+                shape.strokeBorder(
+                    LinearGradient(
+                        colors: [isEnabled ? Palette.glassRimHighlight.opacity(filled ? 0.45 : 0.9) : Color.clear, Color.clear],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    ),
+                    lineWidth: 1
+                )
+            )
+            .overlay(shape.strokeBorder(border, lineWidth: 1))
+            .shadow(color: isEnabled ? Palette.glassShadow.opacity(filled ? 0.9 : 0.75) : .clear, radius: 3, x: 0, y: 1.5)
             .contentShape(shape)
     }
 }
@@ -516,7 +717,7 @@ struct MonoField: View {
             .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Palette.inset))
             .overlay(
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .strokeBorder(focused ? Palette.accent : Palette.strokeStrong, lineWidth: 1)
+                    .strokeBorder(focused ? Palette.accent : Palette.stroke, lineWidth: 1)
             )
             .contentShape(Rectangle())
             .onTapGesture { focused = true }
@@ -545,7 +746,7 @@ struct SecureMonoField: View {
             .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Palette.inset))
             .overlay(
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .strokeBorder(focused ? Palette.accent : Palette.strokeStrong, lineWidth: 1)
+                    .strokeBorder(focused ? Palette.accent : Palette.stroke, lineWidth: 1)
             )
             .contentShape(Rectangle())
             .onTapGesture { focused = true }
@@ -609,7 +810,7 @@ struct MonoMultilineField: View {
         .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Palette.inset))
         .overlay(
             RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .strokeBorder(focused ? Palette.accent : Palette.strokeStrong, lineWidth: 1)
+                .strokeBorder(focused ? Palette.accent : Palette.stroke, lineWidth: 1)
         )
         .contentShape(Rectangle())
         .onTapGesture { focused = true }
@@ -772,7 +973,7 @@ struct SearchField: View {
         .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Palette.inset))
         .overlay(
             RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .strokeBorder(focused ? Palette.accent : Palette.strokeStrong, lineWidth: 1)
+                .strokeBorder(focused ? Palette.accent : Palette.stroke, lineWidth: 1)
         )
     }
 }
@@ -988,7 +1189,7 @@ struct SubnavTabBar<Tab: Hashable>: View {
             .padding(.horizontal, 14)
             .padding(.vertical, 6)
         }
-        .background(Palette.panel)
+        .background(Palette.base)
         .overlay(alignment: .bottom) {
             Rectangle().fill(Palette.stroke).frame(height: 1)
         }

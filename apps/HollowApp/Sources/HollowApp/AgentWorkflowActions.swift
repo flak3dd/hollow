@@ -215,34 +215,79 @@ extension AppModel {
         }
     }
 
+    @discardableResult
     func startMultiAgentTeamRun(
         profileId: String?,
+        profileIds: [String] = [],
+        topology: String = OrchestrationTopologyChoice.hierarchicalDag.rawValue,
         goal: String,
         url: String?,
         doneCriteria: String?,
         executeBrowser: Bool,
+        headless: Bool? = nil,
+        awaitBrowser: Bool = true,
         maxIterations: Int = 3,
-        maxSteps: Int? = nil
-    ) async {
-        guard let api = server.api else { return }
+        maxSteps: Int? = nil,
+        maxTokens: Int = 24000
+    ) async -> OrchestrationRunModel? {
+        guard let api = server.api else { return nil }
         do {
+            let cleanUrl = url?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let cleanCriteria = doneCriteria?.trimmingCharacters(in: .whitespacesAndNewlines)
             let detail = try await api.startOrchestration(
                 OrchestrateRequestModel(
                     profileId: profileId,
+                    profileIds: profileIds.isEmpty ? nil : profileIds,
+                    topology: topology,
                     goal: goal,
-                    url: url?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == true ? nil : url,
-                    doneCriteria: doneCriteria?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == true ? nil : doneCriteria,
+                    url: cleanUrl?.isEmpty == true ? nil : cleanUrl,
+                    doneCriteria: cleanCriteria?.isEmpty == true ? nil : cleanCriteria,
                     maxIterations: max(1, min(maxIterations, 12)),
                     maxSteps: maxSteps.map { max(1, min($0, 200)) },
-                    maxTokens: 24000,
+                    maxTokens: max(2048, min(maxTokens, 500_000)),
                     executeBrowser: executeBrowser,
+                    headless: headless,
+                    awaitBrowser: executeBrowser ? awaitBrowser : nil,
                     background: true
                 )
             )
             orchestrationRuns = (try? await api.listOrchestrationRuns()) ?? [detail.run]
             banner = Banner(level: .success, text: "Started Multi-Agent Team Run.")
-            try? await Task.sleep(for: .seconds(2))
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(2))
+                guard let self, let refreshedApi = self.server.api else { return }
+                self.orchestrationRuns = (try? await refreshedApi.listOrchestrationRuns()) ?? self.orchestrationRuns
+            }
+            return detail.run
+        } catch {
+            banner = Banner(level: .failure, text: error.localizedDescription)
+            return nil
+        }
+    }
+
+    func steerMultiAgentRun(id: String, note: String) async -> OrchestrationDetailModel? {
+        guard let api = server.api else { return nil }
+        let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        do {
+            let detail = try await api.steerOrchestration(id: id, note: trimmed)
             orchestrationRuns = (try? await api.listOrchestrationRuns()) ?? orchestrationRuns
+            agentActivityLogs = (try? await api.listAgentActivity(limit: 120)) ?? agentActivityLogs
+            banner = Banner(level: .success, text: "Injected live directive onto Team Blackboard.")
+            return detail
+        } catch {
+            banner = Banner(level: .failure, text: error.localizedDescription)
+            return nil
+        }
+    }
+
+    func deleteMultiAgentRun(id: String) async {
+        guard let api = server.api else { return }
+        do {
+            try await api.deleteOrchestration(id: id)
+            orchestrationRuns.removeAll { $0.id == id }
+            agentActivityLogs = (try? await api.listAgentActivity(limit: 120)) ?? agentActivityLogs
+            banner = Banner(level: .info, text: "Deleted Multi-Agent Team Run.")
         } catch {
             banner = Banner(level: .failure, text: error.localizedDescription)
         }

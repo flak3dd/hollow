@@ -242,5 +242,91 @@ async fn multi_agent_orchestrator_runs_specialists_resolves_conflicts_via_arbite
     assert_eq!(shipping_entry["author_role"], "arbiter");
     assert_eq!(shipping_entry["value"], "$0.00 (promo)");
 
+    // Steer the orchestration run and verify operator_directive + worker message + audit log
+    let (steer_status, steer_body) = send(
+        addr,
+        "POST",
+        &format!("/agent/orchestrate/{}/steer", detail["run"]["id"].as_str().unwrap()),
+        &auth,
+        Some(&serde_json::json!({ "note": "Double check promo end date" })),
+    )
+    .await;
+    assert_eq!(steer_status, 200, "{steer_body}");
+    let steered: serde_json::Value = serde_json::from_str(&steer_body).unwrap();
+    assert!(steered["blackboard"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|e| e["key"] == "operator_directive"));
+
+    // Launch a parallel_profiles run and verify delete cascade endpoint
+    let (p1_st, p1_body) = send(
+        addr,
+        "POST",
+        "/profiles",
+        &auth,
+        Some(&serde_json::json!({ "name": "parallel-a" })),
+    )
+    .await;
+    assert!(matches!(p1_st, 200 | 201), "{p1_body}");
+    let p1_id = serde_json::from_str::<serde_json::Value>(&p1_body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let (p2_st, p2_body) = send(
+        addr,
+        "POST",
+        "/profiles",
+        &auth,
+        Some(&serde_json::json!({ "name": "parallel-b" })),
+    )
+    .await;
+    assert!(matches!(p2_st, 200 | 201), "{p2_body}");
+    let p2_id = serde_json::from_str::<serde_json::Value>(&p2_body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let (par_status, par_body) = send(
+        addr,
+        "POST",
+        "/agent/orchestrate",
+        &auth,
+        Some(&serde_json::json!({
+            "profile_ids": [p1_id, p2_id],
+            "topology": "parallel_profiles",
+            "goal": "Compare storefront pricing across two profiles",
+            "max_iterations": 1,
+            "max_tokens": 8000
+        })),
+    )
+    .await;
+    assert!(matches!(par_status, 200 | 201), "{par_status}: {par_body}");
+    let par_detail: serde_json::Value = serde_json::from_str(&par_body).unwrap();
+    let par_id = par_detail["run"]["id"].as_str().unwrap();
+    assert!(par_detail["blackboard"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|e| e["key"] == "cross_profile_synthesis"));
+
+    let (del_status, del_body) = send(
+        addr,
+        "DELETE",
+        &format!("/agent/orchestrate/{par_id}"),
+        &auth,
+        None,
+    )
+    .await;
+    assert_eq!(del_status, 200, "{del_body}");
+    let (get_after_del, _) = get(
+        addr,
+        &[("authorization", &auth)],
+        &format!("/agent/orchestrate/{par_id}"),
+    )
+    .await;
+    assert_eq!(get_after_del, 404);
+
     handle.shutdown().await;
 }

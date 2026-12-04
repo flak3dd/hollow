@@ -775,6 +775,7 @@ impl AgentRunner {
             cloud_sync: self.cloud_sync.clone(),
             usage_atomics: self.usage_atomics.clone(),
             data_root: self.data_root.clone(),
+            default_headless: self.raw_config().default_headless,
         };
         tokio::spawn(async move {
             let _slot = slot;
@@ -1217,6 +1218,7 @@ impl AgentRunner {
                 spec.navigation_policy = prev.navigation_policy;
                 spec.claim_schema = prev.claim_schema;
                 spec.confidence_threshold = prev.confidence_threshold;
+                spec.headless = prev.headless;
             }
         }
         self.start(view.profile_id, spec).await
@@ -1344,6 +1346,11 @@ fn stored_to_view(
         .and_then(|v| v.get("auto_approve"))
         .and_then(|b| b.as_bool())
         .unwrap_or(false);
+    let headless = parsed_spec
+        .as_ref()
+        .and_then(|v| v.get("headless"))
+        .and_then(|b| b.as_bool())
+        .unwrap_or(false);
     let max_steps = parsed_spec
         .as_ref()
         .and_then(|v| v.get("max_steps"))
@@ -1373,6 +1380,7 @@ fn stored_to_view(
         control: None,
         pending_approval: None,
         auto_approve,
+        headless,
         output_format,
         structured_result: None,
         workspace: None,
@@ -1716,9 +1724,14 @@ struct RunCtx {
     cloud_sync: Arc<crate::cloud_sync::CloudSyncCoordinator>,
     usage_atomics: RunnerUsageAtomics,
     data_root: PathBuf,
+    default_headless: bool,
 }
 
-async fn launch_browser_for_task(ctx: &RunCtx, shared: &TaskShared) -> Option<u16> {
+async fn launch_browser_for_task(
+    ctx: &RunCtx,
+    shared: &TaskShared,
+    task_headless: Option<bool>,
+) -> Option<u16> {
     let profile = match ctx.service.get_profile(&shared.profile_id).await {
         Ok(p) => p,
         Err(_) => {
@@ -1816,14 +1829,17 @@ async fn launch_browser_for_task(ctx: &RunCtx, shared: &TaskShared) -> Option<u1
             .await;
         return None;
     }
+    let mut launch_profile = profile.clone();
+    let effective_headless = task_headless.unwrap_or(profile.settings.headless || ctx.default_headless);
+    launch_profile.settings.headless = effective_headless;
     match ctx
         .launcher
-        .launch(&profile, upstream.as_ref(), identity.as_ref(), false)
+        .launch(&launch_profile, upstream.as_ref(), identity.as_ref(), false)
         .await
     {
         Ok(l) => {
             ctx.launcher
-                .finalize_post_launch(&ctx.service, &profile, &l)
+                .finalize_post_launch(&ctx.service, &launch_profile, &l)
                 .await;
             Some(l.debug_port)
         }
@@ -1867,12 +1883,48 @@ async fn run_task<D: Decider + Send>(
         .unwrap_or(false);
 
     let (port, reused_running_browser) = match ctx.launcher.debug_port(&shared.profile_id).await {
-        Some(p) => (p, true),
-        None => match launch_browser_for_task(&ctx, &shared).await {
+        Some(p) => {
+            let currently_headless = ctx
+                .launcher
+                .expected_environment(&shared.profile_id)
+                .await
+                .is_some_and(|(_, h)| h);
+            if currently_headless && spec.headless == Some(false) {
+                if let Ok(profile) = ctx.service.get_profile(&shared.profile_id).await {
+                    let upstream = ctx.service.profile_proxy(&shared.profile_id).await.ok().flatten();
+                    let identity = match profile.identity_id {
+                        Some(iid) => ctx.service.get_identity(&iid).await.ok(),
+                        None => None,
+                    };
+                    let _ = ctx
+                        .launcher
+                        .open_window(&profile, upstream.as_ref(), identity.as_ref())
+                        .await;
+                }
+                if let Some(fresh) = ctx.launcher.debug_port(&shared.profile_id).await {
+                    (fresh, true)
+                } else {
+                    match launch_browser_for_task(&ctx, &shared, spec.headless).await {
+                        Some(np) => (np, false),
+                        None => return,
+                    }
+                }
+            } else {
+                (p, true)
+            }
+        }
+        None => match launch_browser_for_task(&ctx, &shared, spec.headless).await {
             Some(p) => (p, false),
             None => return,
         },
     };
+    let actual_headless = ctx
+        .launcher
+        .expected_environment(&shared.profile_id)
+        .await
+        .map(|(_, h)| h)
+        .unwrap_or_else(|| spec.headless.unwrap_or(ctx.default_headless));
+    shared.set_headless(actual_headless).await;
 
     let effective_mode = match spec.input_realism {
         Some(mode) => mode,
@@ -1906,7 +1958,7 @@ async fn run_task<D: Decider + Send>(
                     .join("locks")
                     .join(format!("{}.lease", shared.profile_id)),
             );
-            let Some(fresh_port) = launch_browser_for_task(&ctx, &shared).await else {
+            let Some(fresh_port) = launch_browser_for_task(&ctx, &shared, spec.headless).await else {
                 return;
             };
             match CdpTaskDriver::connect(
@@ -2713,8 +2765,22 @@ async fn drive_to_completion_with_usage<D: Decider>(
             return Terminal::Failed(String::new());
         }
         if index > last_index {
-            let reason =
-                format!("the step budget of {max_steps} was exhausted before the task completed");
+            let (ws_snap, last_url, outcomes): (Option<TaskWorkspaceView>, Option<String>, Vec<String>) = {
+                let inner = shared.inner.lock().await;
+                let url = task_checkpoint.current_url.clone();
+                let outs = inner.steps.iter().map(|s| s.outcome.clone()).collect();
+                (inner.workspace.clone(), url, outs)
+            };
+            let partial = crate::cognitive::synthesize_budget_exhausted_summary(
+                max_steps,
+                &spec.task,
+                last_url.as_deref(),
+                ws_snap.as_ref(),
+                &outcomes,
+            );
+            let reason = format!(
+                "the step budget of {max_steps} was exhausted before the task completed\n\n{partial}"
+            );
             driver
                 .notify_task_status(
                     &shared.id,
@@ -2857,6 +2923,13 @@ async fn drive_to_completion_with_usage<D: Decider>(
             if let Some(ref sb) = cached_skills_banner {
                 step_banners.push(sb.clone());
             }
+        }
+
+        if index == last_index && max_steps >= 3 {
+            step_banners.push(
+                "FINAL STEP REACHED: This is your last allowed step. Synthesize all verified findings gathered so far into a complete, coherent `done.result` that thoroughly answers the original goal (or emit `fail` only if an essential step remains unverified)."
+                    .into(),
+            );
         }
 
         // Pillars 2 & 7: Inject live Subtask DAG, Task Ledger, and active PlanDelta banner.
@@ -3549,8 +3622,11 @@ async fn drive_to_completion_with_usage<D: Decider>(
                 // runs only on high-stakes, structured-JSON, proof-bound, or Skim completions.
                 let expect_json = spec.output_format == crate::workflow::OutputFormat::Json;
                 if self_critique_retries == 0 && index < last_index {
-                    let mut critique_rejection =
-                        crate::cognitive::lightweight_done_self_check(&result, expect_json);
+                    let mut critique_rejection = crate::cognitive::check_done_answer_quality(
+                        &spec.task,
+                        &result,
+                        expect_json,
+                    );
                     if critique_rejection.is_none() {
                         let high_stakes_done = taint_active
                             || expect_json
@@ -3629,6 +3705,14 @@ async fn drive_to_completion_with_usage<D: Decider>(
                         return term;
                     }
                 }
+
+                let ws_snap = { shared.inner.lock().await.workspace.clone() };
+                let result = crate::cognitive::polish_and_enrich_task_result(
+                    &result,
+                    expect_json,
+                    ws_snap.as_ref(),
+                    Some(page.url.as_str()),
+                );
 
                 if spec.output_format == crate::workflow::OutputFormat::Json {
                     if let Ok(val) = serde_json::from_str::<serde_json::Value>(result.trim()) {

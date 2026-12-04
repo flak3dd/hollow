@@ -15,13 +15,13 @@ import AppKit
 extension AgentsView {
     @ViewBuilder
     var routinesTabContent: some View {
+        myRoutinesSection
+
         if !model.agentSchedules.isEmpty {
             activeSchedulesCard
         }
 
         standingWatchersSection
-
-        myRoutinesSection
 
         if !model.learnedSkills.isEmpty {
             learnedSkillsSection
@@ -59,27 +59,31 @@ extension AgentsView {
                         }
                         Spacer()
 
-                        HStack(spacing: 4) {
-                            Button("-") {
-                                Task { await model.updateDailyAutoRunCap(max(0, cap - 5)) }
+                        Menu {
+                            Section("Daily Automatic Run Cap") {
+                                ForEach([5, 15, 30, 50, 100], id: \.self) { limit in
+                                    Button("\(cap == limit ? "✓ " : "")Max \(limit) runs/day") {
+                                        Task { await model.updateDailyAutoRunCap(limit) }
+                                    }
+                                }
                             }
-                            .buttonStyle(SlabButtonStyle(tint: Palette.textDim, compact: true))
-                            Text("Max \(cap)/day")
-                                .font(Typo.small)
-                                .foregroundStyle(Palette.text)
-                                .frame(minWidth: 74)
-                            Button("+") {
-                                Task { await model.updateDailyAutoRunCap(min(200, cap + 5)) }
+                            Divider()
+                            Button("View Audit Log…") {
+                                processReviewTarget = .auditStream
                             }
-                            .buttonStyle(SlabButtonStyle(tint: Palette.textDim, compact: true))
-                        }
-
-                        Button {
-                            processReviewTarget = .auditStream
                         } label: {
-                            Label("Audit Log", systemImage: "doc.text.magnifyingglass")
+                            HStack(spacing: 4) {
+                                Text("Cap: \(used)/\(cap) today")
+                                    .font(Typo.small.weight(.medium))
+                                Image(systemName: "chevron.down")
+                                    .font(.system(size: 8.5, weight: .bold))
+                                    .opacity(0.7)
+                            }
                         }
-                        .buttonStyle(SlabButtonStyle(tint: Palette.textDim, compact: true))
+                        .menuStyle(.borderlessButton)
+                        .menuIndicator(.hidden)
+                        .slabMenuLabel(tint: Palette.textDim, compact: true)
+                        .fixedSize()
 
                         Button {
                             watcherProfileId = model.selectedProfileId ?? model.profiles.first?.id
@@ -672,6 +676,7 @@ struct RunRoutineSheet: View {
     @State private var stepLimitChoice: Int = 0
     @State private var requireUniqueProxyIp: Bool = true
     @State private var closeBrowsersWhenDone: Bool = true
+    @State private var runHeadless: Bool = UserDefaults.standard.bool(forKey: HollowPrefs.agentHeadless)
 
     private var promptPlaceholders: [String] {
         if case let .prompt(_, prompt) = target.source {
@@ -847,6 +852,11 @@ struct RunRoutineSheet: View {
                     .tint(Palette.accent)
                     .frame(maxWidth: 240, alignment: .leading)
                 }
+
+                Toggle("Run headless in background (no visible browser window)", isOn: $runHeadless)
+                    .toggleStyle(.checkbox)
+                    .font(Typo.small)
+                    .foregroundStyle(Palette.textDim)
             }
 
             HStack {
@@ -926,7 +936,8 @@ struct RunRoutineSheet: View {
                                 cronish: cronish,
                                 repeatWindowSecs: windowSecs,
                                 jitterSecs: 45,
-                                maxSteps: chosenMaxSteps
+                                maxSteps: chosenMaxSteps,
+                                headless: runHeadless ? true : nil
                             )
                         )
                     }
@@ -941,7 +952,8 @@ struct RunRoutineSheet: View {
                         url: nil,
                         maxSteps: chosenMaxSteps,
                         credentials: [],
-                        requireActionApproval: true
+                        requireActionApproval: true,
+                        headless: runHeadless ? true : nil
                     )
                     model.openProfileAgent(profileId: pid)
                 }
@@ -955,7 +967,8 @@ struct RunRoutineSheet: View {
                             task: finalPrompt,
                             url: nil,
                             maxSteps: chosenMaxSteps ?? 24,
-                            credentials: []
+                            credentials: [],
+                            headless: runHeadless ? true : nil
                         )
                     ),
                     concurrency: min(4, chosenIds.count),

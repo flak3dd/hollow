@@ -1872,6 +1872,23 @@ impl<'a> OrchestrationStore<'a> {
         Ok(out)
     }
 
+    /// Deletes an orchestration run and its associated blackboard & worker messages.
+    pub fn delete_run(&self, id: &str) -> Result<bool, StoreError> {
+        self.conn.execute(
+            "DELETE FROM agent_blackboard_entries WHERE run_id = ?1",
+            params![id],
+        )?;
+        self.conn.execute(
+            "DELETE FROM agent_worker_messages WHERE run_id = ?1",
+            params![id],
+        )?;
+        let affected = self.conn.execute(
+            "DELETE FROM agent_orchestration_runs WHERE id = ?1",
+            params![id],
+        )?;
+        Ok(affected > 0)
+    }
+
     /// Writes a typed entry to the shared blackboard, incrementing the monotonic
     /// `fencing_token` and flagging cross-role conflicts for the `Arbiter` when two
     /// distinct workers write incompatible values to the same key.

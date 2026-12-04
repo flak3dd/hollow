@@ -352,6 +352,198 @@ pub fn lightweight_done_self_check(result: &str, expect_json: bool) -> Option<St
     None
 }
 
+/// Checks whether a `done` verdict actually answers an informational/analytical task
+/// rather than emitting a bare acknowledgement such as `"done"` or `"completed"`.
+/// Kept separate from `lightweight_done_self_check` so simple navigation/action tasks stay unaffected.
+pub fn check_done_answer_quality(task: &str, result: &str, expect_json: bool) -> Option<String> {
+    if let Some(reason) = lightweight_done_self_check(result, expect_json) {
+        return Some(reason);
+    }
+    if expect_json {
+        return None;
+    }
+    let trimmed = result.trim();
+    let lower_result = trimmed.to_ascii_lowercase();
+    let lower_result_clean = lower_result
+        .trim_end_matches(['.', '!', ' '])
+        .to_string();
+
+    let is_bare_ack = matches!(
+        lower_result_clean.as_str(),
+        "done"
+            | "completed"
+            | "complete"
+            | "task complete"
+            | "task completed"
+            | "finished"
+            | "ok"
+            | "success"
+            | "succeeded"
+            | "all done"
+    );
+
+    if !is_bare_ack {
+        return None;
+    }
+
+    let lower_task = task.to_ascii_lowercase();
+    let informational_intent = lower_task.contains('?')
+        || [
+            "what ",
+            "which ",
+            "who ",
+            "when ",
+            "where ",
+            "how much",
+            "how many",
+            "find ",
+            "list ",
+            "compare",
+            "extract",
+            "summarize",
+            "summarise",
+            "report",
+            "price",
+            "cost",
+            "score",
+            "status",
+            "details",
+            "check ",
+            "verify ",
+            "analyze",
+            "analyse",
+            "search ",
+            "look up",
+        ]
+        .iter()
+        .any(|kw| lower_task.contains(kw));
+
+    if informational_intent {
+        return Some(
+            "self-critique failed: `done` result was a bare acknowledgement (`done`/`completed`) for an informational or analytical task; return a coherent answer containing the actual extracted data, findings, and outcome."
+                .into(),
+        );
+    }
+    None
+}
+
+/// Formats and enriches a non-JSON `done` verdict for clarity without mutating JSON payloads:
+/// - Strips redundant outer markdown code fences around prose/markdown responses
+/// - Normalizes excessive blank lines and trailing whitespace
+/// - Appends any unmentioned verified workspace findings and a `Source:` reference if helpful
+pub fn polish_and_enrich_task_result(
+    raw: &str,
+    expect_json: bool,
+    workspace: Option<&crate::agent::TaskWorkspaceView>,
+    current_url: Option<&str>,
+) -> String {
+    let mut text = raw.trim().replace("\r\n", "\n");
+    if expect_json
+        || ((text.starts_with('{') || text.starts_with('['))
+            && serde_json::from_str::<serde_json::Value>(&text).is_ok())
+    {
+        return text;
+    }
+
+    // Unwrap accidental fenced markdown/text blocks when the model wraps its prose answer in ```markdown ... ```
+    for fence in ["```markdown\n", "```md\n", "```text\n", "```\n"] {
+        if text.starts_with(fence) && text.ends_with("\n```") {
+            let inner = &text[fence.len()..text.len() - 4];
+            if !inner.trim().is_empty() {
+                text = inner.trim().to_string();
+            }
+            break;
+        }
+    }
+
+    // Collapse runs of 3+ newlines into at most two newlines for clean readability.
+    while text.contains("\n\n\n") {
+        text = text.replace("\n\n\n", "\n\n");
+    }
+
+    let lower_body = text.to_ascii_lowercase();
+    if let Some(ws) = workspace {
+        let mut missing_entities: Vec<String> = Vec::new();
+        for ent in &ws.entities {
+            let k = ent.key.trim();
+            let v = ent.value.trim();
+            if k.is_empty() || v.is_empty() {
+                continue;
+            }
+            let val_present = lower_body.contains(&v.to_ascii_lowercase());
+            if !val_present {
+                let badge = if ent.verified { "" } else { " (unverified)" };
+                let src_url = if !ent.source_url.trim().is_empty() {
+                    ent.source_url.trim()
+                } else {
+                    current_url
+                        .map(str::trim)
+                        .filter(|u| u.starts_with("http://") || u.starts_with("https://"))
+                        .unwrap_or("")
+                };
+                if !src_url.is_empty() && !lower_body.contains(&src_url.to_ascii_lowercase()) {
+                    missing_entities.push(format!("- **{k}**: {v}{badge} ({src_url})"));
+                } else {
+                    missing_entities.push(format!("- **{k}**: {v}{badge}"));
+                }
+            }
+        }
+        if !missing_entities.is_empty() {
+            if !text.is_empty() {
+                text.push_str("\n\n");
+            }
+            text.push_str("### Related Findings\n");
+            text.push_str(&missing_entities.join("\n"));
+        }
+    }
+
+    text
+}
+
+/// Builds a readable partial-findings report when the single-agent step budget expires.
+pub fn synthesize_budget_exhausted_summary(
+    max_steps: u32,
+    task: &str,
+    current_url: Option<&str>,
+    workspace: Option<&crate::agent::TaskWorkspaceView>,
+    step_outcomes: &[String],
+) -> String {
+    let mut sections = vec![
+        format!("### Partial Summary (Step Budget Exhausted: {max_steps}/{max_steps})"),
+        format!("**Goal**: {}", task.trim()),
+    ];
+    if let Some(url) = current_url.map(str::trim).filter(|u| !u.is_empty() && *u != "about:blank") {
+        sections.push(format!("**Last Observed Page**: {url}"));
+    }
+    if let Some(ws) = workspace {
+        if !ws.entities.is_empty() {
+            let mut lines = vec!["### Collected Findings".to_string()];
+            for ent in ws.entities.iter().take(12) {
+                if ent.source_url.trim().is_empty() {
+                    lines.push(format!("- **{}**: {}", ent.key.trim(), ent.value.trim()));
+                } else {
+                    lines.push(format!(
+                        "- **{}**: {} ({})",
+                        ent.key.trim(),
+                        ent.value.trim(),
+                        ent.source_url.trim()
+                    ));
+                }
+            }
+            sections.push(lines.join("\n"));
+        }
+    }
+    let recent: Vec<&String> = step_outcomes.iter().rev().take(4).collect();
+    if !recent.is_empty() {
+        let mut lines = vec!["### Recent Actions".to_string()];
+        for item in recent.into_iter().rev() {
+            lines.push(format!("- {}", item.trim()));
+        }
+        sections.push(lines.join("\n"));
+    }
+    sections.join("\n\n")
+}
+
 /// Records an episodic log row (`Pillar 1`) at the end of a task run and triggers
 /// automatic sleep consolidation whenever unconsolidated episodes reach threshold (`>= 8`),
 /// plus extracts a reusable Procedural Skill (`Pillar 4`) when a nontrivial task succeeds!
@@ -1049,6 +1241,44 @@ mod tests {
         assert!(lightweight_done_self_check("TODO", false).is_some());
         assert!(lightweight_done_self_check("plain text", true).is_some());
         assert!(lightweight_done_self_check(r#"{"price":12900}"#, true).is_none());
+    }
+
+    #[test]
+    fn done_answer_quality_rejects_bare_acks_for_informational_tasks_only() {
+        assert!(check_done_answer_quality("Find the price of MacBook Air", "done", false).is_some());
+        assert!(check_done_answer_quality("What is the current status?", "Completed.", false).is_some());
+        assert!(check_done_answer_quality("Click the login button", "done", false).is_none());
+        assert!(check_done_answer_quality("Find the price of MacBook Air", "MacBook Air costs $999 USD.", false).is_none());
+    }
+
+    #[test]
+    fn polish_and_enrich_appends_missing_workspace_entities_and_preserves_json() {
+        let ws = crate::agent::TaskWorkspaceView {
+            task_id: "t1".into(),
+            profile_id: hollow_core::ProfileId::new(),
+            goal: "Compare price".into(),
+            milestones: vec![],
+            entities: vec![crate::agent::WorkspaceEntityView {
+                key: "Total".into(),
+                value: "$149.00".into(),
+                source_url: "https://example.com/cart".into(),
+                raw_quote: "$149.00".into(),
+                verified: true,
+            }],
+            updated_at: String::new(),
+        };
+        let polished = polish_and_enrich_task_result(
+            "```markdown\nCheckout summary ready.\n```",
+            false,
+            Some(&ws),
+            Some("https://example.com/cart"),
+        );
+        assert!(polished.contains("Checkout summary ready."));
+        assert!(polished.contains("### Related Findings"));
+        assert!(polished.contains("**Total**: $149.00"));
+
+        let raw_json = r#"{"total":149}"#;
+        assert_eq!(polish_and_enrich_task_result(raw_json, true, Some(&ws), Some("https://example.com/cart")), raw_json);
     }
 
     #[tokio::test]

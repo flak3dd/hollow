@@ -29,6 +29,17 @@ final class AgentMissionOptions {
             UserDefaults.standard.set(autoApprove, forKey: HollowPrefs.agentAutoApprove)
         }
     }
+    var headless: Bool = UserDefaults.standard.bool(forKey: HollowPrefs.agentHeadless) {
+        didSet {
+            UserDefaults.standard.set(headless, forKey: HollowPrefs.agentHeadless)
+        }
+    }
+    var posture: AgentExecutionPosture = (
+        UserDefaults.standard.bool(forKey: HollowPrefs.agentHeadless)
+            && UserDefaults.standard.bool(forKey: HollowPrefs.agentAutoApprove)
+    ) ? .background : .coPilot
+    var extraProfileIds: Set<String> = []
+    var teamTopology: OrchestrationTopologyChoice = .hierarchicalDag
     var inputRealismSelection: String = "profile_default"
     var proofEntries: [ProofSpecInputModel] = []
     var credentialEntries: [SiteCredentialModel] = []
@@ -37,15 +48,36 @@ final class AgentMissionOptions {
         !maxStepsInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             || !credentialEntries.isEmpty
             || autoApprove
+            || headless
+            || posture != .coPilot
+            || !extraProfileIds.isEmpty
             || closureTierSelection != "human_gate"
             || inputRealismSelection != "profile_default"
             || !proofEntries.isEmpty
+    }
+
+    func applyPosture(_ next: AgentExecutionPosture) {
+        posture = next
+        switch next {
+        case .coPilot:
+            headless = false
+            autoApprove = false
+        case .background:
+            headless = true
+            autoApprove = true
+        case .deepTeam:
+            break
+        }
     }
 
     func reset() {
         maxStepsInput = ""
         closureTierSelection = "human_gate"
         autoApprove = false
+        headless = false
+        posture = .coPilot
+        extraProfileIds = []
+        teamTopology = .hierarchicalDag
         inputRealismSelection = "profile_default"
         proofEntries = []
         credentialEntries = []
@@ -87,6 +119,8 @@ struct ProfileAgentPane: View {
     @State private var scheduleCustomCron = "0 9 * * *"
     @State private var scheduleMaxStepsChoice: Int = 0
     @State private var workflowSheetTaskPrompt = ""
+    @State private var forceExpandViewport: Bool = false
+    @State private var dismissedCadencePrompt: String = ""
 
     @FocusState private var promptFocused: Bool
     @AppStorage(HollowPrefs.defaultLaunchThemed) private var defaultLaunchThemed = false
@@ -197,11 +231,39 @@ struct ProfileAgentPane: View {
                 VStack(alignment: .leading, spacing: 0) {
                     // FOCAL ELEMENT 1 — Single Clean Header
                     calmProfileHeader
-                        .padding(.bottom, 20)
+                        .padding(.bottom, 18)
 
-                    // FOCAL ELEMENT 2 — Clean Borderless Live Viewport
-                    cleanLiveViewport
-                        .frame(height: viewportHeight)
+                    // ELASTIC STAGE — Show full viewport only when running headed, expanded, or vetoed;
+                    // show compact live ticker when headless; put Prompt Bar first when standby.
+                    let isHeadlessLive = liveTask?.isHeadless == true
+                    let showFullViewport = (coherence?.band == .veto)
+                        || (isBrowserRunning && (!isHeadlessLive || forceExpandViewport))
+                        || (forceExpandViewport && liveTask != nil)
+
+                    if showFullViewport {
+                        cleanLiveViewport
+                            .frame(height: viewportHeight)
+                    } else if let headlessTask = liveTask, headlessTask.isHeadless {
+                        HeadlessLiveTickerStrip(
+                            task: headlessTask,
+                            mirrorFrame: mirrorFrame,
+                            steerInput: $operatorNudgeInput,
+                            onExpandViewport: {
+                                withAnimation(.easeOut(duration: 0.16)) {
+                                    forceExpandViewport = true
+                                }
+                            },
+                            onShowWindow: {
+                                Task { await model.openAgentProfileWindow(profileId: profileId) }
+                            },
+                            onSteer: { msg in
+                                Task { _ = await model.nudgeAgentTask(id: headlessTask.id, message: msg) }
+                            },
+                            onStop: {
+                                cancelTask(id: headlessTask.id)
+                            }
+                        )
+                    }
 
                     // Inline pause bar ONLY when agent asks for human input
                     if let gateTask = liveTask, gateTask.isAwaitingHuman {
@@ -209,9 +271,32 @@ struct ProfileAgentPane: View {
                             .padding(.top, 12)
                     }
 
-                    // FOCAL ELEMENT 3 — Single Calm Agent Prompt Bar
+                    // FOCAL ELEMENT 3 — Single Calm Omni-Composer
                     calmAgentPromptBar
-                        .padding(.top, 16)
+                        .padding(.top, showFullViewport || (liveTask?.isHeadless == true) ? 16 : 4)
+
+                    // Compact 1-click Standby Quick-Start Strip when browser is idle & no live run
+                    if !showFullViewport && liveTask == nil {
+                        StandbyQuickStartStrip(
+                            savedRecipes: model.agentRecipes,
+                            coherenceBand: coherence?.band,
+                            isServerRunning: model.serverState.isRunning,
+                            isProfileBusy: isProfileBusy,
+                            onPickRecipePrompt: { picked in
+                                prompt = picked
+                                placeholderDrafts = [:]
+                                promptFocused = true
+                            },
+                            onPickStarter: { starter in
+                                prompt = starter.prompt
+                                placeholderDrafts = [:]
+                                starter.applySettings(to: options)
+                                promptFocused = true
+                            },
+                            onLaunchBrowser: { launchBrowser() }
+                        )
+                        .padding(.top, 14)
+                    }
 
                     // Quiet Collapsible Activity Line (ONLY when running or finished)
                     if let task = displayedTask {
@@ -254,11 +339,14 @@ struct ProfileAgentPane: View {
             guard pending != nil else { return }
             consumePendingPrompt()
         }
+        .onChange(of: liveTask?.id) { _, _ in
+            forceExpandViewport = false
+        }
         .onChange(of: displayedTask?.state) { _, _ in
             guard let task = displayedTask, !task.isLive else { return }
-            let longResult = (task.result?.count ?? 0) > 85 || (task.result?.contains("\n") == true)
+            let hasOutput = !(task.result?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "").isEmpty
             let hasError = !(task.error ?? "").isEmpty
-            if (longResult || hasError) && lastAutoExpandedTaskId != task.id {
+            if (hasOutput || hasError) && lastAutoExpandedTaskId != task.id {
                 lastAutoExpandedTaskId = task.id
                 withAnimation(.easeOut(duration: 0.16)) {
                     showActivityDetails = true
@@ -554,14 +642,7 @@ struct ProfileAgentPane: View {
                         .foregroundStyle(isSettingsOpen ? accentInk : Palette.text)
                         .padding(.horizontal, 13)
                         .frame(height: 34)
-                        .background(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .fill(isSettingsOpen ? Palette.accent.opacity(colorScheme == .light ? 0.12 : 0.16) : Palette.surface)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .strokeBorder(isSettingsOpen ? Palette.accent.opacity(0.45) : Palette.stroke, lineWidth: 1)
-                        )
+                        .glassPillButton(cornerRadius: 8, tint: Palette.accent, isActive: isSettingsOpen)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -576,25 +657,13 @@ struct ProfileAgentPane: View {
                         model.requestDeleteProfile(id: profileId)
                     }
                 } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "trash")
-                            .font(.system(size: 11.5, weight: .medium))
-                        Text("Delete")
-                            .font(.system(size: 13, weight: .medium))
-                    }
-                    .foregroundStyle(failedInk)
-                    .padding(.horizontal, 12)
-                    .frame(height: 34)
-                    .background(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .fill(Palette.failed.opacity(colorScheme == .light ? 0.10 : 0.13))
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .strokeBorder(Palette.failed.opacity(0.32), lineWidth: 1)
-                    )
-                    .opacity(deleteDisabled ? 0.45 : 1.0)
-                    .contentShape(Rectangle())
+                    Image(systemName: "trash")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(Palette.textDim)
+                        .frame(width: 34, height: 34)
+                        .glassPillButton(cornerRadius: 8)
+                        .opacity(deleteDisabled ? 0.45 : 1.0)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .disabled(deleteDisabled)
@@ -1420,7 +1489,50 @@ struct ProfileAgentPane: View {
                     }
                 }
 
-                // Clean bottom row: ONE '+' Add menu + Routines shortcut on left; Safety Mode + Model + Run on right
+                if let suggestion = NaturalCadenceDetector.detect(in: prompt),
+                   dismissedCadencePrompt != prompt {
+                    InlineCadenceSuggestionChip(
+                        suggestion: suggestion,
+                        onAccept: {
+                            let cleanPrompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+                            dismissedCadencePrompt = prompt
+                            guard !cleanPrompt.isEmpty else { return }
+                            Task {
+                                switch suggestion.kind {
+                                case let .schedule(_, cronish, windowSecs):
+                                    _ = await model.createAgentSchedule(
+                                        ScheduleSpecModel(
+                                            name: String(cleanPrompt.prefix(48)),
+                                            profileId: profileId,
+                                            task: cleanPrompt,
+                                            cronish: cronish,
+                                            repeatWindowSecs: windowSecs,
+                                            jitterSecs: 45,
+                                            maxSteps: Int(options.maxStepsInput),
+                                            headless: options.headless ? true : nil
+                                        )
+                                    )
+                                case .watcher:
+                                    let urlHint = targetUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+                                    await model.createStandingWatcher(
+                                        name: "Watch: \(String(cleanPrompt.prefix(44)))",
+                                        profileId: profileId,
+                                        kind: urlHint.isEmpty ? "standing_goal" : "url_threshold",
+                                        targetOrPath: urlHint,
+                                        goalTemplate: cleanPrompt
+                                    )
+                                }
+                            }
+                        },
+                        onDismiss: {
+                            dismissedCadencePrompt = prompt
+                        }
+                    )
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 8)
+                }
+
+                // Lightweight Omni-Composer bottom bar: '+' Add + '@Profile' Scope on left; Posture + Model + Run on right
                 HStack(spacing: 10) {
                     Menu {
                         Button {
@@ -1514,8 +1626,7 @@ struct ProfileAgentPane: View {
                         }
                         .padding(.horizontal, 9)
                         .frame(height: 28)
-                        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Palette.inset))
-                        .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(Palette.stroke, lineWidth: 1))
+                        .glassPillButton(cornerRadius: 7)
                     }
                     .menuStyle(.borderlessButton)
                     .menuIndicator(.hidden)
@@ -1542,93 +1653,29 @@ struct ProfileAgentPane: View {
                         )
                     }
 
-                    Button {
-                        showRecipesPopover.toggle()
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "sparkles.rectangle.stack")
-                                .font(.system(size: 11.5, weight: .medium))
-                            Text("Routines")
-                                .font(.system(size: 12.5, weight: .medium))
-                                .lineLimit(1)
-                        }
-                        .foregroundStyle(showRecipesPopover ? accentInk : Palette.textDim)
-                    }
-                    .buttonStyle(.plain)
-                    .fixedSize()
-                    .help("Pick a saved Routine or Starter Idea")
+                    MultiProfileScopeMenu(
+                        profiles: model.profiles,
+                        primaryProfileId: profileId,
+                        extraProfileIds: $options.extraProfileIds
+                    )
 
                     Spacer(minLength: 4)
 
-                    // 1-Click Per-Browser Step Limit Selector
-                    Menu {
-                        Section("Step limit for \(profile?.name ?? "this browser")") {
-                            ForEach([12, 24, 40, 75, 120, 200], id: \.self) { count in
-                                Button {
-                                    options.maxStepsInput = count == 24 ? "" : "\(count)"
-                                    Task {
-                                        await model.setProfileDefaultMaxSteps(
-                                            profileId: profileId,
-                                            maxSteps: count == 24 ? nil : count
-                                        )
-                                    }
-                                } label: {
-                                    Text("\(effectiveProfileStepLimit == count ? "✓ " : "")\(count) steps\(count == 24 ? " (Default)" : "")")
-                                }
+                    PostureSelectorMenu(
+                        options: options,
+                        effectiveStepLimit: effectiveProfileStepLimit,
+                        profileName: profile?.name ?? "this browser",
+                        targetProfileCount: 1 + options.extraProfileIds.subtracting([profileId]).count,
+                        onSelectStepLimit: { count in
+                            options.maxStepsInput = count == 24 ? "" : "\(count)"
+                            Task {
+                                await model.setProfileDefaultMaxSteps(
+                                    profileId: profileId,
+                                    maxSteps: count == 24 ? nil : count
+                                )
                             }
-                        }
-                        Divider()
-                        Button("Custom step limit…") {
-                            showProfileRulesSheet = true
-                        }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "number.circle")
-                                .font(.system(size: 10.5, weight: .medium))
-                            Text("\(effectiveProfileStepLimit) steps")
-                                .font(Typo.monoMicro.weight(.semibold))
-                                .lineLimit(1)
-                        }
-                        .foregroundStyle(effectiveProfileStepLimit == 24 ? Palette.textDim : accentInk)
-                        .padding(.horizontal, 8)
-                        .frame(height: 28)
-                        .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Palette.inset))
-                        .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Palette.stroke, lineWidth: 1))
-                    }
-                    .menuStyle(.borderlessButton)
-                    .menuIndicator(.hidden)
-                    .fixedSize()
-                    .help("Step limit for \(profile?.name ?? "this browser") — click to change")
-
-                    // 1-Click Auto-Approve Toggle Button
-                    Button {
-                        options.autoApprove.toggle()
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: options.autoApprove ? "bolt.fill" : "hand.raised")
-                                .font(.system(size: 10.5, weight: .semibold))
-                            Text(options.autoApprove ? "Auto-Approve ON" : "Auto-Approve")
-                                .font(.system(size: 12, weight: .semibold))
-                                .lineLimit(1)
-                        }
-                        .foregroundStyle(options.autoApprove ? liveInk : Palette.textDim)
-                        .padding(.horizontal, 9)
-                        .frame(height: 28)
-                        .background(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .fill(options.autoApprove ? Palette.live.opacity(colorScheme == .light ? 0.14 : 0.18) : Palette.inset)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .strokeBorder(options.autoApprove ? Palette.live.opacity(0.45) : Palette.stroke, lineWidth: 1)
-                        )
-                    }
-                    .buttonStyle(.plain)
-                    .fixedSize()
-                    .help(
-                        options.autoApprove
-                            ? "Auto-Approve is ON — Hollow executes clicks, logins, and forms without stopping for confirmation (click to require approval)"
-                            : "Click to enable Auto-Approve so Hollow runs unattended without step-by-step confirmation prompts"
+                        },
+                        onOpenCustomRules: { showProfileRulesSheet = true }
                     )
 
                     // 1-click inline Model switcher right beside Run
@@ -1657,11 +1704,10 @@ struct ProfileAgentPane: View {
                                     .font(Typo.monoMicro.weight(.medium))
                                     .lineLimit(1)
                             }
-                            .foregroundStyle(Palette.textDim)
+                            .foregroundStyle(Palette.text)
                             .padding(.horizontal, 8)
                             .frame(height: 28)
-                            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Palette.inset))
-                            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Palette.stroke, lineWidth: 1))
+                            .glassPillButton(cornerRadius: 6)
                         }
                         .menuStyle(.borderlessButton)
                         .menuIndicator(.hidden)
@@ -1681,14 +1727,22 @@ struct ProfileAgentPane: View {
                         .buttonStyle(.plain)
                     }
 
+                    let targetCount = 1 + options.extraProfileIds.subtracting([profileId]).count
+                    let runButtonTitle: String = {
+                        if model.agentBusy.contains(profileId) { return "Starting…" }
+                        if options.posture == .deepTeam {
+                            return targetCount > 1 ? "Team (\(targetCount))" : "Run Team"
+                        }
+                        return targetCount > 1 ? "Run (\(targetCount))" : "Run"
+                    }()
                     let runDisabled = !model.serverState.isRunning || promptIsBlank || isAgentRunning || activeEndpoint == nil
                     Button {
                         runTask()
                     } label: {
                         HStack(spacing: 5) {
-                            Image(systemName: "play.fill")
+                            Image(systemName: options.posture == .deepTeam ? "person.3.sequence.fill" : "play.fill")
                                 .font(.system(size: 9.5, weight: .bold))
-                            Text(model.agentBusy.contains(profileId) ? "Starting…" : "Run")
+                            Text(runButtonTitle)
                                 .font(.system(size: 13, weight: .semibold))
                         }
                         .foregroundStyle(
@@ -1718,17 +1772,12 @@ struct ProfileAgentPane: View {
                 }
                 .padding(.horizontal, 14)
                 .padding(.bottom, 10)
-                .padding(.top, 2)
+                .padding(.top, 9)
+                .background(Palette.inset.opacity(0.68))
+                .overlay(alignment: .top) { HairlineDivider() }
             }
         }
-        .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(Palette.surface)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(promptFocused ? Palette.accent : Palette.stroke, lineWidth: 1)
-        )
+        .glassContainer(cornerRadius: 13, isHighlighted: promptFocused)
     }
 
     // MARK: - Quiet Collapsible Activity Line (Full-row click, full result/error, 1-click Save as Routine & Re-run)
@@ -1747,10 +1796,12 @@ struct ProfileAgentPane: View {
                 return "Step \(stepNum) · \(note)"
             }
             if let err = task.errorMessage ?? task.error, !err.isEmpty {
-                return err
+                let preview = VerdictFormatter.previewLine(from: err)
+                return preview.isEmpty ? err : preview
             }
             if let res = task.result, !res.isEmpty {
-                return res
+                let preview = VerdictFormatter.previewLine(from: res)
+                return preview.isEmpty ? res : preview
             }
             return task.task
         }()
@@ -1784,10 +1835,24 @@ struct ProfileAgentPane: View {
                             .lineLimit(1)
                             .truncationMode(.tail)
                             .frame(maxWidth: .infinity, alignment: .leading)
+
+                        if task.isHeadless {
+                            PillBadge(text: "Headless", tint: Palette.accent)
+                        }
                     }
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+
+                if task.isLive && task.isHeadless {
+                    Button("Show Window") {
+                        Task { await model.openAgentProfileWindow(profileId: profileId) }
+                    }
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(accentInk)
+                    .buttonStyle(.plain)
+                    .help("Open or bring forward a visible browser window for this headless run")
+                }
 
                 if !task.isLive {
                     if let copyText = task.result ?? task.error, !copyText.isEmpty {
@@ -1884,40 +1949,35 @@ struct ProfileAgentPane: View {
             .padding(.horizontal, 14)
             .padding(.vertical, 11)
 
+            if task.isDone {
+                PostRunPromoteBar(
+                    task: task,
+                    profileId: profileId,
+                    model: model,
+                    onOpenCustomSchedule: {
+                        workflowSheetTaskPrompt = task.task
+                        scheduleName = String(task.task.prefix(48))
+                        showingSchedule = true
+                    }
+                )
+                .padding(.horizontal, 14)
+                .padding(.bottom, 10)
+            }
+
             if showActivityDetails {
                 HairlineDivider()
 
                 VStack(alignment: .leading, spacing: 10) {
-                    // Full readable result or error block (selectable & never truncated to 1 line)
+                    // Full readable verdict, structured tables/findings, workspace entities, and proof checks
                     if !task.isLive, let output = task.error ?? task.result, !output.isEmpty {
                         let isErr = task.error != nil
-                        VStack(alignment: .leading, spacing: 5) {
-                            HStack(spacing: 6) {
-                                Text(isErr ? (task.failureKindLabel ?? "ERROR") : "RESULT")
-                                    .font(Typo.monoMicro.weight(.semibold))
-                                    .foregroundStyle(isErr ? failedInk : liveInk)
-                                Spacer()
-                                Text(task.task)
-                                    .font(.system(size: 11.5))
-                                    .foregroundStyle(Palette.textFaint)
-                                    .lineLimit(1)
-                                    .truncationMode(.tail)
-                            }
-                            Text(output)
-                                .font(output.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("{") ? Typo.monoSmall : .system(size: 13))
-                                .foregroundStyle(isErr ? failedInk : Palette.text)
-                                .textSelection(.enabled)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        .padding(10)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .fill(isErr ? Palette.failed.opacity(0.08) : Palette.inset)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .strokeBorder(isErr ? Palette.failed.opacity(0.28) : Palette.stroke, lineWidth: 1)
+                        StructuredAgentVerdictView(
+                            title: isErr ? (task.failureKindLabel ?? "Error") : "Final Verdict",
+                            promptGoal: task.task,
+                            rawText: output,
+                            isError: isErr,
+                            workspace: task.workspace,
+                            proofResults: task.proofResults
                         )
                     }
 
@@ -2017,14 +2077,7 @@ struct ProfileAgentPane: View {
                 .padding(.vertical, 12)
             }
         }
-        .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(Palette.surface)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(Palette.stroke, lineWidth: 1)
-        )
+        .glassContainer(cornerRadius: 10)
     }
 
     private func shortModelLabel(_ raw: String) -> String {
@@ -2208,9 +2261,13 @@ struct ProfileAgentPane: View {
         }
         let task = resolved.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !task.isEmpty, liveTask == nil else { return }
+        let targetProfileIds = [profileId] + options.extraProfileIds.subtracting([profileId]).sorted()
+        let selectedPosture = options.posture
+        let selectedTopology = options.teamTopology
         if overridePrompt == nil {
             prompt = ""
             placeholderDrafts = [:]
+            dismissedCadencePrompt = ""
         }
         let url = targetUrl.trimmingCharacters(in: .whitespacesAndNewlines)
         let parsedSteps = Int(options.maxStepsInput.trimmingCharacters(in: .whitespacesAndNewlines))
@@ -2220,21 +2277,64 @@ struct ProfileAgentPane: View {
         let isAuto = options.autoApprove
         let tier = (isAuto || options.closureTierSelection == "auto") ? nil : options.closureTierSelection
         let proofs = options.proofEntries
+        let headlessFlag: Bool? = options.headless ? true : nil
+
         Task {
-            await model.startAgentTask(
-                profileId: profileId,
-                task: task,
-                url: url.isEmpty ? nil : url,
-                maxSteps: maxSteps,
-                credentials: creds,
-                requireActionApproval: !isAuto && options.closureTierSelection == "human_gate",
-                autoApprove: isAuto,
-                targetTabId: pinnedTabId,
-                closureTier: tier,
-                inputRealism: realism,
-                proofs: proofs
-            )
-            await model.refreshProfileAgentMirror(profileId: profileId)
+            if selectedPosture == .deepTeam {
+                let topo = targetProfileIds.count > 1
+                    ? OrchestrationTopologyChoice.parallelProfiles.rawValue
+                    : selectedTopology.rawValue
+                _ = await model.startMultiAgentTeamRun(
+                    profileId: profileId,
+                    profileIds: targetProfileIds.count > 1 ? targetProfileIds : [],
+                    topology: topo,
+                    goal: task,
+                    url: url.isEmpty ? nil : url,
+                    doneCriteria: nil,
+                    executeBrowser: true,
+                    headless: headlessFlag,
+                    awaitBrowser: true,
+                    maxIterations: 3,
+                    maxSteps: maxSteps,
+                    maxTokens: targetProfileIds.count > 1 ? 48_000 : 24_000
+                )
+            } else if targetProfileIds.count > 1 {
+                let spec = AgentTaskSpec(
+                    task: task,
+                    url: url.isEmpty ? nil : url,
+                    maxSteps: maxSteps,
+                    credentials: creds,
+                    closureTier: tier,
+                    inputRealism: realism,
+                    proofs: proofs.isEmpty ? nil : proofs,
+                    requireActionApproval: !isAuto && options.closureTierSelection == "human_gate",
+                    autoApprove: isAuto,
+                    headless: headlessFlag
+                )
+                await model.startFleetBatch(
+                    BatchSpecInputModel(
+                        name: String(task.prefix(48)),
+                        profileIds: targetProfileIds,
+                        workload: BatchWorkloadInputModel(kind: "agent_task", spec: spec)
+                    )
+                )
+            } else {
+                await model.startAgentTask(
+                    profileId: profileId,
+                    task: task,
+                    url: url.isEmpty ? nil : url,
+                    maxSteps: maxSteps,
+                    credentials: creds,
+                    requireActionApproval: !isAuto && options.closureTierSelection == "human_gate",
+                    autoApprove: isAuto,
+                    targetTabId: pinnedTabId,
+                    closureTier: tier,
+                    inputRealism: realism,
+                    proofs: proofs,
+                    headless: headlessFlag
+                )
+                await model.refreshProfileAgentMirror(profileId: profileId)
+            }
         }
     }
 

@@ -2499,6 +2499,212 @@ struct WireContractTests {
         """
         let sch = try decoder.decode([ScheduleRunEntryModel].self, from: Data(schJSON.utf8))
         #expect(sch.first?.taskId == "task-12" && sch.first?.state == "started")
+
+        // Team run studio request encoding + topology inference + multi-profile browser task extraction
+        let req = OrchestrateRequestModel(
+            profileId: "p-1",
+            profileIds: ["p-1", "p-2"],
+            topology: OrchestrationTopologyChoice.parallelProfiles.rawValue,
+            goal: "Compare pricing across US and EU profiles",
+            url: "https://example.com",
+            doneCriteria: "Disjoint partitions synthesized",
+            maxIterations: 2,
+            maxSteps: 24,
+            maxTokens: 48000,
+            executeBrowser: true,
+            awaitBrowser: true,
+            background: true
+        )
+        let enc = JSONEncoder()
+        enc.keyEncodingStrategy = .convertToSnakeCase
+        let reqData = try enc.encode(req)
+        let reqObj = try #require(try JSONSerialization.jsonObject(with: reqData) as? [String: Any])
+        #expect(reqObj["topology"] as? String == "parallel_profiles")
+        #expect((reqObj["profile_ids"] as? [String])?.count == 2)
+        #expect(reqObj["await_browser"] as? Bool == true)
+
+        let steerReq = SteerOrchestrationRequestModel(note: "Focus on annual billing")
+        let steerData = try enc.encode(steerReq)
+        let steerObj = try #require(try JSONSerialization.jsonObject(with: steerData) as? [String: Any])
+        #expect(steerObj["note"] as? String == "Focus on annual billing")
+
+        let parallelRunJSON = """
+        {
+          "id": "orch-par",
+          "profile_id": "p-1",
+          "goal": "Compare regional pricing",
+          "done_criteria": "Matrix ready",
+          "state": "done",
+          "max_iterations": 2,
+          "iterations_used": 1,
+          "max_tokens": 48000,
+          "tokens_used": 1400,
+          "plan_dag": [
+            {"id": "subtask_research", "title": "Scope", "status": "done", "assigned_role": "researcher"},
+            {"id": "subtask_operate_p1", "title": "P1", "status": "done", "assigned_role": "operator"},
+            {"id": "subtask_arbiter_matrix", "title": "Matrix", "status": "done", "assigned_role": "arbiter"}
+          ],
+          "artifacts": [
+            {
+              "role": "operator",
+              "subtask_id": "subtask_operate_p1",
+              "status": "completed",
+              "summary": "Captured p-1 price",
+              "claims": [
+                {"key": "profile_observation:p-1", "value": {"browser_task_id": "bt-1", "profile_id": "p-1"}}
+              ],
+              "proposed_actions": [],
+              "evidence_urls": [],
+              "confidence": 0.91,
+              "blockers": []
+            }
+          ],
+          "arbiter_notes": [],
+          "final_result": "Matrix synthesized",
+          "error": null,
+          "created_at": "2026-12-04T06:00:00Z",
+          "updated_at": "2026-12-04T06:01:00Z"
+        }
+        """
+        let parallelRun = try decoder.decode(OrchestrationRunModel.self, from: Data(parallelRunJSON.utf8))
+        #expect(parallelRun.inferredTopology == .parallelProfiles)
+        #expect(parallelRun.allDispatchedBrowserTasks.first?.taskId == "bt-1")
+        #expect(parallelRun.allDispatchedBrowserTasks.first?.profileId == "p-1")
+
+        // Headless agent task encoding + AgentTaskView & AgentConfigView decoding
+        let headlessSpec = AgentTaskSpec(
+            task: "Verify status in background",
+            url: "https://example.com",
+            maxSteps: 12,
+            credentials: [],
+            headless: true
+        )
+        let headlessData = try enc.encode(headlessSpec)
+        let headlessObj = try #require(try JSONSerialization.jsonObject(with: headlessData) as? [String: Any])
+        #expect(headlessObj["headless"] as? Bool == true)
+
+        let headlessTaskJSON = """
+        {
+          "id": "t-headless",
+          "profile_id": "p-1",
+          "state": "running",
+          "task": "Verify status in background",
+          "steps": [],
+          "result": null,
+          "error": null,
+          "human_gate": null,
+          "proof_results": [],
+          "headless": true,
+          "created_at": "2026-12-04T08:00:00Z",
+          "updated_at": "2026-12-04T08:00:01Z"
+        }
+        """
+        let headlessTask = try decoder.decode(AgentTaskView.self, from: Data(headlessTaskJSON.utf8))
+        #expect(headlessTask.isHeadless)
+
+        let cfgJSON = """
+        {
+          "base_url": "http://127.0.0.1:11434/v1",
+          "model": "qwen2.5-vl:7b",
+          "has_api_key": false,
+          "endpoints": [],
+          "default_headless": true
+        }
+        """
+        let cfg = try decoder.decode(AgentConfigView.self, from: Data(cfgJSON.utf8))
+        #expect(cfg.defaultHeadless == true)
+    }
+
+    @MainActor
+    @Test("Lightweight Agent UX postures and natural cadence detection")
+    func lightweightAgentUXHelpers() throws {
+        let options = AgentMissionOptions()
+        options.applyPosture(.background)
+        #expect(options.posture == .background)
+        #expect(options.headless == true)
+        #expect(options.autoApprove == true)
+
+        options.applyPosture(.coPilot)
+        #expect(options.posture == .coPilot)
+        #expect(options.headless == false)
+        #expect(options.autoApprove == false)
+
+        options.applyPosture(.deepTeam)
+        #expect(options.posture == .deepTeam)
+
+        options.reset()
+        #expect(options.posture == .coPilot)
+        #expect(options.extraProfileIds.isEmpty)
+
+        // Cadence detection rules
+        if case let .schedule(_, cronish, _)? = NaturalCadenceDetector.detect(in: "Check orders every hour")?.kind {
+            #expect(cronish == "hourly")
+        } else {
+            Issue.record("Expected hourly schedule suggestion")
+        }
+
+        if case let .schedule(_, cronish, _)? = NaturalCadenceDetector.detect(in: "Check inbox every morning")?.kind {
+            #expect(cronish == "0 9 * * *")
+        } else {
+            Issue.record("Expected daily schedule suggestion")
+        }
+
+        if case let .schedule(_, cronish, _)? = NaturalCadenceDetector.detect(in: "Summarize metrics on weekdays")?.kind {
+            #expect(cronish == "0 9 * * 1-5")
+        } else {
+            Issue.record("Expected weekday schedule suggestion")
+        }
+
+        if case .watcher? = NaturalCadenceDetector.detect(in: "Watch this pricing page and alert me when discounted")?.kind {
+            // ok
+        } else {
+            Issue.record("Expected standing watcher suggestion")
+        }
+
+        #expect(NaturalCadenceDetector.detect(in: "Fill out this form once") == nil)
+    }
+
+    @Test
+    func verdictFormatterParsesMarkdownTablesBulletsAndJson() throws {
+        let md = """
+        ```markdown
+        ### Verdict
+        MacBook Air M3 starts at $999 USD across checked stores.
+
+        ### Key Findings & Evidence
+        - **Base Model**: 8GB RAM / 256GB SSD
+        - Verified inventory in stock
+
+        | Store | Price |
+        | --- | --- |
+        | Apple Store | $999 |
+        | B&H Photo | $949 |
+        ```
+        """
+        let preview = VerdictFormatter.previewLine(from: md)
+        #expect(preview == "MacBook Air M3 starts at $999 USD across checked stores.")
+
+        let blocks = VerdictFormatter.parseBlocks(from: md)
+        #expect(blocks.contains(.heading("Verdict")))
+        #expect(blocks.contains(.bullet(key: "Base Model", value: "8GB RAM / 256GB SSD")))
+        #expect(blocks.contains(.bullet(key: nil, value: "Verified inventory in stock")))
+        #expect(blocks.contains(.table(
+            headers: ["Store", "Price"],
+            rows: [["Apple Store", "$999"], ["B&H Photo", "$949"]]
+        )))
+
+        let jsonStr = #"{"status":"ok","total":149}"#
+        let jsonPreview = VerdictFormatter.previewLine(from: jsonStr)
+        #expect(jsonPreview.contains("status: ok"))
+        #expect(jsonPreview.contains("total: 149"))
+
+        let jsonBlocks = VerdictFormatter.parseBlocks(from: jsonStr)
+        #expect(jsonBlocks.count == 1)
+        if case let .json(pretty) = jsonBlocks[0] {
+            #expect(pretty.contains("\"total\" : 149"))
+        } else {
+            Issue.record("Expected .json block for valid JSON input")
+        }
     }
 
 }

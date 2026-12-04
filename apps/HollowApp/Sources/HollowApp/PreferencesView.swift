@@ -39,6 +39,8 @@ enum HollowPrefs {
     static let agentHumanTimeoutSecs = "hollow.agentHumanTimeoutSecs"
     /// Whether the AI agent auto-approves routine, submit, payment & post gates by default.
     static let agentAutoApprove = "hollow.agentAutoApprove"
+    /// Whether agent tasks launch in headless background mode (`--headless=new`) by default.
+    static let agentHeadless = "hollow.agentHeadless"
 }
 
 /// Which appearance the workspace uses. `.system` follows macOS (the default).
@@ -98,6 +100,49 @@ enum AppearanceMode: String, CaseIterable, Identifiable, Sendable {
     static func from(_ raw: String) -> AppearanceMode {
         AppearanceMode(rawValue: raw) ?? .system
     }
+
+    static func applySelection(_ mode: AppearanceMode, in defaults: UserDefaults = .standard) {
+        defaults.set(mode.rawValue, forKey: HollowPrefs.appearanceMode)
+        switch mode {
+        case .light:
+            defaults.set(true, forKey: HollowPrefs.lightColorScheme)
+        case .dark:
+            defaults.set(false, forKey: HollowPrefs.lightColorScheme)
+        case .system:
+            defaults.removeObject(forKey: HollowPrefs.lightColorScheme)
+        }
+    }
+
+    static func explicitColorScheme(
+        appearanceModeRaw: String,
+        lightSchemePref: Bool,
+        defaults: UserDefaults = .standard
+    ) -> ColorScheme? {
+        if defaults.object(forKey: HollowPrefs.appearanceMode) != nil {
+            switch AppearanceMode.from(appearanceModeRaw) {
+            case .light: return .light
+            case .dark: return .dark
+            case .system: return nil
+            }
+        }
+        if defaults.object(forKey: HollowPrefs.lightColorScheme) != nil {
+            return lightSchemePref ? .light : .dark
+        }
+        return nil
+    }
+
+    static func resolvedColorScheme(
+        appearanceModeRaw: String,
+        lightSchemePref: Bool,
+        systemScheme: ColorScheme,
+        defaults: UserDefaults = .standard
+    ) -> ColorScheme {
+        explicitColorScheme(
+            appearanceModeRaw: appearanceModeRaw,
+            lightSchemePref: lightSchemePref,
+            defaults: defaults
+        ) ?? systemScheme
+    }
 }
 
 struct PreferencesView: View {
@@ -151,7 +196,13 @@ struct PreferencesView: View {
                                         .font(Typo.body)
                                         .foregroundStyle(Palette.text)
                                     Spacer(minLength: 12)
-                                    Picker("Appearance", selection: $appearanceModeRaw) {
+                                    Picker("Appearance", selection: Binding(
+                                        get: { appearanceModeRaw },
+                                        set: { nextRaw in
+                                            appearanceModeRaw = nextRaw
+                                            AppearanceMode.applySelection(AppearanceMode.from(nextRaw))
+                                        }
+                                    )) {
                                         ForEach(AppearanceMode.allCases) { mode in
                                             Text(mode.label).tag(mode.rawValue)
                                         }
