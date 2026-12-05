@@ -2168,13 +2168,16 @@ function Home() {
       <Header onSelectTourMode={setTourMode} onSelectStudioTab={setStudioTab} />
       <main id="main">
         <section className="hero">
-          <div
-            className="hero-backdrop"
-            aria-hidden="true"
-            style={{
-              backgroundImage: `linear-gradient(90deg, color-mix(in srgb, var(--night) 78%, transparent) 0%, color-mix(in srgb, var(--night) 44%, transparent) 34%, transparent 50%), linear-gradient(180deg, color-mix(in srgb, var(--night) 54%, transparent) 0%, transparent 12%, transparent 86%, var(--night) 100%), url(${hero})`,
-            }}
-          />
+          <div className="hero-backdrop" aria-hidden="true">
+            <img
+              src={hero}
+              alt=""
+              width={1920}
+              height={1080}
+              fetchPriority="high"
+              decoding="async"
+            />
+          </div>
           <div className="hero-inner section-wrap">
             <div className="hero-copy">
               <span className="eyebrow">

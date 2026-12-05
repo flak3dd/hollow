@@ -283,11 +283,36 @@ summary:focus-visible {
   left: 50%;
   transform: translateX(-50%);
   width: min(100%, 1920px);
-  background-repeat: no-repeat;
-  background-size: cover;
-  background-position: right center;
   pointer-events: none;
   z-index: 0;
+}
+
+.hero-backdrop img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: right center;
+  display: block;
+}
+
+.hero-backdrop::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background:
+    linear-gradient(
+      90deg,
+      color-mix(in srgb, var(--night) 78%, transparent) 0%,
+      color-mix(in srgb, var(--night) 44%, transparent) 34%,
+      transparent 50%
+    ),
+    linear-gradient(
+      180deg,
+      color-mix(in srgb, var(--night) 54%, transparent) 0%,
+      transparent 12%,
+      transparent 86%,
+      var(--night) 100%
+    );
 }
 
 .hero:after {
@@ -2271,9 +2296,12 @@ details[open] .faq-plus:after {
     left: 0;
     transform: none;
     width: 100%;
-    background-size: 1080px auto;
-    background-position: calc(100% + 150px) 56%;
     opacity: 0.94;
+  }
+
+  .hero-backdrop img {
+    object-fit: cover;
+    object-position: calc(100% + 150px) 56%;
   }
 
   .hero-copy {
@@ -2359,9 +2387,12 @@ details[open] .faq-plus:after {
     transform: none;
     width: 100%;
     height: 295px;
-    background-size: 510px auto;
-    background-position: calc(100% + 14px) bottom;
     opacity: 0.98;
+  }
+
+  .hero-backdrop img {
+    object-fit: cover;
+    object-position: calc(100% + 14px) bottom;
   }
 
   .hero:before {
