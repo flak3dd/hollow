@@ -5,6 +5,7 @@ import { productPageFor, type ProductPageCopy } from "@shared/productPages";
 import { PRODUCT_FACTS } from "@shared/productFacts";
 import { usePageMeta } from "@/usePageMeta";
 import { useCheckout } from "@/lib/checkout";
+import { MacDownloadEmailForm } from "@/components/EarlyAccessForm";
 import { SiteFooter, SiteHeader } from "@/components/SiteChrome";
 
 const DMG_HREF = "/downloads/Hollow-macOS.dmg";
@@ -101,6 +102,7 @@ function Actions({ page }: { page: ProductPageCopy }) {
           </a>
         )}
       </div>
+      <MacDownloadEmailForm />
       {checkout.error ? (
         <p className="purchase-checkout-error" role="alert">
           {checkout.error}

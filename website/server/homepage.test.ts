@@ -38,6 +38,8 @@ describe("homepage release information", () => {
     expect(markup).toContain("US$9.99 / month");
     expect(markup).toContain("Access key");
     expect(markup).toContain("Subscribe — US$9.99 / mo");
+    expect(markup).toContain("Email me updates");
+    expect(markup).toContain("Email me the Mac download link");
   });
 
   it("includes simplified browser-profile settings and automation showcases without Task Recipes or noisy meta strips", () => {

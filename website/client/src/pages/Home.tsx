@@ -35,6 +35,7 @@ import { Link } from "wouter";
 import {
   EARLY_ACCESS_FORM_ENABLED,
   EarlyAccessForm,
+  MacDownloadEmailForm,
 } from "@/components/EarlyAccessForm";
 
 const logo = "/manus-storage/hollow-icon-128.webp";
@@ -2132,14 +2133,7 @@ function Availability() {
             <Link href="/download">Platform details</Link>
           </p>
           {EARLY_ACCESS_FORM_ENABLED ? (
-            <EarlyAccessForm
-              onSubmit={async () => {
-                // TODO(early-access backend): send the sign-up to the chosen backend.
-                throw new Error(
-                  "Early-access sign-up is not wired to a backend yet"
-                );
-              }}
-            />
+            <EarlyAccessForm source="availability" />
           ) : null}
         </div>
       </div>
@@ -2209,6 +2203,7 @@ function Home() {
                   Explore the workspace
                 </a>
               </div>
+              <MacDownloadEmailForm />
               <div className="hero-note">
                 <span className="status-dot" /> Apple silicon (M1+) · 7-day
                 trial, no card <span className="note-separator" />{" "}
@@ -2339,6 +2334,9 @@ function Home() {
               <p>
                 Separate browser profiles and AI tools, on your own machine.
               </p>
+              {EARLY_ACCESS_FORM_ENABLED ? (
+                <EarlyAccessForm source="footer" />
+              ) : null}
             </div>
             <div className="footer-links">
               <a href="#inside" onClick={() => setTourMode("workspace")}>

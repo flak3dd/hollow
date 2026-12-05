@@ -13,6 +13,7 @@ import {
   handleVerifyLicense,
   isBillingConfigured,
 } from "./billing";
+import { handleCreateLead } from "./leads";
 import {
   CANONICAL_HOST,
   CANONICAL_ORIGIN,
@@ -1112,6 +1113,10 @@ export default {
 
       if (url.pathname === "/api/trial/start") {
         return applySecurityHeaders(await handleTrialStart(request, env));
+      }
+
+      if (url.pathname === "/api/leads") {
+        return applySecurityHeaders(await handleCreateLead(request, env));
       }
 
       if (url.pathname === "/api/stripe/webhook") {
