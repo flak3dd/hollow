@@ -680,9 +680,7 @@ async function provisionFromCheckoutSession(
   const subscriptionId = oneTime
     ? null
     : extractSubscriptionId(session.subscription);
-  const paymentIntentId = oneTime
-    ? extractCustomerId(session.payment_intent)
-    : null;
+  const paymentIntentId = extractCustomerId(session.payment_intent);
   const customerEmail =
     asString(customerDetails?.email) ||
     asString(session.customer_email) ||
@@ -1066,6 +1064,50 @@ async function setOneTimeLicenceStatus(
 }
 
 /**
+ * Full refund of a subscription charge often has no payment intent stored on
+ * the checkout row. Revoke every non-terminal Hollow licence for that Stripe
+ * customer. A partial refund never reaches here.
+ */
+async function revokeLicencesForCustomer(
+  db: D1DatabaseBinding,
+  customerId: string,
+  nowMs: number
+): Promise<{ updated: boolean; ignored?: boolean }> {
+  const found = await db
+    .prepare(
+      `SELECT id, status FROM billing_subscriptions
+       WHERE stripe_customer_id = ? AND product_key = ?`
+    )
+    .bind(customerId, HOLLOW_PRODUCT_KEY)
+    .all<{ id: string; status: string }>();
+  const targets = (found.results ?? []).filter(
+    row => row.status !== "refunded" && row.status !== "canceled"
+  );
+  if (targets.length === 0) return { updated: false, ignored: true };
+
+  const nowIso = new Date(nowMs).toISOString();
+  for (const row of targets) {
+    await db
+      .prepare(
+        "UPDATE billing_subscriptions SET status = 'refunded', updated_at = ? WHERE id = ?"
+      )
+      .bind(nowIso, row.id)
+      .run();
+    await db
+      .prepare(
+        `UPDATE access_keys
+         SET status = 'revoked',
+             revoked_at = COALESCE(revoked_at, ?),
+             reveal_plaintext = NULL
+         WHERE subscription_id = ?`
+      )
+      .bind(nowIso, row.id)
+      .run();
+  }
+  return { updated: true };
+}
+
+/**
  * A full refund revokes the licence; a partial refund leaves it alone. A new
  * dispute suspends the key; a dispute closed in our favour restores it.
  */
@@ -1076,12 +1118,23 @@ async function syncChargeLifecycle(
   nowMs = Date.now()
 ): Promise<{ updated: boolean; ignored?: boolean }> {
   const paymentIntentId = paymentIntentIdOf(obj);
-  if (!paymentIntentId) return { updated: false, ignored: true };
 
   if (eventType === "charge.refunded") {
     if (obj.refunded !== true) return { updated: false, ignored: true };
-    return setOneTimeLicenceStatus(db, paymentIntentId, "refunded", nowMs);
+    if (paymentIntentId) {
+      const byPayment = await setOneTimeLicenceStatus(
+        db,
+        paymentIntentId,
+        "refunded",
+        nowMs
+      );
+      if (!byPayment.ignored) return byPayment;
+    }
+    const customerId = extractCustomerId(obj.customer);
+    if (!customerId) return { updated: false, ignored: true };
+    return revokeLicencesForCustomer(db, customerId, nowMs);
   }
+  if (!paymentIntentId) return { updated: false, ignored: true };
   if (eventType === "charge.dispute.created") {
     return setOneTimeLicenceStatus(db, paymentIntentId, "disputed", nowMs);
   }
@@ -1639,6 +1692,186 @@ export async function handleCreatePortal(
   }
 
   return jsonResponse({ url: portalUrl }, 200);
+}
+
+export const PORTAL_LINK_ACK =
+  "If that email has a Hollow subscription, a billing portal link is on its way.";
+
+const PORTAL_RATE_WINDOW_MS = 60 * 60 * 1000;
+const PORTAL_IP_LIMIT = 6;
+const PORTAL_EMAIL_LIMIT = 3;
+
+function portalClientIp(request: Request): string {
+  const cf = request.headers.get("CF-Connecting-IP")?.trim();
+  if (cf) return cf.slice(0, 80);
+  const forwarded = request.headers
+    .get("x-forwarded-for")
+    ?.split(",")[0]
+    ?.trim();
+  if (forwarded) return forwarded.slice(0, 80);
+  return "unknown";
+}
+
+/** Returns true while the bucket is still inside its hourly limit. */
+async function consumePortalRateLimit(
+  db: D1DatabaseBinding,
+  bucket: string,
+  limit: number,
+  nowMs: number
+): Promise<boolean> {
+  await db
+    .prepare(
+      `INSERT INTO billing_portal_rate_limits (bucket, window_start, hit_count)
+       VALUES (?, ?, 1)
+       ON CONFLICT(bucket) DO UPDATE SET
+         window_start = CASE
+           WHEN excluded.window_start - billing_portal_rate_limits.window_start >= ? THEN excluded.window_start
+           ELSE billing_portal_rate_limits.window_start
+         END,
+         hit_count = CASE
+           WHEN excluded.window_start - billing_portal_rate_limits.window_start >= ? THEN 1
+           ELSE billing_portal_rate_limits.hit_count + 1
+         END`
+    )
+    .bind(bucket, nowMs, PORTAL_RATE_WINDOW_MS, PORTAL_RATE_WINDOW_MS)
+    .run();
+  const row = await db
+    .prepare(
+      "SELECT hit_count FROM billing_portal_rate_limits WHERE bucket = ?"
+    )
+    .bind(bucket)
+    .first<{ hit_count: number }>();
+  return (Number(row?.hit_count) || 1) <= limit;
+}
+
+function buildPortalLinkEmail(portalUrl: string): {
+  subject: string;
+  html: string;
+  text: string;
+} {
+  const safeUrl = escapeEmailHtml(portalUrl);
+  const subject = "Your Hollow billing portal link";
+  const text = [
+    "Use the link below to open the Stripe Billing Portal for your Hollow subscription.",
+    "You can update your card, download invoices, or cancel there.",
+    "",
+    portalUrl,
+    "",
+    "The link expires soon. You can request another from https://hollowbrowser.com/orders.",
+    "",
+    "If you did not ask for this, you can ignore this email.",
+    "",
+    "— Hollow Browser",
+  ].join("\n");
+  const html = `<!DOCTYPE html>
+<html><body style="font-family:-apple-system,Segoe UI,sans-serif;color:#161616;line-height:1.5;">
+  <p>Use the link below to open the Stripe Billing Portal for your Hollow subscription. You can update your card, download invoices, or cancel there.</p>
+  <p><a href="${safeUrl}">Open the billing portal</a></p>
+  <p>The link expires soon. You can request another from <a href="https://hollowbrowser.com/orders">hollowbrowser.com/orders</a>.</p>
+  <p>If you did not ask for this, you can ignore this email.</p>
+</body></html>`;
+  return { subject, html, text };
+}
+
+/**
+ * Emails a Stripe Billing Portal link for a purchase email.
+ * The response is identical whether or not that email is on file.
+ */
+export async function handleRequestPortalLink(
+  request: Request,
+  env: BillingEnv,
+  nowMs = Date.now()
+): Promise<Response> {
+  if (request.method !== "POST") {
+    return new Response("Method Not Allowed", {
+      status: 405,
+      headers: { Allow: "POST" },
+    });
+  }
+  const db = env.BILLING_DB;
+  if (!db) {
+    return jsonResponse({ error: "Billing lookup is not configured." }, 503);
+  }
+
+  const ipBucket = `ip:${await sha256Hex(`portal-ip:${portalClientIp(request)}`)}`;
+  if (!(await consumePortalRateLimit(db, ipBucket, PORTAL_IP_LIMIT, nowMs))) {
+    return jsonResponse({ error: "Please try again in a moment." }, 429);
+  }
+
+  let email = "";
+  try {
+    const parsed = (await request.json()) as Record<string, unknown>;
+    email = (asString(parsed.email) || "").toLowerCase();
+  } catch {
+    return jsonResponse({ error: "Invalid JSON request body." }, 400);
+  }
+  if (!isDeliverableEmail(email) || email.length > 254) {
+    return jsonResponse({ error: "Enter a valid email address." }, 400);
+  }
+
+  const emailBucket = `email:${await sha256Hex(`portal-email:${email}`)}`;
+  if (
+    !(await consumePortalRateLimit(db, emailBucket, PORTAL_EMAIL_LIMIT, nowMs))
+  ) {
+    return jsonResponse({ error: "Please try again in a moment." }, 429);
+  }
+
+  const ack = jsonResponse({ ok: true, message: PORTAL_LINK_ACK }, 200);
+  if (!env.EMAIL || !env.STRIPE_SECRET_KEY?.trim()) return ack;
+
+  const row = await db
+    .prepare(
+      `SELECT stripe_customer_id
+       FROM billing_subscriptions
+       WHERE lower(customer_email) = ?
+         AND product_key = ?
+         AND stripe_customer_id IS NOT NULL
+         AND stripe_subscription_id IS NOT NULL
+       ORDER BY updated_at DESC
+       LIMIT 1`
+    )
+    .bind(email, HOLLOW_PRODUCT_KEY)
+    .first<{ stripe_customer_id: string }>();
+  if (!row?.stripe_customer_id) return ack;
+
+  const origin = getPublicOrigin(env);
+  const result = await stripeRequest(
+    env,
+    "POST",
+    "/billing_portal/sessions",
+    {
+      customer: row.stripe_customer_id,
+      configuration: getPortalConfigId(env),
+      return_url: `${origin}/orders`,
+    },
+    "service"
+  );
+  const portalUrl = asString(result.data.url);
+  if (!result.ok || !portalUrl) {
+    console.error(
+      "Billing portal link was not created:",
+      asString(asObject(result.data.error)?.message) || "unknown error"
+    );
+    return ack;
+  }
+
+  const msg = buildPortalLinkEmail(portalUrl);
+  try {
+    await env.EMAIL.send({
+      from: getEmailFrom(env),
+      replyTo: getEmailReplyTo(env),
+      to: email,
+      subject: msg.subject,
+      html: msg.html,
+      text: msg.text,
+    });
+  } catch (err) {
+    console.error(
+      "Failed to send billing portal link:",
+      err instanceof Error ? err.message : "unknown error"
+    );
+  }
+  return ack;
 }
 
 export async function handleVerifyLicense(

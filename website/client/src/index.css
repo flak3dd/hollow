@@ -2715,6 +2715,27 @@ a.text-link:hover svg.lucide-arrow-down-right {
   margin: 0 0 6px;
 }
 
+.orders-portal-lookup {
+  margin-top: 24px;
+}
+
+.orders-field {
+  display: grid;
+  gap: 8px;
+  margin-top: 16px;
+  font-size: 13px;
+  color: #c6ccef;
+}
+
+.orders-field input {
+  padding: 10px 12px;
+  border: 1px solid #393e58;
+  border-radius: 5px;
+  background: var(--night);
+  color: #edf0ff;
+  font: inherit;
+}
+
 /* Scrollbar: match the dark identity instead of the default gray. */
 ::-webkit-scrollbar {
   width: 10px;
