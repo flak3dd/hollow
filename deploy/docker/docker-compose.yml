@@ -18,7 +18,7 @@ name: hollow
 x-node: &node
   build:
     context: ../..
-    dockerfile: deploy/docker/Dockerfile
+    dockerfile: Dockerfile
   image: hollow-node:local
   restart: unless-stopped
   shm_size: "2gb"          # Chromium tabs crash with the 64 MB default

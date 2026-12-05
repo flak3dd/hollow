@@ -5,8 +5,11 @@
 #
 # Required environment variables:
 #   HOLLOW_CODESIGN_IDENTITY   e.g. "Developer ID Application: Your Name (TEAMID)"
-#   APPLE_NOTARY_PROFILE       Keychain notarytool profile name (preferred), OR:
-#   APPLE_ID + APPLE_TEAM_ID + APPLE_APP_SPECIFIC_PASSWORD
+#   One notary credential set:
+#     APPLE_API_KEY_PATH + APPLE_API_KEY_ID + APPLE_API_ISSUER
+#       (App Store Connect API key; the .p8 path is not printed), OR
+#     APPLE_NOTARY_PROFILE (Keychain notarytool profile), OR
+#     APPLE_ID + APPLE_TEAM_ID + APPLE_APP_SPECIFIC_PASSWORD
 #
 # Usage:
 #   ./apps/HollowApp/Scripts/notarize.sh
@@ -28,12 +31,40 @@ if [[ -z "${HOLLOW_CODESIGN_IDENTITY:-}" || "${HOLLOW_CODESIGN_IDENTITY}" == "-"
 	exit 1
 fi
 
-if [[ -z "${APPLE_NOTARY_PROFILE:-}" ]]; then
+if [[ -n "${APPLE_API_KEY_PATH:-}" || -n "${APPLE_API_KEY_ID:-}" || -n "${APPLE_API_ISSUER:-}" ]]; then
+	if [[ -z "${APPLE_API_KEY_PATH:-}" || -z "${APPLE_API_KEY_ID:-}" || -z "${APPLE_API_ISSUER:-}" ]]; then
+		echo "error: APPLE_API_KEY_PATH, APPLE_API_KEY_ID, and APPLE_API_ISSUER must be set together." >&2
+		exit 1
+	fi
+	if [[ ! -f "$APPLE_API_KEY_PATH" ]]; then
+		echo "error: APPLE_API_KEY_PATH is not a file." >&2
+		exit 1
+	fi
+elif [[ -z "${APPLE_NOTARY_PROFILE:-}" ]]; then
 	if [[ -z "${APPLE_ID:-}" || -z "${APPLE_TEAM_ID:-}" || -z "${APPLE_APP_SPECIFIC_PASSWORD:-}" ]]; then
-		echo "error: provide APPLE_NOTARY_PROFILE (xcrun notarytool store-credentials) or APPLE_ID + APPLE_TEAM_ID + APPLE_APP_SPECIFIC_PASSWORD." >&2
+		echo "error: provide APPLE_API_KEY_PATH + APPLE_API_KEY_ID + APPLE_API_ISSUER, or APPLE_NOTARY_PROFILE, or APPLE_ID + APPLE_TEAM_ID + APPLE_APP_SPECIFIC_PASSWORD." >&2
 		exit 1
 	fi
 fi
+
+notary_submit() {
+	local artifact="$1"
+	if [[ -n "${APPLE_API_KEY_PATH:-}" ]]; then
+		xcrun notarytool submit "$artifact" \
+			--key "$APPLE_API_KEY_PATH" \
+			--key-id "$APPLE_API_KEY_ID" \
+			--issuer "$APPLE_API_ISSUER" \
+			--wait
+	elif [[ -n "${APPLE_NOTARY_PROFILE:-}" ]]; then
+		xcrun notarytool submit "$artifact" --keychain-profile "$APPLE_NOTARY_PROFILE" --wait
+	else
+		xcrun notarytool submit "$artifact" \
+			--apple-id "$APPLE_ID" \
+			--team-id "$APPLE_TEAM_ID" \
+			--password "$APPLE_APP_SPECIFIC_PASSWORD" \
+			--wait
+	fi
+}
 
 echo "==> Building hardened-runtime signed Hollow.app"
 HOLLOW_CODESIGN_IDENTITY="$HOLLOW_CODESIGN_IDENTITY" "$APP_DIR/Scripts/bundle.sh" release
@@ -45,15 +76,7 @@ echo "==> Creating notarization archive $ZIP_PATH"
 ditto -c -k --keepParent "$APP_BUNDLE" "$ZIP_PATH"
 
 echo "==> Submitting to Apple Notary Service"
-if [[ -n "${APPLE_NOTARY_PROFILE:-}" ]]; then
-	xcrun notarytool submit "$ZIP_PATH" --keychain-profile "$APPLE_NOTARY_PROFILE" --wait
-else
-	xcrun notarytool submit "$ZIP_PATH" \
-		--apple-id "$APPLE_ID" \
-		--team-id "$APPLE_TEAM_ID" \
-		--password "$APPLE_APP_SPECIFIC_PASSWORD" \
-		--wait
-fi
+notary_submit "$ZIP_PATH"
 
 echo "==> Stapling notarization ticket to $APP_BUNDLE"
 xcrun stapler staple "$APP_BUNDLE"
@@ -70,15 +93,7 @@ ln -s /Applications "$STAGE_DMG/Applications"
 hdiutil create -volname "Hollow" -srcfolder "$STAGE_DMG" -ov -format UDZO "$DMG_PATH"
 codesign --force --sign "$HOLLOW_CODESIGN_IDENTITY" --timestamp "$DMG_PATH"
 echo "==> Submitting $DMG_PATH to Apple Notary Service"
-if [[ -n "${APPLE_NOTARY_PROFILE:-}" ]]; then
-	xcrun notarytool submit "$DMG_PATH" --keychain-profile "$APPLE_NOTARY_PROFILE" --wait
-else
-	xcrun notarytool submit "$DMG_PATH" \
-		--apple-id "$APPLE_ID" \
-		--team-id "$APPLE_TEAM_ID" \
-		--password "$APPLE_APP_SPECIFIC_PASSWORD" \
-		--wait
-fi
+notary_submit "$DMG_PATH"
 echo "==> Stapling notarization ticket to $DMG_PATH"
 xcrun stapler staple "$DMG_PATH"
 xcrun stapler validate "$DMG_PATH"

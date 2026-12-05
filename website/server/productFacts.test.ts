@@ -64,6 +64,12 @@ describe.skipIf(!hasRepo)("product facts match the Hollow sources", () => {
     expect(Number(m?.[1])).toBe(PRODUCT_FACTS.trialDays);
   });
 
+  it("the customer guide quotes the operator tool count", () => {
+    const guide = read("docs/CUSTOMER-GUIDE.md");
+    expect(guide).toContain(`${PRODUCT_FACTS.mcpTools} tools`);
+    expect(guide).not.toContain("70 tools");
+  });
+
   it("the app's MCP catalogue lists every operator tool", () => {
     const swift = read("apps/HollowApp/Sources/HollowApp/AgentsView.swift");
     const operator = toolNames(read("crates/api/src/mcp/mod.rs"));

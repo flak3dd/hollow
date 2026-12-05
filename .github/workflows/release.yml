@@ -1,0 +1,38 @@
+name: release
+
+# Validates a version. It does not create git tags or GitHub releases.
+# Pushing a tag vX.Y.Z (done by a person, not this workflow) is what selects
+# the version. workflow_dispatch only checks that the typed version is semver.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Semver to check, such as 0.2.0. No tag or release is created.
+        required: true
+        type: string
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    name: check version
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check semver
+        env:
+          EVENT: ${{ github.event_name }}
+          INPUT: ${{ inputs.version }}
+          REF: ${{ github.ref_name }}
+        run: |
+          if [ "$EVENT" = "workflow_dispatch" ]; then
+            ver="$INPUT"
+          else
+            ver="${REF#v}"
+          fi
+          echo "Hollow version: $ver"
+          echo "$ver" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'
+          echo "This workflow does not create tags or GitHub releases."
