@@ -1,3 +1,4 @@
+import { PRODUCT_FACTS } from "../shared/productFacts";
 export interface D1PreparedStatementLike {
   bind(...values: unknown[]): D1PreparedStatementLike;
   first<T = Record<string, unknown>>(colName?: string): Promise<T | null>;
@@ -52,13 +53,14 @@ export const HOLLOW_PRODUCT_KEY = "hollow-macos";
 /** Live US$9.99/month recurring subscription Stripe Price ID. */
 export const DEFAULT_SUBSCRIPTION_PRICE_ID = "price_1UfRuaLsKXnQofxZAjwf2DKP";
 export const LEGACY_SUBSCRIPTION_PRICE_ID = DEFAULT_SUBSCRIPTION_PRICE_ID;
-export const SUBSCRIPTION_UNIT_AMOUNT = 999;
+export const SUBSCRIPTION_UNIT_AMOUNT: number = PRODUCT_FACTS.priceCents;
 export const SUBSCRIPTION_CURRENCY = "usd";
 export const SUBSCRIPTION_INTERVAL = "month";
 /** One-off licence price in cents when HOLLOW_BILLING_MODE === "payment". */
 export const ONE_TIME_UNIT_AMOUNT = 1999;
 export const ONE_TIME_CURRENCY = "usd";
-export const TRIAL_DAYS = 7;
+/** Single source: `shared/productFacts.ts` (also checked against the app). */
+export const TRIAL_DAYS: number = PRODUCT_FACTS.trialDays;
 export const TRIAL_MS = TRIAL_DAYS * 24 * 60 * 60 * 1000;
 export const DEFAULT_PORTAL_CONFIG_ID = "bpc_1UfSidLsKXnQofxZDy01gtDX";
 export const DEFAULT_PUBLIC_ORIGIN = "https://hollowbrowser.com";
