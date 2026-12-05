@@ -245,12 +245,15 @@ struct FingerprintView: View {
     var compact: Bool = false
     var onToggleExpand: (() -> Void)? = nil
     var embeddedInHealthSettings: Bool = false
+    /// Reads the stored profile. Nil in snapshot tests, which then show no lab.
+    var loadLab: (() async -> FingerprintLab?)? = nil
 
     @Environment(\.colorScheme) private var colorScheme
     @State private var showAllChecks = false
     @State private var showAllGates = true
     @State private var copiedShortReport = false
     @State private var expandedLayers: Set<String> = ["identity", "hardware", "entropy"]
+    @State private var lab: FingerprintLab?
 
     private func ink(_ tint: Color) -> Color {
         Palette.readableInk(for: tint, scheme: colorScheme)
@@ -271,10 +274,20 @@ struct FingerprintView: View {
     }
 
     var body: some View {
-        if compact {
-            compactBody
-        } else {
-            fullBody
+        Group {
+            if compact {
+                compactBody
+            } else {
+                fullBody
+            }
+        }
+        .task(id: profileId) {
+            onLoadHistory?()
+            lab = await loadLab?()
+        }
+        .onChange(of: profileId) { _, _ in
+            showAllChecks = false
+            lab = nil
         }
     }
 
@@ -293,6 +306,12 @@ struct FingerprintView: View {
                 }
             }
 
+            if let lab {
+                Card {
+                    labCard(lab)
+                }
+            }
+
             if let snapshot = displayReport?.snapshot {
                 snapshotCard(snapshot)
             }
@@ -307,12 +326,32 @@ struct FingerprintView: View {
                 checklist
             }
         }
-        .task(id: profileId) {
-            onLoadHistory?()
+    }
+
+    private func labCard(_ lab: FingerprintLab) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("What a page can read")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(Palette.textDim)
+            Text("From the saved profile. Launch the browser to inspect the live page.")
+                .font(Typo.small)
+                .foregroundStyle(Palette.textFaint)
+                .fixedSize(horizontal: false, vertical: true)
+            ForEach(lab.signals) { signal in
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(signal.label)
+                        .font(Typo.monoMicro.weight(.semibold))
+                        .foregroundStyle(Palette.textDim)
+                    Text(signal.plain)
+                        .font(Typo.small)
+                        .foregroundStyle(Palette.text)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                }
+            }
         }
-        .onChange(of: profileId) { _, _ in
-            showAllChecks = false
-        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     /// Compact layout tailored for the Profile Settings drawer.
@@ -486,6 +525,11 @@ struct FingerprintView: View {
                 }
             }
             .padding(14)
+
+            if let lab {
+                HairlineDivider()
+                labCard(lab)
+            }
 
             // 3. 10-Gate Pass/Fail Breakdown
             if let c = coherence {

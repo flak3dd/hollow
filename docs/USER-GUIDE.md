@@ -76,7 +76,23 @@ Hollow ships a native MCP server (`hollow-mcp`) exposing **76 native browser & a
 1. Open **Agents → Setup** in the sidebar.
 2. Click **Add to Claude Desktop** / **Add to Cursor**, or copy the manual JSON snippet.
 
-### F. Back Up or Move a Profile to Another Mac
+### F. Create a fleet from a spreadsheet
+
+**File → Import Spreadsheet…**, or `POST /profiles/import-sheet` with `{ "csv": "..." }`. The header row is `name,proxy,country,blueprint`. Proxy may be `socks5://user:pass@host:port`, `host:port:user:pass`, or the name of a proxy you already saved. Country is an ISO code such as `GB`. Blueprint is `macos`, `windows`, or `linux`. Up to 100 rows. Hollow attaches a matching geo identity and a hardware blueprint, and refuses to launch later if that country disagrees with the timezone or language unless **Allow country mismatch** is on (`allow_geo_mismatch`).
+
+### G. Copy a coherence receipt
+
+On a profile’s Health lens, **Copy receipt** puts a short report on the clipboard. It includes the score, the band, and the findings. It leaves out cookies and full IP addresses. The same text is `GET /profiles/{id}/coherence/receipt` with `Accept: text/plain`. **What a page can read** lists the saved user agent, timezone, language, graphics chip, and exit country in plain language. That panel is the saved profile, not a live browser. The same data is `GET /profiles/{id}/fingerprint-lab`.
+
+### H. Hand a profile to another machine
+
+Stop the profile, then `POST /profiles/{id}/handoff` with a passphrase of at least 8 characters. Hollow writes an encrypted `.hollow` file under `archives/` and deletes the plaintext zip. On the other machine, `POST /archives/import` with the same path and passphrase. Without the passphrase the file does not open.
+
+### I. See who launched a profile
+
+`PUT /team` with `{ "operators": [ { "name": "Ada", "role": "owner" }, { "name": "Bea", "role": "operator" } ] }`. Launch requests may send `X-Hollow-Operator`. Operators can launch. They cannot delete a profile or export an archive. `GET /team/audit` lists recent launches. With no `team.json`, Hollow stays a single-operator install.
+
+### J. Back Up or Move a Profile to Another Mac
 1. Stop the profile first.
 2. Click **Archives** in the sidebar → select the profile → **Export archive**.
 3. Copy the `.zip` file to your backup drive or second Mac and use **Import archive**. *(Keep archives private — they contain your profile's session cookies.)*

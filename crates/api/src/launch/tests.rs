@@ -622,6 +622,8 @@ fn every_error_has_a_stable_kind() {
         (LaunchError::NoVendoredEngine, "no_vendored_engine"),
         (LaunchError::NoHollowEngine, "no_hollow_engine"),
         (LaunchError::Proxy("x".into()), "proxy"),
+        (LaunchError::ProxyRequired, "proxy_required"),
+        (LaunchError::GeoMismatch("x".into()), "geo_mismatch"),
         (LaunchError::AlreadyRunning, "already_running"),
         (LaunchError::NoPort, "no_port"),
         (LaunchError::Spawn("x".into()), "spawn"),

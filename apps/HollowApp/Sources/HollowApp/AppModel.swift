@@ -198,6 +198,8 @@ final class AppModel {
     var inspectorExpandedCanvas: Bool = false
     /// ContentView observes this to jump straight to the Multi-Session Fleet Operations Grid (`⌘0`).
     var pendingOpenFleetGrid: Bool = false
+    /// ContentView observes this and opens a spreadsheet file picker.
+    var pendingImportSheet: Bool = false
     /// ContentView observes this to open Settings → Help (`⌘?`).
     var pendingOpenHelp: Bool = false
     /// Incremented by menu bar `⌘I` so ContentView toggles or opens the Inspector Drawer.
@@ -1569,6 +1571,59 @@ final class AppModel {
         } catch {
             let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
             banner = Banner(level: .failure, text: "Could not run coherence audit: \(message)")
+        }
+    }
+
+    /// Reads the stored fingerprint lab. This does not launch a browser.
+    func fingerprintLab(profileId: String) async -> FingerprintLab? {
+        guard let api = server.api else { return nil }
+        do {
+            return try await api.fingerprintLab(profileId: profileId)
+        } catch {
+            return nil
+        }
+    }
+
+    /// Creates profiles from a spreadsheet (`name,proxy,country,blueprint`).
+    func importProfileSheet(csv: String) async {
+        guard let api = server.api else { return }
+        busy.insert("sheet-import")
+        defer { busy.remove("sheet-import") }
+        do {
+            let result = try await api.importProfileSheet(csv: csv)
+            await refresh()
+            if let first = result.created.first {
+                selectedProfileId = first.id
+            }
+            let created = result.created.count
+            let failed = result.errors.count
+            if created == 0 && failed == 0 {
+                banner = Banner(level: .info, text: "That spreadsheet had no profile rows.")
+            } else if failed == 0 {
+                banner = Banner(level: .success, text: "Created \(created) profile\(created == 1 ? "" : "s") from the spreadsheet.")
+            } else {
+                let first = result.errors.first.map { " Line \($0.line): \($0.message)" } ?? ""
+                banner = Banner(
+                    level: created == 0 ? .failure : .info,
+                    text: "Created \(created), skipped \(failed).\(first)"
+                )
+            }
+        } catch {
+            report(error, doing: "import that spreadsheet")
+        }
+    }
+
+    /// Copies a redacted coherence receipt. Cookies and full IP addresses stay out of the pasteboard.
+    func copyCoherenceReceipt(profileId: String) async {
+        guard let api = server.api else { return }
+        do {
+            let text = try await api.coherenceReceipt(profileId: profileId)
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(text, forType: .string)
+            banner = Banner(level: .success, text: "Coherence receipt copied. Cookies and full IP addresses are left out.")
+        } catch {
+            let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            banner = Banner(level: .failure, text: "Could not copy the coherence receipt: \(message)")
         }
     }
 

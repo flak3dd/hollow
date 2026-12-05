@@ -32,8 +32,8 @@ Update this table first if the app changes; every script below depends on it.
 | Device presets | **48 featured** (15 macOS · 15 Windows · 3 Linux · 15 Android) + **30 crowd-blending desktop** = 78 unique | `Models.swift:619,1258` |
 | Browser milestones in presets | **Chrome/146** and **Edg/146** | `Models.swift:626+` |
 | Entropy seed | 64-bit `noiseSeed` → Canvas 2D, Web Audio, ClientRects, MediaDevices | `docs/marketing/FEATURE-LIST.md:29` |
-| Trial | **7 days, free, no card, no account** | `TrialManager.swift:37`; `billing.ts:59` |
-| Licence model | **One-off licence**, tax-inclusive (`ONE_TIME_UNIT_AMOUNT = 1999`) — *not* monthly | `billing.ts:56-58` |
+| Trial | **7 days, free, no card, no account** | `TrialManager.swift` `trialDays = 7`; `billing.ts` `TRIAL_DAYS` |
+| Licence model | **US$9.99/month** subscription (`SUBSCRIPTION_UNIT_AMOUNT = 999`); legacy one-off licences stay valid | `billing.ts`; `wrangler.jsonc` |
 | Checkout state | `HOLLOW_SALES_ENABLED: "false"`, `HOLLOW_STRIPE_PRICE_ID: ""` | `website/wrangler.jsonc:62-67` |
 | Local API | `127.0.0.1:8787` | `website/shared/macCopy.ts:17` |
 | Batch fields | `profile_ids`, `workload`, `concurrency`, `enforce_unique_egress_ip`, `stagger_ms` (default `250`), `idempotency_key`, `stop_browser_on_complete`, `closure_tier` | `crates/api/src/batches.rs:44-70` |
@@ -67,8 +67,8 @@ Update this table first if the app changes; every script below depends on it.
 
 | Don't say | Why |
 |---|---|
-| "US$9.99/month" / "planned $9.99/mo" | Retired. `billing.ts:51-55` keeps that price ID *only* to recognise legacy subscribers; checkout never falls back to it. The live model is a one-off licence. |
-| "Free developer preview" as a pricing tier | There is no free plan — there is a **7-day card-free trial**, then a licence. |
+| "US$19.99 once" / one-off licence as the public price | Live checkout opens the US$9.99/month subscription (`HOLLOW_BILLING_MODE = "subscription"`). Existing lifetime licences stay valid. |
+| "Free developer preview" as a pricing tier | There is no ongoing free plan — there is a **7-day card-free trial**, then US$9.99/month. |
 | "$149/mo for 10 profiles" | Not supportable. The site's own comparison table (`macCopy.ts:66-72`) lists competitors at `US$9/mo for 10 profiles`, `€10/mo for 3`, `US$10/mo for 20`, and `US$29/mo`. Argue *per-profile metering and caps*, not an invented number. |
 | "Chrome 157 / 158 blueprints" | Presets ship **Chrome/146** and **Edg/146**. |
 | "68 tools" / "63 tools" | **70**. |
@@ -76,7 +76,7 @@ Update this table first if the app changes; every script below depends on it.
 | "Run coherence audit", "Quick Fix Config (6)" | On-screen labels are **`Run check`** and **`Auto-fix (N)`**. |
 | "undetectable", "anonymous", "bypass", "ban-proof", "stealth" | Out of scope by design. Frame as a **diagnostic coherence & hygiene auditor**. |
 
-> **Known site/copy conflict, resolve separately:** `website/client/src/pages/Home.tsx:2013` still renders `US$9.99 / month`, and `macCopy.ts:13` still says "US$9.99 a month". Both contradict `billing.ts`. Until that is fixed, video CTAs must send viewers to the **trial**, never to a price.
+> The public price and the checkout session are the same thing: **US$9.99/month** after a **7-day card-free trial**. Video CTAs can name that price. Do not say the browser is undetectable.
 
 ---
 

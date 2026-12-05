@@ -24,8 +24,9 @@ pub use display::{
 };
 pub use geo_locale::{
     apply_proxy_geo_hint_to_settings, apply_proxy_geo_to_settings,
-    infer_iana_timezone_from_city_region, is_valid_iana_timezone, locale_for_country,
-    resolve_proxy_geo_locale, CountryLocale, ProxyGeoHint,
+    infer_iana_timezone_from_city_region, is_valid_iana_timezone, language_agrees_with_country,
+    locale_for_country, resolve_proxy_geo_locale, timezone_plausible_for_country, CountryLocale,
+    ProxyGeoHint,
 };
 pub use identity::{ClaimedOs, GeoIdentity, IdentityId};
 pub use profile::{

@@ -69,9 +69,23 @@ cp -R "$APP_BUNDLE" "$STAGE_DMG/Hollow.app"
 ln -s /Applications "$STAGE_DMG/Applications"
 hdiutil create -volname "Hollow" -srcfolder "$STAGE_DMG" -ov -format UDZO "$DMG_PATH"
 codesign --force --sign "$HOLLOW_CODESIGN_IDENTITY" --timestamp "$DMG_PATH"
+echo "==> Submitting $DMG_PATH to Apple Notary Service"
+if [[ -n "${APPLE_NOTARY_PROFILE:-}" ]]; then
+	xcrun notarytool submit "$DMG_PATH" --keychain-profile "$APPLE_NOTARY_PROFILE" --wait
+else
+	xcrun notarytool submit "$DMG_PATH" \
+		--apple-id "$APPLE_ID" \
+		--team-id "$APPLE_TEAM_ID" \
+		--password "$APPLE_APP_SPECIFIC_PASSWORD" \
+		--wait
+fi
+echo "==> Stapling notarization ticket to $DMG_PATH"
+xcrun stapler staple "$DMG_PATH"
+xcrun stapler validate "$DMG_PATH"
 
 echo "==> Gatekeeper assessment"
 spctl --assess --type execute --verbose=4 "$APP_BUNDLE"
+spctl --assess --type open --verbose=4 "$DMG_PATH" || true
 
 echo
 echo "Notarized artefacts ready:"

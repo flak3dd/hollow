@@ -78,6 +78,12 @@ pub enum LaunchError {
     )]
     ProxyRequired,
 
+    #[error(
+        "launch blocked because the exit country disagrees with this profile: {0}. \
+         Align the timezone and language, or set allow_geo_mismatch to open anyway"
+    )]
+    GeoMismatch(String),
+
     #[error("no free debugging port")]
     NoPort,
 
@@ -984,6 +990,9 @@ impl Launcher {
 
         if profile.proxy_required && upstream.is_none() {
             return Err(LaunchError::ProxyRequired);
+        }
+        if let Some(why) = crate::fleet::geo_launch_conflict(profile, upstream, identity) {
+            return Err(LaunchError::GeoMismatch(why));
         }
 
         // A window the user closed, or a browser that crashed, leaves an entry
@@ -2002,6 +2011,7 @@ impl Launcher {
             LaunchError::AlreadyRunning => "already_running",
             LaunchError::ForeignLease(_) => "foreign_lease",
             LaunchError::ProxyRequired => "proxy_required",
+            LaunchError::GeoMismatch(_) => "geo_mismatch",
             LaunchError::NoPort => "no_port",
             LaunchError::Spawn(_) => "spawn",
         };

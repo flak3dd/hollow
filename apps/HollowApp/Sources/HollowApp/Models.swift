@@ -340,6 +340,9 @@ struct BrowserSettings: Codable, Hashable, Sendable {
     var agentPresence: AgentPresenceMode
     var harness: ProfileHarness
     var requireCoherenceReady: Bool
+    /// When true, Hollow still launches if the proxy exit country disagrees
+    /// with the profile timezone and language. Off by default.
+    var allowGeoMismatch: Bool
     var defaultMaxSteps: Int?
     var hardwareConcurrency: Int?
     var deviceMemory: Int?
@@ -404,7 +407,7 @@ struct BrowserSettings: Codable, Hashable, Sendable {
     enum CodingKeys: String, CodingKey {
         case headless, userAgent, acceptLanguages, timezone, homepage
         case autoAdjustFromProxyGeo, hideAutomation
-        case autoPurgeWafOnEgressChange, humanizeInput, agentPresence, harness, requireCoherenceReady, defaultMaxSteps
+        case autoPurgeWafOnEgressChange, humanizeInput, agentPresence, harness, requireCoherenceReady, allowGeoMismatch, defaultMaxSteps
         case hardwareConcurrency, deviceMemory, webglVendor, webglRenderer
         case canvasNoise, audioNoise, clientRectsNoise, mediaDevicesSpoof, noiseSeed
         case screenWidth, screenHeight
@@ -424,6 +427,7 @@ struct BrowserSettings: Codable, Hashable, Sendable {
         agentPresence: AgentPresenceMode = .whisper,
         harness: ProfileHarness = .vendored,
         requireCoherenceReady: Bool = false,
+        allowGeoMismatch: Bool = false,
         defaultMaxSteps: Int? = nil,
         hardwareConcurrency: Int? = nil,
         deviceMemory: Int? = nil,
@@ -451,6 +455,7 @@ struct BrowserSettings: Codable, Hashable, Sendable {
         self.agentPresence = agentPresence
         self.harness = harness
         self.requireCoherenceReady = requireCoherenceReady
+        self.allowGeoMismatch = allowGeoMismatch
         self.defaultMaxSteps = defaultMaxSteps
         self.hardwareConcurrency = hardwareConcurrency
         self.deviceMemory = deviceMemory
@@ -483,6 +488,7 @@ struct BrowserSettings: Codable, Hashable, Sendable {
         agentPresence = try c.decodeIfPresent(AgentPresenceMode.self, forKey: .agentPresence) ?? .whisper
         harness = try c.decodeIfPresent(ProfileHarness.self, forKey: .harness) ?? .vendored
         requireCoherenceReady = try c.decodeIfPresent(Bool.self, forKey: .requireCoherenceReady) ?? false
+        allowGeoMismatch = try c.decodeIfPresent(Bool.self, forKey: .allowGeoMismatch) ?? false
         defaultMaxSteps = try c.decodeIfPresent(Int.self, forKey: .defaultMaxSteps)
         hardwareConcurrency = try c.decodeIfPresent(Int.self, forKey: .hardwareConcurrency)
         deviceMemory = try c.decodeIfPresent(Int.self, forKey: .deviceMemory)
@@ -517,6 +523,7 @@ struct BrowserSettings: Codable, Hashable, Sendable {
             try c.encode(harness, forKey: .harness)
         }
         try c.encode(requireCoherenceReady, forKey: .requireCoherenceReady)
+        try c.encode(allowGeoMismatch, forKey: .allowGeoMismatch)
         try c.encodeIfPresent(defaultMaxSteps, forKey: .defaultMaxSteps)
         try c.encodeIfPresent(hardwareConcurrency, forKey: .hardwareConcurrency)
         try c.encodeIfPresent(deviceMemory, forKey: .deviceMemory)
@@ -1959,6 +1966,31 @@ struct FingerprintSnapshot: Codable, Hashable, Sendable {
     var effectivePluginsCount: Int? {
         plugins?.count ?? pluginsLength
     }
+}
+
+/// Signals stored on the profile, written in plain language. This is not a
+/// live probe of a running browser.
+struct FingerprintLab: Codable, Equatable, Sendable {
+    var profileName: String
+    var signals: [LabSignal]
+    var plain: [String]
+}
+
+struct LabSignal: Codable, Equatable, Sendable, Identifiable {
+    var id: String { label }
+    var label: String
+    var value: String
+    var plain: String
+}
+
+struct SheetRowError: Codable, Sendable {
+    var line: Int
+    var message: String
+}
+
+struct SheetImportResult: Codable, Sendable {
+    var created: [Profile]
+    var errors: [SheetRowError]
 }
 
 struct FingerprintReport: Codable, Sendable {
