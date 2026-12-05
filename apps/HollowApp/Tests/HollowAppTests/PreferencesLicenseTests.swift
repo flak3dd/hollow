@@ -148,4 +148,20 @@ struct PreferencesLicenseTests {
         #expect(!raw.contains("hlw_lic_"))
         #expect(!raw.contains("hollow.dev"))
     }
+
+    @Test("HollowApp sources do not call hollow.dev")
+    func sourcesDoNotUseHollowDev() throws {
+        let sources = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appending(path: "Sources")
+        let files = try FileManager.default.subpathsOfDirectory(atPath: sources.path)
+            .filter { $0.hasSuffix(".swift") }
+        #expect(!files.isEmpty)
+        for relative in files {
+            let text = try String(contentsOf: sources.appending(path: relative), encoding: .utf8)
+            #expect(!text.contains("hollow.dev"), "\(relative) still points at hollow.dev")
+        }
+    }
 }

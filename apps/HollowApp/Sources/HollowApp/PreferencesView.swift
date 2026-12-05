@@ -490,7 +490,7 @@ struct PreferencesView: View {
     private func checkForUpdates() async {
         isCheckingUpdates = true
         defer { isCheckingUpdates = false }
-        let endpoint = ProcessInfo.processInfo.environment["HOLLOW_RELEASES_URL"] ?? "https://hollow.dev/api/releases/latest"
+        let endpoint = ProcessInfo.processInfo.environment["HOLLOW_RELEASES_URL"] ?? "https://hollowbrowser.com/api/releases/latest"
         guard let url = URL(string: endpoint) else {
             updateStatusMessage = "Invalid HOLLOW_RELEASES_URL."
             return
