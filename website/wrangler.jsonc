@@ -48,7 +48,7 @@
       "database_id": "71845c9a-6fd9-4ea9-a664-65b80df1a7d3",
       // Apply with: wrangler d1 migrations apply hollow-billing --remote
       // (0000 is a no-op on the live database; 0001 adds one-off licences and trials;
-      //  0002 adds the billing-portal email rate limit.)
+      //  0002 adds the billing-portal email rate limit; 0003 adds leads.)
       "migrations_dir": "migrations",
     },
   ],

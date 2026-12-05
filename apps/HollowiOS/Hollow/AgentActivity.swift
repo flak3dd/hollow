@@ -279,7 +279,7 @@ nonisolated struct ApproveTaskIntent: LiveActivityIntent {
     }
 }
 
-nonisolated struct AddStepsIntent: LiveActivityIntent {
+struct AddStepsIntent: LiveActivityIntent {
     static let title: LocalizedStringResource = "Give the agent 15 more steps"
     static let isDiscoverable = false
 

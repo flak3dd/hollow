@@ -123,7 +123,7 @@ Update this table first if the app changes; every script below depends on it.
   - *Visual:* Terminal: Claude Code calling `hollow-mcp`, a named Chrome profile launching beside it in Live Mint `#7EF2D4`.
   - *VO:* "If your agent keeps getting blocked, it's because you handed it headless Chromium and called it a browser."
 - **3–18s (Demo — `hollow-agent-demo.mp4`):**
-  - *Visual:* `hollow-mcp` tool list scrolls (**70 tools**). Then: list profiles → launch → observe DOM refs → extract structured JSON inside a proxied profile.
+  - *Visual:* `hollow-mcp` tool list scrolls (**76 tools**). Then: list profiles → launch → observe DOM refs → extract structured JSON inside a proxied profile.
   - *VO:* "Hollow ships 76 native MCP tools in one stdio server. Claude Code, Cursor or Codex can create a profile, stage cookies offline, lock a SOCKS5h proxy, and drive real headful Chrome over CDP — all on `127.0.0.1:8787`."
 - **18–32s (Reliability — proof, not vibes):**
   - *Visual:* `ResultJson` completion proof card + an `awaiting_human` partition card. Cut to `docs/marketing/screenshots/09-autonomous-agent-running.png`.

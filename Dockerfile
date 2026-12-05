@@ -36,10 +36,11 @@ RUN groupadd --gid 10001 hollow \
 COPY --from=builder /src/target/release/hollow-node /usr/local/bin/hollow-node
 COPY --from=builder /src/target/release/hollow-mcp /usr/local/bin/hollow-mcp
 
+# Chromium is on PATH at /usr/bin/chromium. The engine probes that path
+# directly; there is no CHROME_BIN setting.
 ENV HOLLOW_DATA_DIR=/data \
     HOLLOW_API_PORT=8787 \
     HOLLOW_NODE_NAME="Hollow Docker Node" \
-    CHROME_BIN=/usr/bin/chromium \
     RUST_LOG=info
 
 VOLUME ["/data"]

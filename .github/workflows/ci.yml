@@ -43,6 +43,27 @@ jobs:
         working-directory: apps/HollowApp
         run: swift test
 
+  hollowkit:
+    name: HollowKit tests
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Swift test
+        working-directory: packages/HollowKit
+        run: swift test
+
+  parity:
+    name: parity gate (offline)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Offline parity gate
+        run: ./scripts/parity-gate.sh --offline
+
   audit:
     name: cargo audit (RustSec advisories)
     runs-on: ubuntu-latest

@@ -25,7 +25,34 @@ CARGO_OFFLINE=()
 if [[ -d "$ROOT/vendor" ]]; then
 	CARGO_OFFLINE=(--offline)
 fi
+# HOLLOW_MACOS_UNIVERSAL=1 builds both Apple arches and lipos the three Rust
+# binaries. It needs the aarch64-apple-darwin and x86_64-apple-darwin targets.
+# The Swift app is still built for the host unless you also pass both --arch
+# flags below. Site copy stays Apple-silicon-only until a universal build is
+# smoke-tested.
+UNIVERSAL_TARGETS=(aarch64-apple-darwin x86_64-apple-darwin)
 if [[ "$CONFIG" == "release" ]]; then
+	CARGO_PROFILE=(--release)
+	BIN_DIR="release"
+else
+	CARGO_PROFILE=()
+	BIN_DIR="debug"
+fi
+if [[ "${HOLLOW_MACOS_UNIVERSAL:-0}" == "1" ]]; then
+	for target in "${UNIVERSAL_TARGETS[@]}"; do
+		cargo build "${CARGO_OFFLINE[@]}" -p hollow-api --bin hollow-api --bin hollow-mcp --bin hollow-node "${CARGO_PROFILE[@]}" --target "$target"
+	done
+	mkdir -p "$ROOT/target/universal"
+	for bin in hollow-api hollow-mcp hollow-node; do
+		lipo -create \
+			"$ROOT/target/aarch64-apple-darwin/$BIN_DIR/$bin" \
+			"$ROOT/target/x86_64-apple-darwin/$BIN_DIR/$bin" \
+			-output "$ROOT/target/universal/$bin"
+	done
+	API_BIN="$ROOT/target/universal/hollow-api"
+	MCP_BIN="$ROOT/target/universal/hollow-mcp"
+	NODE_BIN="$ROOT/target/universal/hollow-node"
+elif [[ "$CONFIG" == "release" ]]; then
 	cargo build "${CARGO_OFFLINE[@]}" -p hollow-api --bin hollow-api --bin hollow-mcp --bin hollow-node --release
 	API_BIN="$ROOT/target/release/hollow-api"
 	MCP_BIN="$ROOT/target/release/hollow-mcp"

@@ -1,0 +1,5 @@
+# cargo-audit config. These two crates are unmaintained and have no fixed
+# release (RUSTSEC-2026-0543, RUSTSEC-2026-0555). Hollow uses them for
+# timestamps and time zones. Replacing them with jiff is a separate change.
+[advisories]
+ignore = ["RUSTSEC-2026-0543", "RUSTSEC-2026-0555"]

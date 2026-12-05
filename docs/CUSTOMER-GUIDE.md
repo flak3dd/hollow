@@ -172,7 +172,7 @@ One service layer (`hollow-api`), five ways to reach it:
 | **HollowApp** | Native SwiftUI macOS app | Embedded server, panel session |
 | **Control panel** | `http://127.0.0.1:8787/` — single self-contained page | Token paste or ephemeral panel session (`/panel/bootstrap` → `/panel/exchange`) |
 | **HTTP API** | REST over loopback | `Authorization: Bearer <api.token>` |
-| **MCP server** | `hollow-mcp` over stdio | Local process; 70 tools |
+| **MCP server** | `hollow-mcp` over stdio | Local process; 76 tools |
 | **`hollow` CLI** | Thin argv client | Reads `api.token` from the data directory |
 
 ### Authentication model (why it is shaped this way)
@@ -255,7 +255,7 @@ the bearer token unless noted.
 
 ## 7. MCP integration
 
-`hollow-mcp` exposes **70 tools** over stdio for Claude Desktop, Claude Code,
+`hollow-mcp` exposes **76 tools** over stdio for Claude Desktop, Claude Code,
 Cursor, and any MCP client — covering profiles, proxies, identities, cookies,
 appearance, launches, sessions, tasks, agent config, playbooks, batches,
 schedules, vault, and archives. The Agents hub in HollowApp shows a pre-filled
