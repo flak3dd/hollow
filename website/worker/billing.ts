@@ -1376,77 +1376,83 @@ export async function handleStripeWebhook(
     return textResponse("Malformed Stripe event.", 400);
   }
 
-  const alreadyProcessed = await db
-    .prepare("SELECT event_id FROM processed_stripe_events WHERE event_id = ?")
-    .bind(eventId)
-    .first<{ event_id: string }>();
-
-  if (alreadyProcessed) {
-    return jsonResponse({ received: true, duplicate: true }, 200);
-  }
-
-  let ignored = false;
-  if (eventType === "checkout.session.completed") {
-    const outcome = await provisionFromCheckoutSession(db, dataObj, env);
-    ignored = Boolean(outcome.ignored);
-    if (outcome.provisioned) {
-      const sessionId = asString(dataObj.id);
-      if (sessionId) {
-        const customerDetails = asObject(dataObj.customer_details);
-        try {
-          await reportPurchase(env, {
-            eventId: await analyticsEventId(
-              env.HOLLOW_ANALYTICS_EVENT_SECRET,
-              sessionId
-            ),
-            amountTotalCents: asNumber(dataObj.amount_total),
-            currency: asString(dataObj.currency),
-            email:
-              asString(customerDetails?.email) ||
-              asString(dataObj.customer_email),
-            eventSourceUrl: `${getPublicOrigin(env)}/orders`,
-          });
-        } catch (err) {
-          console.error(
-            "Purchase analytics failed:",
-            err instanceof Error ? err.message : "unknown error"
-          );
-        }
-      }
-    }
-  } else if (
-    eventType === "customer.subscription.created" ||
-    eventType === "customer.subscription.updated" ||
-    eventType === "customer.subscription.deleted"
-  ) {
-    const outcome = await syncSubscriptionLifecycle(db, dataObj, env);
-    ignored = Boolean(outcome.ignored);
-  } else if (
-    eventType === "invoice.paid" ||
-    eventType === "invoice.payment_failed"
-  ) {
-    const outcome = await syncInvoiceLifecycle(db, dataObj, eventType);
-    ignored = Boolean(outcome.ignored);
-  } else if (
-    eventType === "charge.refunded" ||
-    eventType === "charge.dispute.created" ||
-    eventType === "charge.dispute.closed"
-  ) {
-    const outcome = await syncChargeLifecycle(db, eventType, dataObj);
-    ignored = Boolean(outcome.ignored);
-  } else {
-    ignored = true;
-  }
-
-  await db
+  const claimed = await db
     .prepare(
       `INSERT OR IGNORE INTO processed_stripe_events (event_id, event_type, created_at)
        VALUES (?, ?, ?)`
     )
     .bind(eventId, eventType, new Date().toISOString())
     .run();
+  if ((claimed.meta?.changes ?? 0) < 1) {
+    return jsonResponse({ received: true, duplicate: true }, 200);
+  }
 
-  return jsonResponse({ received: true, ignored }, 200);
+  try {
+    let ignored = false;
+    if (eventType === "checkout.session.completed") {
+      const outcome = await provisionFromCheckoutSession(db, dataObj, env);
+      ignored = Boolean(outcome.ignored);
+      if (outcome.provisioned) {
+        const sessionId = asString(dataObj.id);
+        if (sessionId) {
+          const customerDetails = asObject(dataObj.customer_details);
+          try {
+            await reportPurchase(env, {
+              eventId: await analyticsEventId(
+                env.HOLLOW_ANALYTICS_EVENT_SECRET,
+                sessionId
+              ),
+              amountTotalCents: asNumber(dataObj.amount_total),
+              currency: asString(dataObj.currency),
+              email:
+                asString(customerDetails?.email) ||
+                asString(dataObj.customer_email),
+              eventSourceUrl: `${getPublicOrigin(env)}/orders`,
+            });
+          } catch (err) {
+            console.error(
+              "Purchase analytics failed:",
+              err instanceof Error ? err.message : "unknown error"
+            );
+          }
+        }
+      }
+    } else if (
+      eventType === "customer.subscription.created" ||
+      eventType === "customer.subscription.updated" ||
+      eventType === "customer.subscription.deleted"
+    ) {
+      const outcome = await syncSubscriptionLifecycle(db, dataObj, env);
+      ignored = Boolean(outcome.ignored);
+    } else if (
+      eventType === "invoice.paid" ||
+      eventType === "invoice.payment_failed"
+    ) {
+      const outcome = await syncInvoiceLifecycle(db, dataObj, eventType);
+      ignored = Boolean(outcome.ignored);
+    } else if (
+      eventType === "charge.refunded" ||
+      eventType === "charge.dispute.created" ||
+      eventType === "charge.dispute.closed"
+    ) {
+      const outcome = await syncChargeLifecycle(db, eventType, dataObj);
+      ignored = Boolean(outcome.ignored);
+    } else {
+      ignored = true;
+    }
+
+    return jsonResponse({ received: true, ignored }, 200);
+  } catch (err) {
+    await db
+      .prepare("DELETE FROM processed_stripe_events WHERE event_id = ?")
+      .bind(eventId)
+      .run();
+    console.error(
+      "Stripe webhook handler failed:",
+      err instanceof Error ? err.message : "unknown error"
+    );
+    return textResponse("Webhook handler failed.", 500);
+  }
 }
 
 export async function handleCheckoutStatus(
@@ -1603,6 +1609,14 @@ export async function handleResendKeyEmail(
       503
     );
   }
+  const resendLimited = await enforceIpRateLimit(
+    request,
+    env.BILLING_DB,
+    "resend",
+    RESEND_IP_LIMIT,
+    nowMs
+  );
+  if (resendLimited) return resendLimited;
 
   let sessionId = "";
   let email = "";
@@ -1711,6 +1725,13 @@ export async function handleCreatePortal(
       503
     );
   }
+  const portalLimited = await enforceIpRateLimit(
+    request,
+    env.BILLING_DB,
+    "portal",
+    PORTAL_SESSION_IP_LIMIT
+  );
+  if (portalLimited) return portalLimited;
 
   let sessionId = "";
   let email = "";
@@ -1812,6 +1833,22 @@ export const PORTAL_LINK_ACK =
 const PORTAL_RATE_WINDOW_MS = 60 * 60 * 1000;
 const PORTAL_IP_LIMIT = 6;
 const PORTAL_EMAIL_LIMIT = 3;
+export const VERIFY_IP_LIMIT = 30;
+export const TRIAL_IP_LIMIT = 20;
+export const RESEND_IP_LIMIT = 5;
+export const PORTAL_SESSION_IP_LIMIT = 10;
+
+async function enforceIpRateLimit(
+  request: Request,
+  db: D1DatabaseBinding,
+  scope: string,
+  limit: number,
+  nowMs = Date.now()
+): Promise<Response | null> {
+  const bucket = `${scope}:${await sha256Hex(`${scope}-ip:${portalClientIp(request)}`)}`;
+  if (await consumePortalRateLimit(db, bucket, limit, nowMs)) return null;
+  return jsonResponse({ error: "Please try again in a moment." }, 429);
+}
 
 function portalClientIp(request: Request): string {
   const cf = request.headers.get("CF-Connecting-IP")?.trim();
@@ -2000,6 +2037,13 @@ export async function handleVerifyLicense(
   if (!env.BILLING_DB) {
     return jsonResponse({ error: "Billing ledger is not configured." }, 503);
   }
+  const verifyLimited = await enforceIpRateLimit(
+    request,
+    env.BILLING_DB,
+    "verify",
+    VERIFY_IP_LIMIT
+  );
+  if (verifyLimited) return verifyLimited;
 
   let accessKey = "";
   let email: string | null = null;
@@ -2136,6 +2180,14 @@ export async function handleTrialStart(
   if (!db) {
     return jsonResponse({ error: "Trial service is not configured." }, 503);
   }
+  const trialLimited = await enforceIpRateLimit(
+    request,
+    db,
+    "trial",
+    TRIAL_IP_LIMIT,
+    nowMs
+  );
+  if (trialLimited) return trialLimited;
 
   let deviceId = "";
   try {
