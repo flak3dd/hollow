@@ -2,6 +2,10 @@ import { useState } from "react";
 import { Link } from "wouter";
 import { ArrowUpRight, Menu, X } from "lucide-react";
 import { GITHUB_DOCS_URL, GITHUB_REPO_URL, X_URL } from "@shared/productFacts";
+import {
+  EARLY_ACCESS_FORM_ENABLED,
+  EarlyAccessForm,
+} from "@/components/EarlyAccessForm";
 
 const logo = "/manus-storage/hollow-icon-128.webp";
 
@@ -110,6 +114,9 @@ export function SiteFooter() {
               </span>
             </Link>
             <p>Separate browser profiles and AI tools, on your own machine.</p>
+            {EARLY_ACCESS_FORM_ENABLED ? (
+              <EarlyAccessForm source="footer" />
+            ) : null}
           </div>
           <div className="footer-links">
             <SiteFooterLinks />

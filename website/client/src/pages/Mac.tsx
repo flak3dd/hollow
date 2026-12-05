@@ -10,6 +10,7 @@ import {
   MAC_SOURCE_GROUPS,
 } from "@shared/macCopy";
 import { usePageMeta } from "@/usePageMeta";
+import { MacDownloadEmailForm } from "@/components/EarlyAccessForm";
 import { SiteFooterLinks } from "@/components/SiteChrome";
 
 const logo = "/icon-192.png";
@@ -81,6 +82,7 @@ export default function Mac() {
               Subscribe — US$9.99 / mo
             </a>
           </div>
+          <MacDownloadEmailForm />
         </div>
 
         <article className="legal-body">

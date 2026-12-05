@@ -1851,13 +1851,38 @@ summary:focus-visible {
   color: #c6ccef;
 }
 
-.early-access-form input {
+.early-access-form input,
+.early-access-form select {
   padding: 10px 12px;
   border: 1px solid #393e58;
   border-radius: 5px;
   background: var(--night);
   color: #edf0ff;
   font: inherit;
+}
+
+.early-access-form.mobile-download-cta {
+  display: none;
+  margin-top: 14px;
+}
+
+@media (max-width: 700px) {
+  .early-access-form.mobile-download-cta {
+    display: grid;
+  }
+}
+
+.lead-honeypot {
+  position: absolute;
+  left: -10000px;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+}
+
+.footer .early-access-form {
+  margin-top: 16px;
+  max-width: 320px;
 }
 
 .early-access-form .button {
