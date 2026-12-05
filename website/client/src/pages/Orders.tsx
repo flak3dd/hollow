@@ -1,4 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { httpBatchLink, TRPCClientError } from "@trpc/client";
+import superjson from "superjson";
 import { Link } from "wouter";
 import {
   ArrowLeft,
@@ -10,6 +13,7 @@ import {
   KeyRound,
   Loader2,
 } from "lucide-react";
+import { COOKIE_NAME, UNAUTHED_ERR_MSG } from "@shared/const";
 import { ORDERS_PAGE } from "@shared/seo";
 import { useAuth } from "@/_core/hooks/useAuth";
 import { startLogin } from "@/const";
@@ -107,7 +111,86 @@ function statusLabel(status: string | undefined): string {
   }
 }
 
+function createOrdersQueryClient() {
+  const queryClient = new QueryClient({
+    defaultOptions: {
+      queries: {
+        retry: false,
+        enabled: typeof window !== "undefined",
+        refetchOnWindowFocus: false,
+      },
+    },
+  });
+  const redirectIfUnauthed = (error: unknown) => {
+    if (!(error instanceof TRPCClientError) || typeof window === "undefined") {
+      return;
+    }
+    if (error.message === UNAUTHED_ERR_MSG) {
+      startLogin();
+    }
+  };
+  queryClient.getQueryCache().subscribe(event => {
+    if (event.type === "updated" && event.action.type === "error") {
+      redirectIfUnauthed(event.query.state.error);
+    }
+  });
+  queryClient.getMutationCache().subscribe(event => {
+    if (event.type === "updated" && event.action.type === "error") {
+      redirectIfUnauthed(event.mutation.state.error);
+    }
+  });
+  return queryClient;
+}
+
+function createOrdersTrpcClient() {
+  return trpc.createClient({
+    links: [
+      httpBatchLink({
+        url:
+          typeof window === "undefined"
+            ? "https://hollowbrowser.com/api/trpc"
+            : "/api/trpc",
+        transformer: superjson,
+        headers() {
+          try {
+            const raw = sessionStorage.getItem("manus-cookie");
+            if (raw) {
+              const prefix = `${COOKIE_NAME}=`;
+              const pair = raw
+                .split(";")
+                .find(s => s.trim().startsWith(prefix));
+              const token = pair?.trim().slice(prefix.length);
+              if (token) return { Authorization: `Bearer ${token}` };
+            }
+          } catch {
+            // sessionStorage unavailable
+          }
+          return {};
+        },
+        fetch(input, init) {
+          return globalThis.fetch(input, {
+            ...(init ?? {}),
+            credentials: "include",
+          });
+        },
+      }),
+    ],
+  });
+}
+
 export default function Orders() {
+  const queryClient = useMemo(createOrdersQueryClient, []);
+  const trpcClient = useMemo(createOrdersTrpcClient, []);
+  return (
+    <trpc.Provider client={trpcClient} queryClient={queryClient}>
+      <QueryClientProvider client={queryClient}>
+        <OrdersContent />
+      </QueryClientProvider>
+    </trpc.Provider>
+  );
+}
+
+function OrdersContent() {
   usePageMeta(ORDERS_PAGE);
   const { user, loading } = useAuth();
   const history = trpc.purchase.history.useQuery(undefined, {

@@ -1,16 +1,74 @@
-import { lazy, Suspense } from "react";
+import { lazy, Suspense, type ComponentType, type ReactElement } from "react";
 import { Route, Switch } from "wouter";
-import Home from "./pages/Home";
 import { PRODUCT_PATHS } from "@shared/seo";
 import ErrorBoundary from "./components/ErrorBoundary";
 import { useMetaPixelPageViews } from "./lib/meta-pixel";
 
-const Mac = lazy(() => import("./pages/Mac"));
-const Orders = lazy(() => import("./pages/Orders"));
-const Terms = lazy(() => import("./pages/Terms"));
-const Privacy = lazy(() => import("./pages/Privacy"));
-const NotFound = lazy(() => import("./pages/NotFound"));
-const ProductPage = lazy(() => import("./pages/ProductPage"));
+type PreloadableComponent<P extends object = object> = ((
+  props: P
+) => ReactElement) & {
+  preload: () => Promise<void>;
+};
+
+function preloadableLazy<P extends object = object>(
+  loader: () => Promise<{ default: ComponentType<P> }>
+): PreloadableComponent<P> {
+  let Loaded: ComponentType<P> | null = null;
+  const Lazy = lazy(async () => {
+    const mod = await loader();
+    Loaded = mod.default;
+    return mod;
+  });
+  const Component = ((props: P) =>
+    Loaded ? (
+      <Loaded {...props} />
+    ) : (
+      <Lazy {...props} />
+    )) as PreloadableComponent<P>;
+  Component.preload = async () => {
+    if (!Loaded) {
+      const mod = await loader();
+      Loaded = mod.default;
+    }
+  };
+  return Component;
+}
+
+const Home = preloadableLazy(() => import("./pages/Home"));
+const Mac = preloadableLazy(() => import("./pages/Mac"));
+const Orders = preloadableLazy(() => import("./pages/Orders"));
+const Terms = preloadableLazy(() => import("./pages/Terms"));
+const Privacy = preloadableLazy(() => import("./pages/Privacy"));
+const NotFound = preloadableLazy(() => import("./pages/NotFound"));
+const ProductPage = preloadableLazy<{ path: string }>(
+  () => import("./pages/ProductPage")
+);
+
+export async function preloadRouteModule(pathname: string): Promise<void> {
+  const clean =
+    pathname.length > 1 && pathname.endsWith("/")
+      ? pathname.slice(0, -1)
+      : pathname || "/";
+  switch (clean) {
+    case "/":
+      return Home.preload();
+    case "/orders":
+      return Orders.preload();
+    case "/terms":
+      return Terms.preload();
+    case "/privacy":
+      return Privacy.preload();
+    case "/antidetect-browser-for-mac":
+      return Mac.preload();
+    case "/404":
+      return NotFound.preload();
+    default:
+      if ((PRODUCT_PATHS as readonly string[]).includes(clean)) {
+        return ProductPage.preload();
+      }
+      return NotFound.preload();
+  }
+}
 
 export default function App() {
   useMetaPixelPageViews();

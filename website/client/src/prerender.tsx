@@ -1,10 +1,7 @@
-import { createElement, type ReactElement } from "react";
-import { renderToStaticMarkup } from "react-dom/server";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { httpBatchLink } from "@trpc/client";
+import { createElement, Suspense, type ReactElement } from "react";
+import { renderToString } from "react-dom/server";
 import { Router } from "wouter";
-import superjson from "superjson";
-import { trpc } from "@/lib/trpc";
+import ErrorBoundary from "@/components/ErrorBoundary";
 import Home from "@/pages/Home";
 import Mac from "@/pages/Mac";
 import NotFound from "@/pages/NotFound";
@@ -85,30 +82,12 @@ function treeFor(path: string): ReactElement {
 }
 
 export function renderRouteMarkup(path: string): string {
-  const queryClient = new QueryClient({
-    defaultOptions: {
-      queries: {
-        retry: false,
-        enabled: false,
-        refetchOnWindowFocus: false,
-      },
-    },
-  });
-  const trpcClient = trpc.createClient({
-    links: [
-      httpBatchLink({
-        url: "https://hollowbrowser.com/api/trpc",
-        transformer: superjson,
-      }),
-    ],
-  });
-
-  return renderToStaticMarkup(
-    <trpc.Provider client={trpcClient} queryClient={queryClient}>
-      <QueryClientProvider client={queryClient}>
+  return renderToString(
+    <ErrorBoundary>
+      <Suspense fallback={null}>
         <Router ssrPath={path}>{treeFor(path)}</Router>
-      </QueryClientProvider>
-    </trpc.Provider>
+      </Suspense>
+    </ErrorBoundary>
   );
 }
 
@@ -167,7 +146,7 @@ function upsertPreloadImage(html: string, path: string): string {
   if (path !== "/") return without;
   return without.replace(
     "</head>",
-    `    <link rel="preload" as="image" href="/manus-storage/hollow-hero-stack.webp?v=2" />\n  </head>`
+    `    <link rel="preload" as="image" href="/manus-storage/hollow-hero-stack.webp?v=2" fetchpriority="high" />\n  </head>`
   );
 }
 
