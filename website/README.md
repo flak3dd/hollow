@@ -7,7 +7,7 @@ A promotional website for Hollow's macOS browser workspace. It uses real, offlin
 - **macOS:** Developer ID signed macOS disk image (`/downloads/Hollow-macOS.dmg`, with `/downloads/Hollow-macOS.zip` also retained in the `hollow-downloads` R2 bucket and routed by `worker/index.ts`), built for Apple silicon.
 - **Windows:** "coming later". The Windows client (`apps/HollowWindows`) can't run the Hollow service yet, so the page offers no Windows download and the worker no longer routes `/downloads/Hollow-Windows-x64.zip` (it returns 404 after the next deploy). The archive itself may still be in R2; removing it is an owner decision.
 - **Early access:** `client/src/components/EarlyAccessForm.tsx` is a name-and-email form, switched off with `EARLY_ACCESS_FORM_ENABLED = false` until a backend for sign-ups is chosen (see the TODO in that file).
-- **Numbers on the page** (MCP tools, blueprints, checks) must match the product. The MCP server currently exposes 70 tools, the hardware catalog ships 48 Chrome 146 blueprints + 30 crowd-blending presets (78 total), and Coherence Audits enforce 4 pillars / 10 gates.
+- **Numbers on the page** (MCP tools, blueprints, checks) must match the product. The operator MCP server exposes 70 tools. In-profile agents (Grok Build, Claude, Codex, OpenCode) use the 12-tool worker and do not receive the operator catalog. The hardware catalog ships 48 Chrome 146 blueprints + 30 crowd-blending presets (78 total), and Coherence Audits enforce 4 pillars / 10 gates.
 - Production builds don't include the dev-only `data-loc` source-path attributes (`jsxLocPlugin` runs only in `vite dev`).
 
 ## Development

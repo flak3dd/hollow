@@ -1,3 +1,9 @@
+import {
+  HERO_H1,
+  HERO_SUBHEAD,
+  HOME_META_DESCRIPTION,
+  MAC_META_DESCRIPTION,
+} from "./automationCopy";
 import { MAC_FAQS } from "./macCopy";
 
 export const SITE_ORIGIN = "https://hollowbrowser.com";
@@ -48,8 +54,7 @@ export interface RouteSeo {
 export const INDEXABLE_PATHS = ["/", "/terms", "/privacy", MAC_PATH] as const;
 
 const HOME_TITLE = "Hollow — Isolated Browser Profiles for macOS";
-const HOME_DESCRIPTION =
-  "Run separate browser profiles on your Mac with Chrome 146 presets, proxies, cookies, AI agents, and 70 MCP tools.";
+const HOME_DESCRIPTION = HOME_META_DESCRIPTION;
 
 export const homepageJsonLd = {
   "@context": "https://schema.org",
@@ -86,12 +91,9 @@ export const homepageJsonLd = {
 
 const HOME_FALLBACK = `<main class="fallback">
         <a href="#inside">Hollow</a>
-        <h1>Undetectable Autonomous AI Browser</h1>
+        <h1>${HERO_H1}</h1>
         <p>
-          Hollow gives your Mac separate browser profiles—each with its own
-          Chrome 146 device preset, optional Hollow Engine build, proxy, and
-          encrypted cookies—plus a built-in AI assistant and 70 MCP tools.
-          Windows is coming later.
+          ${HERO_SUBHEAD} Windows is coming later.
         </p>
         <nav>
           <a href="#inside">Inside Hollow</a> ·
@@ -124,16 +126,17 @@ const HOME_FALLBACK = `<main class="fallback">
           </p>
         </section>
         <section id="automation">
-          <h2>Built-in AI agents, MCP &amp; local API</h2>
+          <h2>Grok Build, MCP &amp; local API</h2>
           <img
             src="/manus-storage/screen-profile-agent.webp"
-            alt="Hollow macOS Profile Agent running live"
+            alt="Hollow on macOS showing a live agent run with pause and steer controls, using sample data"
           />
           <p>
-            Run multi-step tasks inside any profile using local models (Ollama,
-            vLLM, LM Studio) or cloud APIs (OpenRouter, OpenAI), connect Claude
-            Desktop, Cursor, or Codex with 70 MCP tools (hollow-mcp), or script
-            everything over the local API (127.0.0.1:8787).
+            Grok Build is the default agent inside a profile. Claude, Codex,
+            and OpenCode can take the same role. Claude Desktop, Cursor, and
+            Codex can also connect with 70 operator MCP tools (hollow-mcp), or
+            you can script the local API at 127.0.0.1:8787. Saved playbooks
+            replay with no model call.
           </p>
         </section>
         <section id="availability">
@@ -252,8 +255,7 @@ const NOTFOUND_FALLBACK = `<main class="fallback">
       </main>`;
 
 const MAC_TITLE = "Anti-detect browser for Mac | Hollow";
-const MAC_DESCRIPTION =
-  "Hollow is a Mac anti-detect browser for Apple silicon (macOS 14+): unlimited separate profiles on your disk, device and proxy controls, a built-in AI assistant, and 70 MCP tools, for US$9.99 a month.";
+const MAC_DESCRIPTION = MAC_META_DESCRIPTION;
 
 const MAC_FALLBACK = `<main class="fallback">
         <p><a href="/">Hollow</a></p>
@@ -261,7 +263,7 @@ const MAC_FALLBACK = `<main class="fallback">
         <p>
           Hollow is an anti-detect browser made for Apple silicon Macs:
           unlimited separate profiles with device and proxy controls, an
-          optional Hollow Engine build, a built-in AI assistant, and 70 MCP
+          optional Hollow Engine build, Grok Build, and 70 operator MCP
           tools, for US$9.99 a month.
         </p>
         <p><a href="/downloads/Hollow-macOS.dmg">Download for macOS</a></p>
@@ -273,7 +275,7 @@ const HOME_SEO: RouteSeo = {
   kind: "home",
   title: HOME_TITLE,
   description: HOME_DESCRIPTION,
-  h1: "Undetectable Autonomous AI Browser",
+  h1: HERO_H1,
   canonical: `${SITE_ORIGIN}/`,
   indexable: true,
   jsonLd: homepageJsonLd,
@@ -792,8 +794,8 @@ function macJsonLd() {
           "4-pillar, 10-gate coherence audit with 1-click auto-fix",
           "Cookie Studio",
           "Proxy route locks and geo identities",
-          "Adaptive Profile Agent with Stall & Cycle recovery",
-          "70 native stdio MCP tools",
+          "Grok Build by default, with Claude, Codex, OpenCode, or a built-in fallback",
+          "70 operator MCP tools and a 12-tool in-profile worker",
           "Loopback API at 127.0.0.1:8787",
         ],
       },

@@ -184,7 +184,8 @@ export default function Privacy() {
                 <strong>Local API &amp; MCP traffic:</strong> Communication
                 between HollowApp, the loopback REST API (<code>127.0.0.1</code>
                 ), and stdio MCP clients (<code>hollow-mcp</code>) never leaves
-                your machine unless you explicitly expose it.
+                your machine unless you explicitly expose it. A cloud model
+                only receives the prompt and page text when you configure one.
               </li>
             </ul>
           </section>
@@ -259,13 +260,15 @@ export default function Privacy() {
                 proxy you attach) to the websites you visit;
               </li>
               <li>
-                <strong>AI model providers (optional):</strong> If you run the
-                built-in Profile Agent with a cloud AI provider (such as
-                OpenRouter or OpenAI) using your own API key, the task prompt
-                and a text snapshot of the page are sent directly from your Mac
-                to that provider under its privacy policy. Screenshots stay on
-                your Mac. If you use a local model (such as Ollama or LM
-                Studio), everything stays on your computer;
+                <strong>AI model providers (optional):</strong> If you run Grok
+                Build or another agent with a cloud provider (such as xAI,
+                OpenRouter, or OpenAI) using your sign-in or your own API key,
+                the task prompt and a text snapshot of the page are sent
+                directly from your Mac to that provider under its privacy
+                policy. Screenshots stay on your Mac. Agent notes for a profile
+                stay in that profile’s folder on your Mac. If you use a local
+                model (such as Ollama or LM Studio), the model call stays on
+                your computer;
               </li>
               <li>
                 <strong>Browser engine downloads:</strong> Downloading a pinned

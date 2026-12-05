@@ -1,4 +1,18 @@
 import { useEffect, useRef, useState } from "react";
+import {
+  AUTOMATION_LAYER_COPY,
+  FAQ_AGENT_SEES_ANSWER,
+  FAQ_AGENT_SEES_QUESTION,
+  FAQ_MODELS_ANSWER,
+  HARNESS_LADDER,
+  HERO_H1_EMPHASIS,
+  HERO_SUBHEAD,
+  OPERATOR_MCP_BODY,
+  OPERATOR_MCP_SNIPPET,
+  OPERATOR_MCP_TITLE,
+  WORKER_MCP_BODY,
+  WORKER_MCP_TITLE,
+} from "@shared/automationCopy";
 import { HOME_PAGE } from "@shared/seo";
 import { usePageMeta } from "@/usePageMeta";
 import {
@@ -74,7 +88,7 @@ const gallery = [
     name: "Workspace",
     title: "Everything in one clean window.",
     description:
-      "Your profiles sit on the left, the live browser sits in the middle, and the built-in AI assistant stays out of the way until you need it—in dark or light mode.",
+      "Your profiles sit on the left, the live browser sits in the middle, and the agent stays out of the way until you need it—in dark or light mode.",
     image: "/manus-storage/screen-workspace-light.webp",
     alt: "Hollow on macOS in light mode showing a live browser profile",
     label: "MACOS WORKSPACE · LIGHT MODE",
@@ -102,7 +116,7 @@ const gallery = [
     name: "New Profile",
     title: "Create a new profile in three quick steps.",
     description:
-      "Press ⌘N to pick a device preset, attach a proxy and location, and choose how hands-on you want the built-in AI assistant to be.",
+      "Press ⌘N to pick a device preset, attach a proxy and location, and choose how hands-on you want the agent to be.",
     image: "/manus-storage/screen-create-profile-calm.webp",
     alt: "Hollow's New Profile window on macOS with device, proxy, and assistant options",
     label: "NEW PROFILE · ⌘N",
@@ -181,14 +195,14 @@ const profileSettingScreens = [
   {
     id: "agent-drawer",
     number: "04",
-    name: "Agent & Memory",
-    title: "Control how the AI assistant works in each profile.",
+    name: "Agent",
+    title: "Choose which agent runs inside this profile.",
     description:
-      "Choose when the assistant should ask before acting, pick which local or cloud AI model it uses, replay saved workflows, and review notes saved for each site.",
+      "Grok Build is the default. Approve the plan before it acts, pick xAI or your own model, and replay saved playbooks. Switch the profile to Claude, Codex, OpenCode, or the built-in fallback.",
     image: "/manus-storage/screen-profile-agent-drawer.webp",
     alt: "Hollow Profile Settings Agent tab showing approval settings, model picker, and saved workflows",
     label: "PROFILE SETTINGS → AGENT",
-    chips: ["Approval Rules", "Model Picker", "Site Notes", "Saved Workflows"],
+    chips: ["Grok Build", "Approve the plan", "Your model", "Saved playbooks"],
   },
 ];
 
@@ -418,9 +432,9 @@ const automationSpotlights = [
     id: "profile-agent-sse",
     n: "01",
     icon: Bot,
-    eyebrow: "01 · BUILT-IN AGENT",
-    title: "Built-In Profile Agent you can watch and guide live",
-    text: "Run multi-step tasks inside any browser profile and watch each step happen in real time. Send a quick note mid-run to adjust course, pause to take over the mouse yourself, or copy and re-run finished tasks.",
+    eyebrow: "01 · PLAN, THEN ACT",
+    title: "Approve the plan, then watch the run",
+    text: "Grok Build proposes the steps. You approve or edit them, send a note mid-run, pause to take over the mouse, or replay a finished task. The capture shows the live controls on the Mac app.",
     chips: [
       "Guide Mid-Run",
       "Pause & Take Over",
@@ -431,9 +445,9 @@ const automationSpotlights = [
     image: "/manus-storage/screen-profile-agent.webp",
     width: 2160,
     height: 1350,
-    alt: "Hollow on macOS showing the built-in Profile Agent running live with Pause, Take over, and Steer controls",
+    alt: "Hollow on macOS showing a live agent run with Pause, Take over, and Steer controls, using sample data",
     caption:
-      "Watch every step live, send instructions mid-run, or pause and take over the browser yourself.",
+      "Watch every step, send a note mid-run, or pause and take over the browser yourself.",
     reversed: false,
   },
   {
@@ -442,8 +456,9 @@ const automationSpotlights = [
     icon: Activity,
     eyebrow: "02 · LOCAL & CLOUD AI MODELS",
     title: "Use your own local or cloud AI models",
-    text: "Connect free local models through Ollama, LM Studio, or vLLM alongside OpenRouter and OpenAI. Switch models anytime, test the connection in one click, and set token or dollar limits before starting a task.",
+    text: "Sign in with xAI for Grok Build, or connect Ollama, LM Studio, or vLLM on your Mac alongside OpenRouter and OpenAI. Switch models anytime, test the connection in one click, and set token or dollar limits before starting a task.",
     chips: [
+      "xAI · Grok Build",
       "Ollama · LM Studio · vLLM",
       "OpenRouter · OpenAI",
       "1-Click Connection Test",
@@ -455,7 +470,7 @@ const automationSpotlights = [
     height: 1656,
     alt: "Hollow on macOS showing local Ollama, OpenRouter, and OpenAI model settings with a 42 ms connection check",
     caption:
-      "Use local models on your Mac or cloud APIs, test reachability in one click, and cap spend per task.",
+      "Use xAI, a local model, or a cloud API. Test reachability in one click, and cap spend per task.",
     reversed: true,
   },
   {
@@ -482,53 +497,19 @@ const automationSpotlights = [
   },
 ];
 
-const automationLayers = [
-  {
-    n: "01",
-    icon: Bot,
-    title: "Built-In Profile Agent",
-    text: "Give plain-English instructions inside any profile, watch every step live, pause to step in yourself, or re-run finished tasks.",
-  },
-  {
-    n: "02",
-    icon: Activity,
-    title: "Local & Cloud AI Models",
-    text: "Use Ollama, LM Studio, or vLLM on your Mac, or connect OpenRouter and OpenAI with encrypted API keys and per-task spend limits.",
-  },
-  {
-    n: "03",
-    icon: Workflow,
-    title: "70 Native MCP Tools",
-    text: "Connect Claude Desktop, Cursor, or Codex in one click to manage profiles, proxies, cookies, health checks, and browser tabs.",
-  },
-  {
-    n: "04",
-    icon: Radio,
-    title: "Browser Sessions & Network View",
-    text: "Control tabs step by step (click, type, select, upload, screenshot) and inspect JSON/HTTP responses with auth headers automatically hidden.",
-  },
-  {
-    n: "05",
-    icon: Layers3,
-    title: "Saved Workflows & Batch Runs",
-    text: "Record browser steps once to replay later, review suggested selector fixes before keeping them, and run tasks across several profiles at once.",
-  },
-  {
-    n: "06",
-    icon: TerminalSquare,
-    title: "Local REST API & Web Panel",
-    text: "Script everything over http://127.0.0.1:8787 with profile-scoped tokens, encrypted passwords, and a built-in localhost control panel.",
-  },
-];
+const automationLayerIcons = [
+  Bot,
+  Activity,
+  Workflow,
+  Radio,
+  Layers3,
+  TerminalSquare,
+] as const;
 
-const mcpSnippet = `{
-  "mcpServers": {
-    "hollow": {
-      "command": "/Applications/Hollow.app/Contents/Resources/hollow-mcp",
-      "env": { "HOLLOW_API_URL": "http://127.0.0.1:8787" }
-    }
-  }
-}`;
+const automationLayers = AUTOMATION_LAYER_COPY.map((layer, index) => ({
+  ...layer,
+  icon: automationLayerIcons[index],
+}));
 
 const capabilityGroups = [
   {
@@ -615,13 +596,13 @@ const capabilityGroups = [
     icon: Activity,
     title: "Agents & secrets",
     summary:
-      "Let AI assistants help inside a profile without ever seeing your passwords.",
+      "Let Grok Build or your own agent help inside a profile without ever seeing your passwords.",
     relatedSpecIndices: [9],
     items: [
       {
         icon: Activity,
         title: "Guided agent & limits.",
-        text: "Pause or take over anytime, approve sensitive actions before they happen, and cap tokens or spend per task.",
+        text: "Grok Build shows the plan first. Pause or take over anytime, approve sensitive actions before they happen, and cap tokens or spend per task.",
       },
       {
         icon: KeyRound,
@@ -640,13 +621,13 @@ const capabilityGroups = [
     items: [
       {
         icon: Radio,
-        title: "Sessions & Workflows.",
-        text: "Drive tabs step by step, record reusable workflows, and inspect filtered network responses.",
+        title: "Sessions & playbooks.",
+        text: "Drive tabs step by step, replay saved playbooks with no model call, and inspect filtered network responses.",
       },
       {
         icon: TerminalSquare,
-        title: "70 MCP tools & Batches.",
-        text: "Connect Claude Desktop, Cursor, or Codex over MCP, run batch jobs across profiles, or call the local API.",
+        title: "70 MCP tools & batches.",
+        text: "Connect Claude Desktop, Cursor, or Codex over operator MCP. Grok Build, Claude, Codex, and OpenCode drive a profile through a separate 12-tool worker.",
       },
     ],
   },
@@ -663,7 +644,11 @@ const faqs = [
   },
   {
     q: "Which AI models can I use?",
-    a: "Any OpenAI-compatible model works. You can run free local models on your Mac with Ollama, LM Studio, or vLLM, or connect cloud APIs like OpenRouter and OpenAI with encrypted keys and optional spend limits.",
+    a: FAQ_MODELS_ANSWER,
+  },
+  {
+    q: FAQ_AGENT_SEES_QUESTION,
+    a: FAQ_AGENT_SEES_ANSWER,
   },
   {
     q: "How do billing, Access Keys, and cancellation work?",
@@ -1619,17 +1604,27 @@ function UnifiedAutomationStudio({
               <span className="eyebrow-dot" /> AUTOMATION &amp; MCP
             </span>
             <h2>
-              Built-in AI agents,
+              Grok Build, your agents,
               <br />
               <span>MCP &amp; local API.</span>
             </h2>
           </div>
           <p>
-            Let AI work inside the exact same browser profiles you use by
-            hand—either with the built-in assistant or from Claude, Cursor, and
-            Codex over MCP.
+            Watch a run inside the same profile you browse by hand, connect
+            Claude Desktop, Cursor, or Codex over operator MCP, or replay a
+            saved playbook with no model call.
           </p>
         </div>
+
+        <ol className="harness-ladder" aria-label="How Hollow runs a task">
+          {HARNESS_LADDER.map(step => (
+            <li key={step.n}>
+              <span className="harness-ladder-num">{step.n}</span>
+              <strong>{step.title}</strong>
+              <p>{step.text}</p>
+            </li>
+          ))}
+        </ol>
 
         <div
           className="stage-hub studio-hub"
@@ -1764,11 +1759,11 @@ function UnifiedAutomationStudio({
                 <span className="eyebrow">
                   <span className="eyebrow-dot" /> MCP &amp; LOCAL API SETUP
                 </span>
-                <h3>Connect Claude Desktop, Cursor, or Codex in seconds.</h3>
+                <h3>Paste this config. It is the operator connection.</h3>
                 <p>
-                  Add <code>hollow-mcp</code> to your MCP client for 70 built-in
-                  tools, or call <code>http://127.0.0.1:8787</code> directly
-                  with per-profile API tokens (<code>hlw_tok_…</code>).
+                  Add <code>hollow-mcp</code> for 70 operator tools, or call{" "}
+                  <code>http://127.0.0.1:8787</code> directly with per-profile
+                  API tokens (<code>hlw_tok_…</code>).
                 </p>
               </div>
               <div
@@ -1781,9 +1776,22 @@ function UnifiedAutomationStudio({
                   <span>STDIO · LOOPBACK ONLY</span>
                 </div>
                 <pre>
-                  <code>{mcpSnippet}</code>
+                  <code>{OPERATOR_MCP_SNIPPET}</code>
                 </pre>
               </div>
+            </div>
+
+            <div className="mcp-doors">
+              <article>
+                <span className="tiny-label">OPERATOR · 70 TOOLS</span>
+                <h3>{OPERATOR_MCP_TITLE}</h3>
+                <p>{OPERATOR_MCP_BODY}</p>
+              </article>
+              <article>
+                <span className="tiny-label">IN A RUN · 12 TOOLS</span>
+                <h3>{WORKER_MCP_TITLE}</h3>
+                <p>{WORKER_MCP_BODY}</p>
+              </article>
             </div>
 
             <div className="auto-grid auto-grid-compact">
@@ -1827,9 +1835,8 @@ function AgentSpotlights() {
             </h2>
           </div>
           <p>
-            Watch and guide tasks as they run, test local or cloud AI models in
-            one click, and fill saved cards or addresses only when you approve
-            them.
+            Approve a plan before it runs, choose Grok or your own model, and
+            fill saved cards or addresses only when you approve them.
           </p>
         </div>
 
@@ -2114,15 +2121,10 @@ function Home() {
                 MAC
               </span>
               <h1>
-                Undetectable Autonomous <br />
-                <span>AI Browser</span>
+                Separate profiles. <br />
+                <span>{HERO_H1_EMPHASIS}</span>
               </h1>
-              <p>
-                Run separate browser profiles on your Mac—each with its own
-                device settings, proxy, and cookies. Check your setup before you
-                open a site, and let AI assistants work inside the same profiles
-                when you want a hand.
-              </p>
+              <p>{HERO_SUBHEAD}</p>
               <div className="hero-actions">
                 <a
                   href={DOWNLOADS.macOS.href}
@@ -2161,8 +2163,8 @@ function Home() {
               AI AUTOMATION
             </span>
             <span className="signal-right">
-              48 BLUEPRINTS <i /> HOLLOW ENGINE <i /> PROFILE AGENTS <i /> 70
-              MCP TOOLS
+              48 BLUEPRINTS <i /> HOLLOW ENGINE <i /> GROK BUILD <i /> 70 MCP
+              TOOLS
             </span>
           </div>
         </div>
@@ -2256,7 +2258,10 @@ function Home() {
           <div className="footer-top">
             <div>
               <Brand />
-              <p>Separate browser profiles and AI tools for your Mac.</p>
+              <p>
+                Separate browser profiles on your Mac, driven by Grok Build or
+                your own agent.
+              </p>
             </div>
             <div className="footer-links">
               <a href="#inside" onClick={() => setTourMode("workspace")}>

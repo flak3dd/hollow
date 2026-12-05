@@ -277,8 +277,9 @@ export default function Terms() {
             <p>
               Hollow allows you to connect your own HTTP/SOCKS5 proxies,
               Chromium browser engines, Chrome extensions, MCP clients, and
-              local or cloud AI model providers (such as Ollama, LM Studio,
-              OpenAI, OpenRouter, or Browser Use Cloud). Those third-party
+              local or cloud AI model providers (such as xAI / Grok Build,
+              Ollama, LM Studio, OpenAI, OpenRouter, Claude, Codex, or
+              OpenCode). Those third-party
               services are governed exclusively by their own terms and privacy
               policies. Hollow does not operate, resell, or warrant any
               third-party proxy network, AI provider, or target website, and is

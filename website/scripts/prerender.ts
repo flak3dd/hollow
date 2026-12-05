@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { createServer } from "vite";
+import { HERO_H1_EMPHASIS } from "../shared/automationCopy";
 import { robotsTxt, sitemapXml } from "../shared/seo";
 
 process.env.HOLLOW_PRERENDER = "1";
@@ -37,13 +38,13 @@ try {
     const markup = mod.renderRouteMarkup(route.path);
     if (!markup.trim())
       throw new Error(`Prerender produced empty markup for ${route.path}`);
-    if (route.path !== "/" && markup.includes("Undetectable Autonomous")) {
+    if (route.path !== "/" && markup.includes(HERO_H1_EMPHASIS)) {
       throw new Error(
         `Prerendered ${route.path} unexpectedly rendered the homepage`
       );
     }
     const html = mod.applyDocumentShell(shell, route.path, markup);
-    if (route.path !== "/" && html.includes("Undetectable Autonomous")) {
+    if (route.path !== "/" && html.includes(HERO_H1_EMPHASIS)) {
       throw new Error(
         `applyDocumentShell left the homepage hero in ${route.path}`
       );

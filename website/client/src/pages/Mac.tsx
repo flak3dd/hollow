@@ -3,6 +3,11 @@ import { Link } from "wouter";
 import { Download, Menu, X } from "lucide-react";
 import { MAC_PAGE } from "@shared/seo";
 import {
+  HERO_SUBHEAD,
+  MAC_PRICE_CLAUSE,
+  WORKER_MCP_BODY,
+} from "@shared/automationCopy";
+import {
   MAC_COMPARE_COLUMNS,
   MAC_COMPARE_ROWS,
   MAC_FAQS,
@@ -55,13 +60,10 @@ export default function Mac() {
           </span>
           <h1>Anti-detect browser for Mac</h1>
           <p className="legal-lead">
-            Hollow is an anti-detect browser made for Macs with Apple silicon.
-            You get unlimited separate profiles—each with its own device
-            settings, proxy, and cookies—plus an optional Hollow Engine browser
-            build, a built-in AI assistant, and 70 MCP tools, for US$9.99 a
-            month. If you need a free plan, cloud-synced team profiles, or a
-            Windows or Linux app today, compare GoLogin, Octo Browser, Dolphin
-            Anty, and Donut in the <a href="#comparison">table below</a>.
+            {HERO_SUBHEAD} {MAC_PRICE_CLAUSE} If you need a free plan,
+            cloud-synced team profiles, or a Windows or Linux app today, compare
+            GoLogin, Octo Browser, Dolphin Anty, and Donut in the{" "}
+            <a href="#comparison">table below</a>.
           </p>
           <p className="legal-lead">
             Hollow is the Mac app from <Link href="/">hollowbrowser.com</Link>.
@@ -294,33 +296,34 @@ export default function Mac() {
           </section>
 
           <section id="agents" className="legal-section">
-            <h2>
-              Built-in AI assistant &amp; 70 MCP tools, on the same profiles
-            </h2>
+            <h2>Grok Build, your agents, and 70 operator MCP tools</h2>
             <p>
-              What makes Hollow practical is simple: an AI task and your own
-              manual browsing share the exact same profile folder, proxy lock,
-              and browser settings on your Mac.
+              An agent task and your own browsing share the same profile folder,
+              proxy lock, and browser settings on your Mac.
             </p>
             <p>
-              The built-in Profile Agent carries out multi-step tasks inside a
-              profile while streaming each step live. It reads a text snapshot
-              of the page rather than sending screenshots to the AI model
-              (screenshots stay local for you to review). You can connect free
-              local models through Ollama, vLLM, or LM Studio, or cloud APIs
-              like OpenRouter and OpenAI.
+              Grok Build is the default. It shows a plan, you approve it, and
+              then it works inside that one profile. You can switch the profile
+              to Claude, Codex, OpenCode, or a built-in fallback when no agent
+              app is installed. Saved playbooks replay with no model call. The
+              agent reads a text snapshot of the page. Screenshots stay on your
+              Mac for you to review. Models are an xAI sign-in, a local runtime
+              (Ollama, LM Studio, or vLLM), or OpenRouter and OpenAI.
             </p>
             <p>
-              Hollow also includes 70 MCP tools (<code>hollow-mcp</code>) for
-              Claude Desktop, Cursor, Codex, or your own scripts, plus a local
-              REST API at <code>127.0.0.1:8787</code> with per-profile{" "}
-              <code>hlw_tok_</code> tokens and a localhost web panel. You can
-              control tabs step by step (click, type, press keys, choose menus,
-              scroll, upload files, handle pop-ups, and take screenshots),
-              record steps to replay later, and run batch jobs across several
-              profiles at once.
+              {WORKER_MCP_BODY} Separately, Hollow includes 70 operator MCP
+              tools (<code>hollow-mcp</code>) for Claude Desktop, Cursor, Codex,
+              or your own scripts, plus a local REST API at{" "}
+              <code>127.0.0.1:8787</code> with per-profile <code>hlw_tok_</code>{" "}
+              tokens and a localhost web panel. You can control tabs step by
+              step, replay saved steps, and run batch jobs across several
+              profiles at once. One profile has one writer at a time. Batches
+              run across profiles.
             </p>
-            <p>Here is the MCP config for Claude Desktop, Cursor, or Codex:</p>
+            <p>
+              Here is the operator MCP config for Claude Desktop, Cursor, or
+              Codex:
+            </p>
             <div
               className="code-panel"
               role="region"
@@ -370,9 +373,10 @@ export default function Mac() {
                 fields.
               </li>
               <li>
-                People who want AI tools built into the same browser profiles:
-                an in-app assistant, 70 MCP tools for Claude, Cursor, or Codex,
-                and a local API at <code>127.0.0.1:8787</code>.
+                People who want agents inside the same browser profiles: Grok
+                Build by default, Claude, Codex, or OpenCode when you prefer
+                them, 70 operator MCP tools for Claude Desktop, Cursor, or
+                Codex, and a local API at <code>127.0.0.1:8787</code>.
               </li>
               <li>
                 Solo users and small setups on Apple silicon Macs (macOS 14+)
@@ -448,8 +452,8 @@ export default function Mac() {
                 </span>
               </Link>
               <p>
-                Anti-detect browser profiles for Mac, with MCP tools for AI
-                agents.
+                Anti-detect browser profiles for Mac, with Grok Build and MCP
+                tools for your agents.
               </p>
             </div>
             <div className="footer-links">

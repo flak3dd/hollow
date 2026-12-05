@@ -43,20 +43,25 @@ describe("homepage release information", () => {
     expect(markup).toContain("Sign-In &amp; 2FA");
     expect(markup).toContain("Downloading Invoices");
     expect(markup).toContain("Multi-Country Store Check");
-    expect(markup).toContain("70 Native MCP Tools");
+    expect(markup).toContain("70 MCP tools for your agents");
+    expect(markup).toContain("Grok Build");
+    expect(markup).toContain("OpenCode");
+    expect(markup).not.toContain("Undetectable");
+    expect(markup).not.toContain("Browser Use");
     expect(markup).toContain("Contents/Resources/hollow-mcp");
     expect(markup).toContain(
       "Device presets, custom hardware, and Hollow Engine."
     );
     expect(markup).toContain("Hollow Engine (Optional)");
     expect(markup).toContain("48 Chrome 146 Presets");
-    expect(markup).toContain("Local &amp; Cloud AI Models");
+    expect(markup).toContain("Your model");
+    expect(markup).toContain("xAI · Grok Build");
     expect(markup).toContain("1-Click Connection Test");
     expect(markup).toContain("Pre-launch checks, one-click fixes");
     expect(markup).toContain("Portable backups.");
     expect(markup).toContain("Encrypted Vault &amp; Wallet.");
-    expect(markup).toContain("Browser Sessions &amp; Network View");
-    expect(markup).toContain("Saved Workflows &amp; Batch Runs");
+    expect(markup).toContain("Browser, not a screenshot");
+    expect(markup).toContain("Saved playbooks and batches");
     expect(markup).not.toContain("COMPLETE ANTI-DETECT BROWSER");
     expect(markup).not.toContain("68 Native MCP Tools");
     expect(markup).not.toContain("Chrome 157");
@@ -105,8 +110,8 @@ describe("homepage release information", () => {
       "Portable backups.",
       "Encrypted Vault &amp; Wallet.",
       "Guided agent &amp; limits.",
-      "Sessions &amp; Workflows.",
-      "70 MCP tools &amp; Batches.",
+      "Sessions &amp; playbooks.",
+      "70 MCP tools &amp; batches.",
       "DEVICE PRESETS",
       "HOLLOW ENGINE",
       "CONSISTENT NOISE",
@@ -133,9 +138,9 @@ describe("homepage release information", () => {
     expect(automationSection).toContain("Saved Cards &amp; Addresses");
     expect(automationSection).toContain("Approve Every Fill");
     expect(automationSection).toContain("Never Auto-Submits Payment");
-    expect(automationSection).toContain(
-      "Built-In Profile Agent you can watch and guide live"
-    );
+    expect(automationSection).toContain("Approve the plan, then watch the run");
+    expect(automationSection).toContain("harness-ladder");
+    expect(automationSection).toContain("IN A RUN · 12 TOOLS");
     expect(automationSection).toContain(
       "/manus-storage/screen-profile-agent.webp"
     );
@@ -155,13 +160,11 @@ describe("homepage release information", () => {
       3
     );
 
-    const automationIdx = markup.indexOf("Built-in AI agents,");
+    const automationIdx = markup.indexOf("Grok Build, your agents,");
     const signalStripIdx = markup.indexOf(
       "PROFILE ISOLATION, SIGNAL ALIGNMENT &amp; AI AUTOMATION"
     );
-    const liveAgentIdx = markup.indexOf(
-      "Built-In Profile Agent you can watch and guide live"
-    );
+    const liveAgentIdx = markup.indexOf("Approve the plan, then watch the run");
     expect(automationIdx).toBeGreaterThan(-1);
     expect(signalStripIdx).toBeGreaterThan(automationIdx);
     expect(liveAgentIdx).toBeGreaterThan(signalStripIdx);

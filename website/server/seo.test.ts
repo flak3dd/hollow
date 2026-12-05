@@ -134,7 +134,8 @@ describe("route SEO helpers", () => {
     const home = applyRouteHtml(homepageShell, routeSeo("/"));
     expect(terms).not.toBe(home);
     expect(terms).not.toContain("Undetectable Autonomous AI Browser");
-    expect(home).toContain("Undetectable Autonomous AI Browser");
+    expect(home).toContain("Separate profiles. Agents that stay inside them.");
+    expect(home).not.toContain("Undetectable");
     expect(JSON.stringify(homepageJsonLd)).toContain("macOS");
     expect(JSON.stringify(homepageJsonLd)).not.toContain("offers");
   });
@@ -183,7 +184,7 @@ describe("worker crawl and document responses", () => {
       {
         path: "/",
         title: "Hollow — Isolated Browser Profiles for macOS",
-        h1: "Undetectable Autonomous AI Browser",
+        h1: "Separate profiles. Agents that stay inside them.",
         canonical: `${SITE_ORIGIN}/`,
       },
       {

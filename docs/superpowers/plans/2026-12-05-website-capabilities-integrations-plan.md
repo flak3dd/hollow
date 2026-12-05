@@ -1,7 +1,7 @@
 # Hollow website — capabilities and integrations update
 
 **Date:** 2026-12-05 (Melbourne)
-**Status:** Plan only. No public copy has been changed yet.
+**Status:** Implemented in the website copy pass on 5 December 2026. Screenshots of the old Profile Agent chrome are still in place; captions no longer name a built-in Profile Agent. New captures of the plan card and harness settings are still outstanding.
 **Scope:** `website/` marketing surfaces (homepage, Mac page, SEO/JSON-LD, Privacy, Terms, homepage tests, `website/README.md`).
 **Product source of truth:** ADR [`2026-12-05-grok-build-harness-consolidation.md`](../../adr/2026-12-05-grok-build-harness-consolidation.md) (status: Shipped) and the harness now in `crates/api/src/harness/`.
 

@@ -47,8 +47,9 @@ describe("prerendered route HTML", () => {
   const missing = renderRouteMarkup("/404");
 
   it("gives each real route unique body copy without executing JavaScript", () => {
-    expect(home).toContain("Undetectable Autonomous");
-    expect(home).toContain("AI Browser");
+    expect(home).toContain("Separate profiles.");
+    expect(home).toContain("Agents that stay inside them.");
+    expect(home).not.toContain("Undetectable");
     expect(terms).toContain("Terms of Service");
     expect(terms).toContain("Acceptable Use");
     expect(terms).not.toContain("Undetectable Autonomous");
@@ -93,7 +94,8 @@ describe("prerendered route HTML", () => {
     expect(homeDoc).toContain(
       'rel="canonical" href="https://hollowbrowser.com/"'
     );
-    expect(homeDoc).toContain("Undetectable Autonomous");
+    expect(homeDoc).toContain("Agents that stay inside them.");
+    expect(homeDoc).not.toContain("Undetectable");
     expect(homeDoc).toContain('type="application/ld+json"');
     expect(JSON.parse(jsonLd(homeDoc))["@graph"]).toEqual(
       expect.arrayContaining([

@@ -1,8 +1,10 @@
+import { MAC_AI_COMPARE_CELL, OPERATOR_MCP_SNIPPET } from "./automationCopy";
+
 /** Visible FAQ copy for the Mac landing page. JSON-LD repeats these strings. */
 export const MAC_FAQS: readonly { q: string; a: string }[] = [
   {
     q: "What is the best anti-detect browser for Mac?",
-    a: "If you want an Apple silicon Mac app that keeps profiles on your own disk—with unlimited profiles, device and proxy controls, a built-in AI assistant, and MCP tools for US$9.99 a month—Hollow is the best fit. If you want a free 3-profile plan and cloud profiles, start with GoLogin. If you want a cloud team browser starting at €10 a month with no free plan, look at Octo Browser. If you want a free plan plus Selenium, Puppeteer, or Playwright on paid tiers, look at Dolphin Anty. If you want a free, open-source local browser, look at Donut.",
+    a: "If you want an Apple silicon Mac app that keeps profiles on your own disk—with unlimited profiles, device and proxy controls, Grok Build, and MCP tools for US$9.99 a month—Hollow is the best fit. If you want a free 3-profile plan and cloud profiles, start with GoLogin. If you want a cloud team browser starting at €10 a month with no free plan, look at Octo Browser. If you want a free plan plus Selenium, Puppeteer, or Playwright on paid tiers, look at Dolphin Anty. If you want a free, open-source local browser, look at Donut.",
   },
   {
     q: "Does Hollow work on Apple silicon, including M1, M2, M3 and M4?",
@@ -13,8 +15,8 @@ export const MAC_FAQS: readonly { q: string; a: string }[] = [
     a: "Hollow is US$9.99 a month through Stripe Checkout (plus any local tax calculated at checkout), with unlimited profiles and no per-seat limits. You get your Access Key right after payment. There is no free plan on the site.",
   },
   {
-    q: "Can I use Hollow with Claude, Cursor or Codex, or with a local model?",
-    a: "Yes. Hollow includes 70 MCP tools (`hollow-mcp`) for Claude Desktop, Cursor, Codex, or your own scripts, plus a built-in Profile Agent that works with free local models (Ollama, vLLM, LM Studio) or cloud APIs (OpenRouter, OpenAI). The local API runs at `127.0.0.1:8787`.",
+    q: "Can I use Hollow with Grok, Claude, Cursor, Codex, or OpenCode?",
+    a: "Yes. Grok Build is the default agent inside a profile. You can switch that profile to Claude, Codex, OpenCode, or a built-in fallback, using xAI, Ollama, LM Studio, vLLM, OpenRouter, or OpenAI. Separately, Hollow includes 70 operator MCP tools (`hollow-mcp`) for Claude Desktop, Cursor, Codex, or your own scripts. The local API runs at `127.0.0.1:8787`. The in-profile agent does not receive those 70 tools.",
   },
   {
     q: "How do I download and open Hollow on macOS?",
@@ -30,15 +32,8 @@ export const MAC_FAQS: readonly { q: string; a: string }[] = [
   },
 ];
 
-/** Same snippet the homepage shows for hollow-mcp on macOS. */
-export const MAC_MCP_SNIPPET = `{
-  "mcpServers": {
-    "hollow": {
-      "command": "/Applications/Hollow.app/Contents/Resources/hollow-mcp",
-      "env": { "HOLLOW_API_URL": "http://127.0.0.1:8787" }
-    }
-  }
-}`;
+/** Same snippet the homepage shows for operator hollow-mcp on macOS. */
+export const MAC_MCP_SNIPPET = OPERATOR_MCP_SNIPPET;
 
 export const MAC_COMPARE_COLUMNS = [
   "Hollow",
@@ -83,9 +78,9 @@ export const MAC_COMPARE_ROWS: readonly {
     ],
   },
   {
-    feature: "Built-in AI agent / MCP",
+    feature: "AI agent / MCP",
     cells: [
-      "Built-in Profile Agent (Ollama, vLLM, LM Studio, OpenRouter, OpenAI, and more) plus 70 MCP tools (`hollow-mcp`) for Claude Desktop, Cursor, or Codex, and a local API at `127.0.0.1:8787`.",
+      MAC_AI_COMPARE_CELL,
       "Official MCP server for managing profiles, proxies, and sessions, plus an Agent Browser CLI. No built-in in-app agent is listed.",
       "REST API from the Base plan (€79 a month). No official MCP server or built-in AI agent was listed.",
       "Scenario builder plus Selenium, Puppeteer, and Playwright on paid plans, with docs for Dolphin MCP and `chrome-devtools-mcp`. Not included on the Free plan.",
