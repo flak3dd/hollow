@@ -1377,6 +1377,7 @@ async fn coherence_receipt_profile(
         &id,
         crate::fingerprint::CoherenceAuditOptions {
             include_amiunique: false,
+            card_preset_id: None,
         },
     )
     .await

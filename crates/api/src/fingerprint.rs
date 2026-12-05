@@ -2138,8 +2138,7 @@ fn extract_primary_accept_language_country(accept_languages: Option<&str>) -> Op
     let first = raw.split([',', ';']).next()?.trim();
     let (_, region) = first.split_once(['-', '_'])?;
     let cc = region.trim();
-    (cc.len() == 2 && cc.chars().all(|c| c.is_ascii_alphabetic()))
-        .then(|| cc.to_ascii_uppercase())
+    (cc.len() == 2 && cc.chars().all(|c| c.is_ascii_alphabetic())).then(|| cc.to_ascii_uppercase())
 }
 
 fn default_timezone_for_accept_language(accept_languages: Option<&str>) -> Option<&'static str> {

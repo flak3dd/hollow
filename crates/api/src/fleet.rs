@@ -57,9 +57,7 @@ pub fn geo_launch_conflict(
         .and_then(|p| p.expected_country.as_deref())
         .map(str::trim)
         .filter(|s| !s.is_empty())?;
-    if locale_for_country(country).is_none() {
-        return None;
-    }
+    locale_for_country(country)?;
 
     let (tz, lang) = effective_locale(profile, identity, country);
     let mut problems = Vec::new();
@@ -172,23 +170,25 @@ async fn import_one(service: &Service, row: &SheetRow) -> Result<Profile, ApiErr
         Some(resolve_proxy(service, &proxies, &row.proxy, &country).await?)
     };
 
-    let mut settings = BrowserSettings::default();
-    settings.user_agent = Some(os.default_user_agent().to_string());
-    settings.webgl_vendor = Some(os.default_webgl_vendor().to_string());
-    settings.webgl_renderer = Some(os.default_webgl_renderer().to_string());
-    settings.hardware_concurrency = Some(os.default_hardware_concurrency());
-    settings.device_memory = Some(os.default_device_memory());
     let (w, h) = os.default_screen_size();
-    settings.screen_width = Some(w);
-    settings.screen_height = Some(h);
-    settings.canvas_noise = true;
-    settings.audio_noise = true;
-    settings.client_rects_noise = true;
-    settings.media_devices_spoof = true;
-    settings.noise_seed = Some(uuid::Uuid::new_v4().as_u64_pair().0);
-    settings.hide_automation = true;
-    settings.auto_adjust_from_proxy_geo = true;
-    settings.auto_purge_waf_on_egress_change = proxy_id.is_some();
+    let settings = BrowserSettings {
+        user_agent: Some(os.default_user_agent().to_string()),
+        webgl_vendor: Some(os.default_webgl_vendor().to_string()),
+        webgl_renderer: Some(os.default_webgl_renderer().to_string()),
+        hardware_concurrency: Some(os.default_hardware_concurrency()),
+        device_memory: Some(os.default_device_memory()),
+        screen_width: Some(w),
+        screen_height: Some(h),
+        canvas_noise: true,
+        audio_noise: true,
+        client_rects_noise: true,
+        media_devices_spoof: true,
+        noise_seed: Some(uuid::Uuid::new_v4().as_u64_pair().0),
+        hide_automation: true,
+        auto_adjust_from_proxy_geo: true,
+        auto_purge_waf_on_egress_change: proxy_id.is_some(),
+        ..Default::default()
+    };
 
     service
         .create_profile_spec(ProfileSpec {
@@ -439,7 +439,7 @@ fn capital_point(country: &str) -> Option<(f64, f64)> {
         "JP" => (35.68, 139.69),
         "KR" => (37.57, 126.98),
         "MX" => (19.43, -99.13),
-        "MY" => (3.14, 101.69),
+        "MY" => (3.1390, 101.6869),
         "NL" => (52.37, 4.90),
         "NO" => (59.91, 10.75),
         "NZ" => (-41.29, 174.78),

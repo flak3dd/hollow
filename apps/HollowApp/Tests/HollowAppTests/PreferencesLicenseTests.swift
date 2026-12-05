@@ -95,10 +95,25 @@ struct PreferencesLicenseTests {
 
         final class Capture: @unchecked Sendable {
             var request: URLRequest?
+            var bodyData: Data = Data()
         }
         let capture = Capture()
         StubLicenseURLProtocol.handler = { req in
             capture.request = req
+            if let body = req.httpBody {
+                capture.bodyData = body
+            } else if let stream = req.httpBodyStream {
+                stream.open()
+                defer { stream.close() }
+                var buf = [UInt8](repeating: 0, count: 4096)
+                var out = Data()
+                while stream.hasBytesAvailable {
+                    let n = stream.read(&buf, maxLength: buf.count)
+                    if n <= 0 { break }
+                    out.append(buf, count: n)
+                }
+                capture.bodyData = out
+            }
             let body = """
             {"valid":true,"status":"active","plan":"hollow-macos","keyPrefix":"HLW-ABCD","customerEmailMasked":"b***@example.com","currentPeriodEnd":null,"cancelAtPeriodEnd":false,"verifiedAt":"2026-12-05T00:00:00Z"}
             """
@@ -126,7 +141,7 @@ struct PreferencesLicenseTests {
         let request = try #require(capture.request)
         #expect(request.url == endpoint)
         #expect(request.httpMethod == "POST")
-        let raw = String(data: request.httpBody ?? Data(), encoding: .utf8) ?? ""
+        let raw = String(data: capture.bodyData, encoding: .utf8) ?? ""
         #expect(raw.contains("\"email\":\"buyer@example.com\""))
         #expect(raw.contains("\"accessKey\":\"HLW-ABCD-2345-EFGH-6789\""))
         #expect(!raw.contains("licenseKey"))

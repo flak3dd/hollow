@@ -3848,6 +3848,74 @@ a.text-link:hover svg.lucide-arrow-down-right {
 }
 
 /* Unified MCP & API tab panel */
+.harness-ladder {
+  list-style: none;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin: 0 0 22px;
+  padding: 0;
+}
+
+.harness-ladder li {
+  margin: 0;
+  padding: 16px 16px 14px;
+  border: 1px solid rgba(154, 166, 235, 0.18);
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--navy) 72%, transparent);
+}
+
+.harness-ladder-num {
+  display: block;
+  margin-bottom: 8px;
+  color: #9aa6eb;
+  font:
+    10px "DM Mono",
+    monospace;
+  letter-spacing: 0.12em;
+}
+
+.harness-ladder strong {
+  display: block;
+  margin-bottom: 6px;
+  font-size: 15px;
+  font-weight: 560;
+  letter-spacing: -0.02em;
+}
+
+.harness-ladder p {
+  margin: 0;
+  color: #c5cbe0;
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.mcp-doors {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+
+.mcp-doors article {
+  margin: 0;
+  padding: 16px 18px 14px;
+  border: 1px solid rgba(154, 166, 235, 0.16);
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--night) 55%, transparent);
+}
+
+.mcp-doors h3 {
+  margin: 8px 0 6px;
+  font-size: 16px;
+}
+
+.mcp-doors p {
+  margin: 0;
+  color: #c5cbe0;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
 .studio-mcp-panel {
   padding: 20px;
   display: flex;
@@ -4140,7 +4208,9 @@ a.text-link:hover svg.lucide-arrow-down-right {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
-  .auto-grid-compact {
+  .auto-grid-compact,
+  .harness-ladder,
+  .mcp-doors {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
@@ -4189,7 +4259,9 @@ a.text-link:hover svg.lucide-arrow-down-right {
   }
 
   .stage-tab-list,
-  .auto-grid-compact {
+  .auto-grid-compact,
+  .harness-ladder,
+  .mcp-doors {
     grid-template-columns: 1fr;
   }
 

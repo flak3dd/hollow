@@ -2102,7 +2102,8 @@ mod tests {
         android.ua_brand_chrome_major = Some(146);
         android.max_touch_points = Some(5);
         android.webgl_vendor = Some("Google Inc. (ARM)".into());
-        android.webgl_renderer = Some("ANGLE (ARM, Mali-G715-Immortalis MC7, OpenGL ES 3.2)".into());
+        android.webgl_renderer =
+            Some("ANGLE (ARM, Mali-G715-Immortalis MC7, OpenGL ES 3.2)".into());
         android.screen_width = Some(412);
         android.screen_height = Some(915);
         android.screen_avail_width = Some(412);

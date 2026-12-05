@@ -666,8 +666,7 @@ async fn apply_via(
                         .get("mobile")
                         .and_then(|v| v.as_bool())
                         .unwrap_or(false);
-                    metadata["formFactors"] =
-                        json!(if is_mob { ["Mobile"] } else { ["Desktop"] });
+                    metadata["formFactors"] = json!(if is_mob { ["Mobile"] } else { ["Desktop"] });
                     params["userAgentMetadata"] = metadata;
                 }
             }
@@ -826,9 +825,13 @@ async fn apply_via(
                         json!({ "enabled": false }),
                     )
                     .await;
-                    let _ =
-                        send_via(client, session, "Emulation.clearDeviceMetricsOverride", json!({}))
-                            .await;
+                    let _ = send_via(
+                        client,
+                        session,
+                        "Emulation.clearDeviceMetricsOverride",
+                        json!({}),
+                    )
+                    .await;
                 }
             }
         }
@@ -1373,11 +1376,7 @@ async fn apply_to_attached(
         _ => TargetRole::Worker,
     };
 
-    let is_ios_target = overrides
-        .user_agent
-        .as_deref()
-        .and_then(derive_target_os)
-        == Some("ios");
+    let is_ios_target = overrides.user_agent.as_deref().and_then(derive_target_os) == Some("ios");
 
     // SharedWorkers and ServiceWorkers can deadlock on CDP override commands sent
     // while paused on line 0 (`waitForDebuggerOnStart: true`), stalling challenge
@@ -1815,8 +1814,7 @@ async fn apply_native_supplements(
                         .get("mobile")
                         .and_then(|v| v.as_bool())
                         .unwrap_or(false);
-                    metadata["formFactors"] =
-                        json!(if is_mob { ["Mobile"] } else { ["Desktop"] });
+                    metadata["formFactors"] = json!(if is_mob { ["Mobile"] } else { ["Desktop"] });
                     params["userAgentMetadata"] = metadata;
                 }
             }
@@ -1839,8 +1837,7 @@ async fn apply_native_supplements(
                 if let Some(al) = params.get("acceptLanguage") {
                     fallback["acceptLanguage"] = al.clone();
                 }
-                let _ =
-                    send_via(client, session, "Network.setUserAgentOverride", fallback).await;
+                let _ = send_via(client, session, "Network.setUserAgentOverride", fallback).await;
             }
         }
     }
@@ -2703,10 +2700,9 @@ pub fn build_footprint_script(overrides: &PostLaunchOverrides) -> Option<String>
     }
 
     let cfg = footprint_config_json(overrides);
-    let worker_bootstrap_json = serde_json::to_string(
-        &build_worker_footprint_script(overrides).unwrap_or_default(),
-    )
-    .unwrap_or_else(|_| "\"\"".into());
+    let worker_bootstrap_json =
+        serde_json::to_string(&build_worker_footprint_script(overrides).unwrap_or_default())
+            .unwrap_or_else(|_| "\"\"".into());
     Some(format!(
         r#"(() => {{
   const cfg = {cfg};
