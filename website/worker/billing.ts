@@ -1,4 +1,9 @@
 import { PRODUCT_FACTS } from "../shared/productFacts";
+import {
+  publicGa4MeasurementId,
+  reportPurchase,
+  reportStartTrial,
+} from "./conversions";
 export interface D1PreparedStatementLike {
   bind(...values: unknown[]): D1PreparedStatementLike;
   first<T = Record<string, unknown>>(colName?: string): Promise<T | null>;
@@ -41,6 +46,19 @@ export interface BillingEnv {
   HOLLOW_AUTOMATIC_TAX?: string;
   HOLLOW_EMAIL_FROM?: string;
   HOLLOW_EMAIL_REPLY_TO?: string;
+  /**
+   * GA4 Measurement Protocol. Both must be non-empty or the event is skipped.
+   * The measurement id is a public G- id; the API secret is a Worker secret.
+   */
+  HOLLOW_GA4_MEASUREMENT_ID?: string;
+  HOLLOW_GA4_API_SECRET?: string;
+  /**
+   * Meta Conversions API. Both must be non-empty or the event is skipped.
+   * The pixel id is public and must match the pixel already on the site;
+   * the access token is a Worker secret.
+   */
+  HOLLOW_META_PIXEL_ID?: string;
+  HOLLOW_META_CAPI_ACCESS_TOKEN?: string;
   /** Must be exactly "true" before the site will open Stripe Checkout. */
   HOLLOW_SALES_ENABLED?: string;
   /** Must be exactly "true" before a live-mode (sk_live_/rk_live_) key is used. */
@@ -1312,6 +1330,28 @@ export async function handleStripeWebhook(
   if (eventType === "checkout.session.completed") {
     const outcome = await provisionFromCheckoutSession(db, dataObj, env);
     ignored = Boolean(outcome.ignored);
+    if (outcome.provisioned) {
+      const sessionId = asString(dataObj.id);
+      if (sessionId) {
+        const customerDetails = asObject(dataObj.customer_details);
+        try {
+          await reportPurchase(env, {
+            eventId: sessionId,
+            amountTotalCents: asNumber(dataObj.amount_total),
+            currency: asString(dataObj.currency),
+            email:
+              asString(customerDetails?.email) ||
+              asString(dataObj.customer_email),
+            eventSourceUrl: `${getPublicOrigin(env)}/orders`,
+          });
+        } catch (err) {
+          console.error(
+            "Purchase analytics failed:",
+            err instanceof Error ? err.message : "unknown error"
+          );
+        }
+      }
+    }
   } else if (
     eventType === "customer.subscription.created" ||
     eventType === "customer.subscription.updated" ||
@@ -1451,6 +1491,7 @@ export async function handleCheckoutStatus(
         sub.stripe_customer_id &&
         env.STRIPE_SECRET_KEY?.trim()
     ),
+    ga4MeasurementId: publicGa4MeasurementId(env),
   });
 }
 
@@ -1816,11 +1857,21 @@ export async function handleTrialStart(
     .bind(deviceHash, nowIso, nowIso)
     .run();
   const row = await db
-    .prepare("SELECT started_at FROM trials WHERE device_hash = ?")
+    .prepare("SELECT started_at, check_count FROM trials WHERE device_hash = ?")
     .bind(deviceHash)
-    .first<{ started_at: string }>();
+    .first<{ started_at: string; check_count: number }>();
   const startedMs = row ? Date.parse(row.started_at) : nowMs;
   const expiresMs = startedMs + TRIAL_MS;
+  if (row?.check_count === 1) {
+    try {
+      await reportStartTrial(env, { eventId: deviceHash });
+    } catch (err) {
+      console.error(
+        "StartTrial analytics failed:",
+        err instanceof Error ? err.message : "unknown error"
+      );
+    }
+  }
   return jsonResponse({
     startedAt: new Date(startedMs).toISOString(),
     expiresAt: new Date(expiresMs).toISOString(),

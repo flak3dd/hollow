@@ -14,6 +14,7 @@ import { ORDERS_PAGE } from "@shared/seo";
 import { useAuth } from "@/_core/hooks/useAuth";
 import { startLogin } from "@/const";
 import { trpc } from "@/lib/trpc";
+import { firePurchaseOnce } from "@/lib/conversion-events";
 import { usePageMeta } from "@/usePageMeta";
 
 interface CheckoutStatusResponse {
@@ -34,6 +35,7 @@ interface CheckoutStatusResponse {
   emailSent?: boolean;
   emailConfigured?: boolean;
   portalAvailable?: boolean;
+  ga4MeasurementId?: string | null;
   error?: string;
 }
 
@@ -158,6 +160,23 @@ export default function Orders() {
       if (timer) clearTimeout(timer);
     };
   }, [hasSessionId, sessionId]);
+
+  useEffect(() => {
+    if (!hasSessionId || sessionStatus?.state !== "confirmed") return;
+    firePurchaseOnce({
+      eventId: sessionId,
+      amountTotalCents: sessionStatus.amountTotal,
+      currency: sessionStatus.currency,
+      ga4MeasurementId: sessionStatus.ga4MeasurementId,
+    });
+  }, [
+    hasSessionId,
+    sessionId,
+    sessionStatus?.state,
+    sessionStatus?.amountTotal,
+    sessionStatus?.currency,
+    sessionStatus?.ga4MeasurementId,
+  ]);
 
   async function copyAccessKey(key: string) {
     try {
