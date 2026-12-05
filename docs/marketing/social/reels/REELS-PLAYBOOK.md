@@ -50,7 +50,7 @@ Each Reel uses **real usage recordings** from Hollow (`Hollow.app` + isolated Ch
   >
   > Switch in one click between local $0/token Ollama or LM Studio endpoints, OpenRouter, or Keychain-backed Cloud V4. API keys are sealed write-only at rest and never echoed back to the UI or logs.
   >
-  > Plus 70 native local MCP tools for Claude Code, Cursor & Codex → hollowbrowser.com
+  > Plus 76 native local MCP tools for Claude Code, Cursor & Codex → hollowbrowser.com
   >
   > #HollowBrowser #LocalLLM #LMStudio #Ollama #OpenRouter #MCP #AIWorkflow #DeveloperTools
 

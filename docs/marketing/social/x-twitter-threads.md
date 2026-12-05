@@ -49,7 +49,7 @@ And for developers & AI builders:
 • Built-in `Profile → Agent` autonomous runner (Ollama, vLLM, LM Studio, or hosted OpenAI-compatible models)
 • Declarative completion proofs + human-in-the-loop 2FA pause/resume
 • Multi-profile Fleet Batches & recurring schedules
-• **70 native MCP tools (`hollow-mcp`)** for Claude Code, Cursor & Codex
+• **76 native MCP tools (`hollow-mcp`)** for Claude Code, Cursor & Codex
 
 **7/**
 Your profiles stay on your SSD.
@@ -130,7 +130,7 @@ https://hollowbrowser.com/#availability
 
 ---
 
-## Thread 4 — 70 Native MCP Tools + Autonomous Profile Agents
+## Thread 4 — 76 Native MCP Tools + Autonomous Profile Agents
 *Attach:* `assets/ig-mcp-automation-square-1x1.png`
 
 **1/**
@@ -141,7 +141,7 @@ Default WebGL SwiftShader, missing plugins, zero cookie history, datacenter IP, 
 What if Claude Code, Cursor, or your local Ollama model could drive *real, isolated anti-detect browser profiles* instead? 🧵
 
 **2/**
-Hollow ships `hollow-mcp` — **70 native MCP tools** over stdio:
+Hollow ships `hollow-mcp` — **76 native MCP tools** over stdio:
 • Create & configure custom fingerprint profiles
 • Attach proxies & reusable Geo Identities
 • Stage Netscape/JSON cookies offline before launch
@@ -160,7 +160,7 @@ For real production reliability (not brittle demos):
 • **Human Gates:** Pause cleanly on 2FA/challenges (`awaiting_human`), let an operator approve with a note, and resume without killing the browser.
 
 **5/**
-Unlimited local anti-detect profiles + 70 MCP tools — free developer preview (planned US\$9.99/mo).
+Unlimited local anti-detect profiles + 76 MCP tools — free developer preview (planned US\$9.99/mo).
 
 Grab early access:
 https://hollowbrowser.com/#availability
@@ -192,7 +192,7 @@ Hollow's model is dead simple:
 • **Free developer preview (planned US\$9.99/mo)**
 • **Unlimited local profiles** (bound only by your disk)
 • Full custom WebGL/Canvas/Audio/ClientRects/Geo/Cookie Studio included
-• Built-in AI agents + 70 MCP tools + loopback REST API included
+• Built-in AI agents + 76 MCP tools + loopback REST API included
 • Export any profile as an encrypted-safe `.zip` archive whenever you want
 
 **5/**
@@ -237,7 +237,7 @@ https://hollowbrowser.com/#availability
 1. Most "anti-detect" setups fail on basics: Windows User-Agent + Apple Metal GPU + missing `proxy_required` lock + mismatched timezone. Hollow catches all 12 config contradictions pre-launch and fixes them in one click. `hollowbrowser.com`
 2. Reminder: if your anti-detect browser charges you \$149/mo for 100 profiles, you're paying rent on your own SSD. Hollow is a free developer preview (planned US\$9.99/mo) with unlimited local profiles.
 3. Unpopular opinion: third-party cookie-import Chrome extensions are a fingerprint liability. Stage Netscape `cookies.txt` or JSON directly onto stopped profiles in Hollow—hydrated via native CDP on launch.
-4. Just wired **70 native MCP tools** (`hollow-mcp`) directly into Claude Code. Now my AI agent spins up a geo-coherent profile, loads staged cookies, verifies the DOM with completion proofs, and never touches my personal Chrome.
+4. Just wired **76 native MCP tools** (`hollow-mcp`) directly into Claude Code. Now my AI agent spins up a geo-coherent profile, loads staged cookies, verifies the DOM with completion proofs, and never touches my personal Chrome.
 5. Swapped proxies on a warmed profile? Don't nuke your whole cookie jar. Hollow's **Purge Stale WAF Tokens** removes `cf_clearance`, `_abck`, `datadome`, and `_px3` while preserving every login cookie.
 6. What's the most common mix-up in agency multi-profile setups? Two "isolated" profiles accidentally assigned to the same static exit IP. Hollow's Gate `G6` scans your entire workspace for IP collisions before you click Launch.
 7. Every Hollow profile has its own persistent 64-bit `noise_seed` for Canvas 2D, Web Audio, ClientRects, and MediaDevices—consistent across reloads for *that* profile, completely distinct from every sibling profile.
@@ -253,4 +253,4 @@ https://hollowbrowser.com/#availability
 17. **Poll:** Biggest headache with your current anti-detect browser? `Monthly price / profile caps` / `Inconsistent profiles` / `Weak API / AI automation` / `Cloud privacy concerns`.
 18. A German SOCKS5 proxy paired with an `Australia/Sydney` timezone and `en-AU` `Accept-Language` is an inconsistent profile. Hollow's reusable Geo Identities lock timezone, GPS, locale, and proxy country together.
 19. Need to run the same task across 10 isolated profiles with staggered launch jitter and unique-egress-IP enforcement? One `POST /batches` call in Hollow handles the whole fleet.
-20. Early access for Hollow is open. Local-first Rust + SwiftUI anti-detect workspace. Unlimited profiles. 10-gate coherence auditor. 70 MCP tools. Free developer preview (planned US\$9.99/mo). → `hollowbrowser.com/#availability`
+20. Early access for Hollow is open. Local-first Rust + SwiftUI anti-detect workspace. Unlimited profiles. 10-gate coherence auditor. 76 MCP tools. Free developer preview (planned US\$9.99/mo). → `hollowbrowser.com/#availability`

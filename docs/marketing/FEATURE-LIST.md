@@ -111,7 +111,7 @@ AI agent, one flat price."**
 - **Native macOS app (SwiftUI)** — workspace overview, inspector lenses, command
   palette, themed windows
 - **HTML control panel** — zero build, self-contained, themeable
-- **MCP server (stdio)** — **70 native tools** for Claude, Cursor, and any MCP
+- **MCP server (stdio)** — **76 native tools** for Claude, Cursor, and any MCP
   client: "give Claude Code a real browser"
 - **Loopback REST API** + Python/Node-friendly JSON
 - **Thin `hollow` CLI** — scriptable `profiles launch/stop`, `cookies list`,

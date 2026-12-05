@@ -49,7 +49,7 @@ Hollow's mark is a **7-hexagon honeycomb rosette** (1 central hexagon surrounded
 - **Approved Positioning:**
   - *Primary:* "Calm, local-first anti-detect browser with hardware-coherent fingerprints, verified proxy routing & hands-free AI automation."
   - *Secondary:* "Anti-detect, engineered. Every profile, its own world."
-  - *AI / MCP:* "70 local MCP tools inside isolated anti-detect profiles. Zero cloud lock-in."
+  - *AI / MCP:* "76 local MCP tools inside isolated anti-detect profiles. Zero cloud lock-in."
 
 ---
 
@@ -61,7 +61,7 @@ Hollow's mark is a **7-hexagon honeycomb rosette** (1 central hexagon surrounded
 | `promo-product-hero-16x9.png` | `16:9` | Product Hunt, X launch, and landing page hero featuring the **Hollow Calm** macOS UI |
 | `promo-antidetect-fingerprint-16x9.png` | `16:9` | Flagship **"Anti-Detect, Engineered."** 6-layer coherence & Native Engine visual |
 | `promo-isolated-profiles-4x3.png` | `4:3` | Conceptual 7-chamber glass isolation visual (*"Every profile, its own world."*) |
-| `promo-ai-mcp-automation-16x9.png` | `16:9` | 70 local MCP tools & hands-free autonomous agent orchestration banner |
+| `promo-ai-mcp-automation-16x9.png` | `16:9` | 76 local MCP tools & hands-free autonomous agent orchestration banner |
 | `promo-antidetect-vs-standard-4x5.png` | `4:5` | Instagram/LinkedIn comparison card: Legacy Cloud Anti-Detect vs Hollow Local-First |
 | `promo-antidetect-social-banner-1500x500.png` | `3:1` | X / LinkedIn / YouTube ultra-wide brand cover header |
 | `promo-brand-identity-sheet.png` | `16:9` | Brand presentation board (dark/light lockups, 7-hex grid, Midnight Atlas & Pearl Alabaster palette, macOS icon) |

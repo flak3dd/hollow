@@ -97,13 +97,13 @@
               "destination_path": "/early-access",
               "call_to_action": "SIGN_UP",
               "primary_texts": [
-                "Run isolated Chromium profiles on macOS where every signal agrees. Hollow pairs a 10-gate coherence & hygiene auditor with Keychain-sealed secrets and 70 native MCP tools — 100% local on your Mac.",
+                "Run isolated Chromium profiles on macOS where every signal agrees. Hollow pairs a 10-gate coherence & hygiene auditor with Keychain-sealed secrets and 76 native MCP tools — 100% local on your Mac.",
                 "Stop paying $99–$149/mo to rent 10 cloud-metered browser profiles. Hollow stores unlimited isolated profiles locally on Apple silicon with pre-flight route locks and one-click Quick Fix."
               ],
               "headlines": [
                 "Isolated Browser Profiles for macOS",
                 "Every Signal Agrees — 10-Gate Coherence Audit",
-                "Unlimited Local Profiles + 70 MCP Tools"
+                "Unlimited Local Profiles + 76 MCP Tools"
               ],
               "descriptions": [
                 "Native Rust + SwiftUI workspace. Join Early Access.",
@@ -194,16 +194,16 @@
             },
             {
               "key": "pod_04_mcp_developer_automation",
-              "name": "Pod 04 — 70 Native MCP Tools & Autonomous Local Agents",
+              "name": "Pod 04 — 76 Native MCP Tools & Autonomous Local Agents",
               "format": "ADVANTAGE_PLUS_MULTI_ASPECT_IMAGE",
               "destination_path": "/early-access",
               "call_to_action": "LEARN_MORE",
               "primary_texts": [
-                "Connect Claude Code, Cursor, or Codex directly to isolated browser profiles with 70 native stdio MCP tools (`hollow-mcp`), or run local Ollama / vLLM / OpenRouter agents inside each profile.",
+                "Connect Claude Code, Cursor, or Codex directly to isolated browser profiles with 76 native stdio MCP tools (`hollow-mcp`), or run local Ollama / vLLM / OpenRouter agents inside each profile.",
                 "Autonomous browser workflows with human-in-the-loop pause/resume, declarative completion proofs, and XChaCha20-Poly1305 Keychain vault storage on macOS."
               ],
               "headlines": [
-                "70 Native MCP Tools for Claude & Cursor",
+                "76 Native MCP Tools for Claude & Cursor",
                 "Local AI Agents Inside Isolated Profiles",
                 "Rust + SwiftUI Browser Automation Studio"
               ],
@@ -260,7 +260,7 @@
               "destination_path": "/#availability",
               "call_to_action": "DOWNLOAD",
               "primary_texts": [
-                "Why pay $99–$149/mo for cloud profile limits when your own Mac has the compute? Hollow gives you unlimited local profiles, Keychain-encrypted archives, 10-gate coherence checks, and 70 MCP tools for a flat $9.99/mo.",
+                "Why pay $99–$149/mo for cloud profile limits when your own Mac has the compute? Hollow gives you unlimited local profiles, Keychain-encrypted archives, 10-gate coherence checks, and 76 MCP tools for a flat $9.99/mo.",
                 "Your cookies and proxy credentials belong in macOS Keychain — not on a third-party vendor's cloud database. Try the Hollow macOS Apple silicon developer preview today."
               ],
               "headlines": [
@@ -295,7 +295,7 @@
               "format": "CAROUSEL_1X1",
               "destination_path": "/#inside",
               "call_to_action": "LEARN_MORE",
-              "primary_text": "Five layers of isolated browser engineering in one native macOS workspace: Isolated Chromium vaults, Hardware & WebGL blueprints, SOCKS5h proxy wire probes, Pre-flight coherence Quick-Fix, and 70 MCP tools.",
+              "primary_text": "Five layers of isolated browser engineering in one native macOS workspace: Isolated Chromium vaults, Hardware & WebGL blueprints, SOCKS5h proxy wire probes, Pre-flight coherence Quick-Fix, and 76 MCP tools.",
               "cards": [
                 {
                   "headline": "1. True Profile Isolation",
@@ -322,7 +322,7 @@
                   "destination_path": "/#profile-settings"
                 },
                 {
-                  "headline": "5. 70 Native MCP Tools",
+                  "headline": "5. 76 Native MCP Tools",
                   "description": "Drive profiles from Claude & Cursor",
                   "image_path": "docs/marketing/social/meta-packs/1x1-carousel/alabaster-09-modular-patchbay-mcp-1x1.png",
                   "destination_path": "/#automation"

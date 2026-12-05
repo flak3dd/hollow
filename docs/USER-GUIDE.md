@@ -30,7 +30,7 @@ Hollow lets you run **completely separate browser profiles** on your Mac — eac
 | **Profiles & Filter** | All your isolated browser profiles, live name/folder/tag filter (`Esc` clears), `↑` / `↓` keyboard switching, and `⌘N` to add |
 | **All Profiles (`⌘0`)** | At-a-glance grid of running browsers, profiles, coherence badges, and multi-profile batch actions |
 | **Proxies** | Unified hub for **Proxies** (`host:port:user:pass` / `socks5://`), **Identities** (timezone, locale, GPS), and **Archives** (portable `.zip` backups) |
-| **Agents** | Unified **Activity** feed (live Grok Build tasks, Plan Mode reviews & approvals), **Routines** (zero-token Hybrid Playbooks & Schedules), and **Setup** (Grok Build + 4-Tier Fallback, BYOM providers & 70 operator MCP tools) |
+| **Agents** | Unified **Activity** feed (live Grok Build tasks, Plan Mode reviews & approvals), **Routines** (zero-token Hybrid Playbooks & Schedules), and **Setup** (Grok Build + 4-Tier Fallback, BYOM providers & 76 operator MCP tools) |
 | **Vault** | Encrypted local **Logins**, **Cards & Personal** presets (blind autofill), and **Cloud Backup** |
 | **Settings** | Consolidated hub for **Preferences**, **Appearance**, **Server**, **Logs**, and **Help** (`⌘?`) |
 

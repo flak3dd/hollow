@@ -7,7 +7,7 @@
 > - **Hardware & GPU:** Per-profile logical CPU cores (`hardwareConcurrency`), RAM (`deviceMemory`), custom WebGL `UNMASKED_VENDOR_WEBGL` & `UNMASKED_RENDERER_WEBGL` strings, logical screen & window bounds, and mobile touch emulation.
 > - **Persistent Entropy Seeds:** Customisable 64-bit `noiseSeed` per profile driving repeatable **Canvas 2D**, **Web Audio**, **DOM ClientRects**, and **MediaDevices** overrides — applied across pages, out-of-process iframes, and Web Workers with native `Function.prototype.toString` masking.
 > - **Network, Geo & Session Jars:** Per-profile HTTP CONNECT & SOCKS5h (remote DNS) proxies; WebRTC UDP & QUIC suppression; reusable GPS/Timezone Geo Identities; live route locking + `Proxy Required` leak guard; and encrypted offline-staged or live Netscape `cookies.txt` & JSON cookie jars.
-> - **AI & MCP Layer:** Built-in `Profile → Agent` autonomous runner + 70 native MCP tools (`hollow-mcp`) + loopback REST API.
+> - **AI & MCP Layer:** Built-in `Profile → Agent` autonomous runner + 76 native MCP tools (`hollow-mcp`) + loopback REST API.
 
 ---
 
@@ -20,14 +20,14 @@
 | **P3 (HOLD)** | Annual Bundle Promo | 3 months free: Unlimited anti-detect profiles all year | Engineer as many unique browser configs as your work demands | Save 25% on Hollow Annual + Custom Blueprint & Geo Pack | Full anti-detect workspace + 10 global Geo Identities + 15 AI automation recipes. |
 | **P4** | Competitor Switcher Promo | Stop paying \$149/mo for capped anti-detect profiles | Rigid templates vs. true per-profile config engineering | Try Hollow: free developer preview for Mac | Unlimited local configs, custom WebGL/noise seeds, Keychain-sealed proxies, zero cloud tax. |
 | **M1** | Multi-Profile & Agencies | 50 clients. 50 separate browser profiles. Organised by design. | Keep every client's browser work in its own profile | Isolated anti-detect configs with named windows & portable archives | Dedicated data dirs, custom fingerprints, staged `cookies.txt`, and `.zip` handoffs. |
-| **M2** | AI & Scraping Engineers | Anti-detect configs you can drive via 70 MCP tools | Give your scripts consistent, separate browser profiles. | Give Claude, Cursor & your scrapers real anti-detect profiles | Spin up custom WebGL/noise/proxy browser configs programmatically via MCP or REST. |
+| **M2** | AI & Scraping Engineers | Anti-detect configs you can drive via 76 MCP tools | Give your scripts consistent, separate browser profiles. | Give Claude, Cursor & your scrapers real anti-detect profiles | Spin up custom WebGL/noise/proxy browser configs programmatically via MCP or REST. |
 | **M3** | Affiliate & Geo Media Buyers | Match your fingerprint config to your proxy's exact city | Keep each profile's proxy, timezone and locale consistent | Custom Geo Identities + locked SOCKS5h anti-detect configs | Sync timezone, locale, GPS, WebRTC suppression, and hardware per profile. |
 | **M4** | Privacy & OSINT Operators | Keep your custom anti-detect configs off vendor clouds | Where do your fingerprints, cookies, and proxies actually live? | 100% local-first anti-detect browser, sealed with Keychain | Zero cloud profile harvesting. XChaCha20-Poly1305 encrypted proxy credentials. |
 | **F1** | Custom Hardware & WebGL | Build browser fingerprints where every signal agrees | Custom WebGL GPUs, Client Hints & 64-bit entropy seeds | Inside Hollow's Custom Anti-Detect Config Studio | Tune CPU, RAM, ANGLE renderers, Canvas/Audio/Rects noise & Worker overrides. |
 | **F2** | Staged Cookie Studio | Pre-load `cookies.txt` into a custom config before launch | No sketchy extensions needed to import session cookies | Offline-staged & live Netscape/JSON cookie jars per profile | Queue encrypted cookie imports while stopped—hydrated into Chrome on launch. |
 | **F3** | AI Agents on Custom Configs | Run autonomous AI agents inside your anti-detect profiles | Plain-English automation meets custom fingerprint isolation | Built-in AI Agents + Browser Use Cloud on every config | Automate research and repeatable workflows inside isolated identities. |
 | **O1** | Cold Outreach: Agencies | How are you isolating client browser configs at {{company}}? | Paying \$100+/mo for capped anti-detect seats? | Unlimited local profiles on Mac — free developer preview | Custom fingerprints, staged cookies, locked proxies, and named windows. |
-| **O2** | Cold Outreach: Creators | Free lifetime key: Full anti-detect browser + 70 MCP tools | Custom WebGL/Canvas configs + native AI automation | Partner invite: Hollow Anti-Detect Workspace (40% recurring) | Built in Rust + SwiftUI for multi-profile pros & AI builders. |
+| **O2** | Cold Outreach: Creators | Free lifetime key: Full anti-detect browser + 76 MCP tools | Custom WebGL/Canvas configs + native AI automation | Partner invite: Hollow Anti-Detect Workspace (40% recurring) | Built in Rust + SwiftUI for multi-profile pros & AI builders. |
 | **O3** | Cold Outreach: Follow-Up | 60s look at Hollow's custom anti-detect config studio | Re: isolating browser configs at {{company}} | Want a sandbox key to test custom configs? | Happy to send a complimentary key over. |
 | **L1** | Waitlist / Welcome | Welcome to Hollow — custom anti-detect configs, unlocked | You're on the list for Hollow Anti-Detect Browser | Your spot is saved: Full per-profile fingerprint control | Unique WebGL, Canvas/Audio seeds, Geo Identities, cookies & AI automation. |
 | **L3 (HOLD)** | Abandoned Checkout Nudge | Ready to build your first custom anti-detect config? | 3 quick answers before you unlock Hollow | Unlimited anti-detect profiles for US\$9.99/mo — no caps | Every fingerprint, proxy, and cookie control unlocked from day one. |
@@ -105,7 +105,7 @@ With Hollow's Founding Member Pass, every single anti-detect control is unlocked
 ✓ Worker-level signal alignment + native `toString()` function masking
 ✓ Offline-staged & live Netscape/JSON Cookie Studio
 ✓ Reusable Geo Identities + route-locked SOCKS5h/HTTP proxies
-✓ Live CDP Fingerprint Inspector + Built-in AI Agents + 70 MCP tools
+✓ Live CDP Fingerprint Inspector + Built-in AI Agents + 76 MCP tools
 
 Lock in US$9.99/month for as long as your subscription remains active.
 
@@ -178,7 +178,7 @@ WebGL & Hardware Configs        Preset dropdowns only       Blueprints + full cu
 Canvas / Audio / Rects Noise    Opaque toggle               Custom 64-bit seed + Worker masking
 Cookie Onboarding               Manual after launch         Offline-staged + live jar
 Proxy Safety                    Silent fallback risk        Live route lock + Proxy Required
-Automation & API                $99+/mo enterprise tier     AI Agent + 70 MCP tools included
+Automation & API                $99+/mo enterprise tier     AI Agent + 76 MCP tools included
 Monthly Price                   $49 – $149+/mo              Free preview; planned US$9.99/mo
 
 Switch in under 2 minutes: export your existing profiles' `cookies.txt` or JSON jars, drop them onto custom Hollow configs, bind your proxies, and launch.
@@ -230,7 +230,7 @@ Unsubscribe: email support@hollowbrowser.com with the subject "Unsubscribe" (mai
 
 ### Email M2 — AI Builders, Web Scrapers & MCP Power Users
 
-- **Subject:** `Anti-detect configs you can drive via 70 MCP tools`
+- **Subject:** `Anti-detect configs you can drive via 76 MCP tools`
 - **Preheader:** `Spin up custom WebGL/noise/proxy browser configs programmatically via MCP or REST.`
 
 ```text
@@ -246,7 +246,7 @@ Hollow gives your scripts and AI agents full programmatic control over custom an
 • Stage Cookies via API Before Launch
   Push Netscape or JSON cookies to stopped profiles over HTTP or MCP; Hollow hydrates the jar automatically on launch.
 
-• 70 Native MCP Tools + Built-In LLM Agent Loop
+• 76 Native MCP Tools + Built-In LLM Agent Loop
   Connect Claude Code, Cursor, or Codex directly to `hollow-mcp`, or dispatch natural-language tasks to your own local or hosted OpenAI-compatible model.
 
 [ Automate Custom Anti-Detect Profiles → {{cta_url}} ]
@@ -446,14 +446,14 @@ Unsubscribe: email support@hollowbrowser.com with the subject "Unsubscribe" (mai
 
 ### Email O2 — Creator / YouTuber / Affiliate Partner Invite
 
-- **Subject:** `Free lifetime key: Full anti-detect browser + 70 MCP tools`
+- **Subject:** `Free lifetime key: Full anti-detect browser + 76 MCP tools`
 
 ```text
 Hi {{creator_name}},
 
 Big fan of your content on {{recent_topic}}.
 
-We built Hollow—a local-first anti-detect browser (SwiftUI + Rust) where users can customize every per-profile fingerprint vector (UA, Client Hints, WebGL GPU, CPU/RAM, 64-bit Canvas/Audio/ClientRects seeds, Geo Identities, staged cookies, and locked proxies) AND drive those profiles with built-in AI agents or 70 native MCP tools—free in the current developer preview, with unlimited local configs.
+We built Hollow—a local-first anti-detect browser (SwiftUI + Rust) where users can customize every per-profile fingerprint vector (UA, Client Hints, WebGL GPU, CPU/RAM, 64-bit Canvas/Audio/ClientRects seeds, Geo Identities, staged cookies, and locked proxies) AND drive those profiles with built-in AI agents or 76 native MCP tools—free in the current developer preview, with unlimited local configs.
 
 I'd love to send you a complimentary lifetime workspace key to play with, plus a 40% recurring partner link if you ever want to feature it.
 
@@ -513,7 +513,7 @@ We're building the anti-detect browser we always wanted to use ourselves:
 • Unlimited customisable per-profile configs stored locally on your machine
 • Full control over User-Agent, Client Hints, WebGL GPU, CPU/RAM, viewport, and 64-bit Canvas/Audio/ClientRects noise seeds
 • Reusable Geo Identities, route-locked SOCKS5h/HTTP proxies, and offline `cookies.txt` staging
-• Built-in AI browser agents + 70 native MCP tools — free developer preview now; planned US$9.99/month subscription
+• Built-in AI browser agents + 76 native MCP tools — free developer preview now; planned US$9.99/month subscription
 
 Explore the custom config controls here: {{site_url}}#capabilities
 
@@ -618,7 +618,7 @@ INCLUDED IN YOUR PASS
 ✓ Full Hardware & WebGL Studio — Custom UA, Client Hints, GPU, CPU, RAM & Screen
 ✓ 64-Bit Entropy Seeds — Persistent Canvas, Audio, ClientRects & MediaDevices overrides
 ✓ Network, Geo & Cookie Control — Locked SOCKS5h/HTTP proxies, GPS/Timezone presets & offline cookie staging
-✓ AI + 70 MCP Tools — Automate any custom config in plain English or via API
+✓ AI + 76 MCP Tools — Automate any custom config in plain English or via API
 
 NEXT IN YOUR INBOX
 For security, your personal Hollow Access Key and download link arrive in a separate fulfilment email moments after payment confirmation.
@@ -667,7 +667,7 @@ Drag Hollow.app into Applications, paste your Access Key above, and verify the t
 Select a 1-click crowd-blending blueprint (Windows, macOS, Linux, or Android) or customize every parameter individually: User-Agent & Client Hints, WebGL GPU vendor/renderer, CPU cores, RAM, screen dimensions, and a persistent 64-bit Canvas/Audio/ClientRects noise seed.
 
 03 / Bind proxy, geo & cookies — then launch
-Attach a dedicated HTTP or SOCKS5h proxy (with optional Require Proxy lock), pair a city Geo Identity, stage any Netscape `cookies.txt` or JSON session file, and launch into a completely isolated window—or automate via AI & 70 MCP tools.
+Attach a dedicated HTTP or SOCKS5h proxy (with optional Require Proxy lock), pair a city Geo Identity, stage any Netscape `cookies.txt` or JSON session file, and launch into a completely isolated window—or automate via AI & 76 MCP tools.
 
 LOCAL-FIRST SECURITY
 Keep your Access Key private. All of your custom anti-detect configs, cookie jars, and Keychain-encrypted proxy credentials stay strictly on your own disk—Hollow never uploads your profiles to the cloud.

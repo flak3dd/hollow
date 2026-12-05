@@ -14,7 +14,8 @@ HTML control panel, **HollowApp** (`apps/HollowApp`), **HollowWindows**
 `hollow` HTTP CLI — plus `hollow-node`, a headless always-on node with a
 Docker image. Coherent hardware, WebGL, and seeded noise overrides pair with the
 diagnostic consistency validator; adversarial anti-bot bypass guarantees remain
-out of scope. No App Store / TestFlight / notarization product path. See
+out of scope. Public macOS builds are Developer ID signed but not yet
+notarized; there is no App Store / TestFlight path. See
 [Roadmap](#roadmap).
 
 ## What this is
@@ -68,8 +69,11 @@ just bundle debug             # faster local smoke
 open apps/HollowApp/build/Hollow.app
 ```
 
-The bundle is **local/ad-hoc only** (`codesign -`). Gatekeeper may still warn
-on first open. There is no App Store, TestFlight, or notarization product path.
+A local `just bundle` is **ad-hoc signed** (`codesign -`). The public
+`Hollow-macOS.dmg` on hollowbrowser.com is signed with a Developer ID
+certificate but is **not notarized** (no stapled ticket), so Gatekeeper still
+blocks the first open until you choose Open Anyway. A `just notarize` target
+exists; the published DMG has not been through it yet. There is no App Store or TestFlight path.
 
 ### HollowWindows, HollowiOS, HollowKit
 
@@ -549,27 +553,26 @@ Phase 6 remains diagnostic only — the CLI reports; it does not patch or spoof.
 HOLLOW_DATA_DIR=~/.local/share/hollow cargo run -p hollow-api --bin hollow-mcp
 ```
 
-82 tools across two servers. The operator server (`mcp/mod.rs`) registers 70,
-including `list_proxies`, `get_proxy`, `create_proxy`, `update_proxy`,
-`delete_proxy`, `list_identities`, `get_identity`, `create_identity`,
-`update_identity`, `delete_identity`, `list_profiles`,
-`get_profile`, `create_profile`, `update_profile`, `delete_profile`,
-`get_appearance`, `set_appearance`, `launch_profile`, `stop_profile`,
-`list_running`, `fingerprint_profile`, `list_cookies`, `import_cookies`, `delete_cookie`,
-`clear_cookies`, `export_cookies`, `export_profile`, `inspect_archive`,
-`import_archive`, `run_task`, `list_tasks`, `get_task`, `cancel_task`,
-`resume_task`, `get_agent_config`, `set_agent_config`, `test_proxy`,
-`profile_coherence_audit`, `profile_coherence_fix`,
-`profile_coherence_history`, `profile_purge_waf_cookies`, `inspect_cookies`
-and `set_profile_lifecycle` — the 43 names above plus 4 vault-secret, 11
-gateway-session, 8 playbook and 4 fleet-batch tools close out the 70 — and the
-tool surface is introspectable over HTTP at `GET /mcp/tools`.
+**76 MCP tools** — that is the number `hollow-mcp` exposes to Claude Desktop,
+Cursor, Codex or any MCP client. It is counted from the `#[tool]` registrations
+in the operator server (`crates/api/src/mcp/mod.rs`) and pinned by
+`mcp::tests` (`assert_eq!(cat.len(), 76)`). They cover profiles, proxies,
+identities, appearance, launch/stop, fingerprinting, cookies and archives,
+tasks and agent config, coherence audit/fix/history, WAF-cookie purge,
+lifecycle, vault secrets, gateway sessions (observe, act, tabs, network,
+recording, downloads), playbooks (including `compile_task_playbook` and heal
+review), fleet batches, per-profile agent notes, and the metadata-only card
+ledger (`list_card_transactions`, `record_card_transaction`,
+`reset_card_cooldown`). The tool surface is introspectable over HTTP at
+`GET /mcp/tools`.
 
-The worker server (`mcp/worker.rs`) is deliberately restricted to the 12 tools
-an unattended worker needs: `open_session`, `get_session`, `session_observe`,
+The worker server (`mcp/worker.rs`) is not a second catalogue to add on top:
+it is a restricted 14-tool view (10 of them shared with the operator server)
+for an unattended worker: `open_session`, `get_session`, `session_observe`,
 `session_act`, `session_tabs`, `session_watch_network`,
-`session_read_network`, `list_vault_secrets`, `request_autofill`,
-`replay_trace`, `propose_playbook_heal` and `profile_coherence_audit`. It is
+`session_read_network`, `session_downloads`, `list_vault_secrets`,
+`request_autofill`, `request_human`, `replay_trace`, `propose_playbook_heal`
+and `profile_coherence_audit`. It is
 served with `hollow-mcp --mode=worker --profile-id … --session-id …
 --lease-id …`, scoped to the one profile, session and lease it was started
 for.

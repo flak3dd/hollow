@@ -11,7 +11,7 @@
 - **Gallery Order (`5` assets):**
   1. `docs/marketing/social/assets/x-launch-hero-16x9.png` — *Every Signal Agrees — Local-First Anti-Detect Workspace (free developer preview)*
   2. `docs/marketing/social/assets/ig-coherence-square-1x1.png` — *4-Pillar, 10-Gate Coherence Auditor + 1-Click Quick Fix Config*
-  3. `docs/marketing/social/assets/ig-mcp-automation-square-1x1.png` — *70 Native MCP Tools & Autonomous Profile Agents (Claude, Cursor, Ollama)*
+  3. `docs/marketing/social/assets/ig-mcp-automation-square-1x1.png` — *76 Native MCP Tools & Autonomous Profile Agents (Claude, Cursor, Ollama)*
   4. `docs/marketing/social/assets/linkedin-comparison-4x5.png` — *Zero Cloud Tax: Unlimited Local Profiles vs. \$149/mo Capped Suites*
   5. `https://assets.hollowbrowser.com/email/workspace-dark-preview.png` — *Native Rust + SwiftUI Workspace with Named, Color-Coded Windows*
 
@@ -26,7 +26,7 @@
 > - **100% Local-First (Rust + SwiftUI):** Unlimited profiles on your own disk, Keychain-backed `XChaCha20-Poly1305` secret sealing, write-only proxy/vault credentials, and a loopback API hardened against DNS rebinding.
 > - **4-Pillar, 10-Gate Coherence & Hygiene Auditor + One-Click Quick Fix:** Runs offline *and* live over CDP to detect workspace IP collisions, stale cross-IP WAF cookies (`cf_clearance`, `_abck`, `datadome`, `_px3`), geo/timezone drift, and OS ↔ GPU contradictions—with a **Quick Fix Config** button that repairs auto-fixable browser settings in one click.
 > - **Zero-Extension Cookie Studio:** Stage Netscape `cookies.txt` or JSON jars offline on stopped profiles and selectively purge stale WAF clearance tokens without logging out.
-> - **Built-In AI Agents & 70 MCP Tools (`hollow-mcp`):** Drive real isolated profiles from Claude Code, Cursor, Codex, or local Ollama/vLLM models—complete with endpoint health probes, live SSE streaming, completion proofs, human-in-the-loop 2FA pause/resume, and multi-profile Fleet Batches.
+> - **Built-In AI Agents & 76 MCP Tools (`hollow-mcp`):** Drive real isolated profiles from Claude Code, Cursor, Codex, or local Ollama/vLLM models—complete with endpoint health probes, live SSE streaming, completion proofs, human-in-the-loop 2FA pause/resume, and multi-profile Fleet Batches.
 > - **Pricing:** free developer preview now; planned US\$9.99/month, unlimited local profiles, zero cloud tax.
 >
 > Happy to dive deep into the Rust/CDP architecture, coherence scoring formula, or MCP tooling in the comments!
@@ -55,7 +55,7 @@
 ## 3. Reddit Community Posts (Tailored Per Subreddit)
 
 ### 3a. `r/LocalLLaMA`
-- **Title:** `Built a local-first browser workspace with built-in AI agents & 70 MCP tools that works with Ollama / vLLM / LM Studio`
+- **Title:** `Built a local-first browser workspace with built-in AI agents & 76 MCP tools that works with Ollama / vLLM / LM Studio`
 - **Body:**
   > If you've tried running local vision/tool-calling models (Qwen2.5-VL, Llama, etc.) through raw Playwright, you've probably hit two annoyances: sites immediately flag headless Chromium, and opaque `"not JSON"` / 502 errors from local proxies kill runs silently.
   >
@@ -63,7 +63,7 @@
   > - **Model Hub + `/agent/config/health` probe:** Tests your local Ollama/vLLM/LM Studio endpoint upfront and captures HTTP status, `Content-Type`, and body preview right in the live SSE stream if anything breaks.
   > - **Real isolated profiles:** Per-profile User-Agent, WebGL, 64-bit Canvas/Audio noise seeds, staged `cookies.txt`, and locked SOCKS5h proxies.
   > - **Completion Proofs + Human Gates:** Pass JSON/DOM/cookie proofs so smaller local models self-correct before finishing, and pause cleanly on 2FA (`awaiting_human`) so you can approve and resume.
-  > - **70 native MCP tools (`hollow-mcp`)** over stdio.
+  > - **76 native MCP tools (`hollow-mcp`)** over stdio.
   >
   > Happy to share architecture details or test against whatever local inference stack you're running! Link: `https://hollowbrowser.com/#availability`
 
@@ -77,7 +77,7 @@
   > - Inspects Chromium's `Cookies` SQLite DB read-only for storage decoupling, Cookie-Robot timestamp bursts, Windows `v20` ABE cookies, and stale cross-IP WAF clearance cookies (`G5`)
   > - Surgically purges only WAF clearance cookies while preserving authenticated login cookies (`POST /profiles/{id}/cookies/purge-waf`)
   > - Checks 12 static browser/geo/GPU/RAM/screen/entropy hygiene vectors and repairs auto-fixable config contradictions in one click (`POST /profiles/{id}/coherence/fix`)
-  > - Exposes stateful CDP sessions, network tap, Fleet Batches, and 70 MCP tools locally.
+  > - Exposes stateful CDP sessions, network tap, Fleet Batches, and 76 MCP tools locally.
   >
   > Curious what other pre-flight hygiene checks people run before launching Chromium profiles at scale. (`https://hollowbrowser.com`)
 
@@ -105,7 +105,7 @@
   > - 30 real-world hardware/WebGL crowd blueprints (Chrome/Edge 157 & 158) + 64-bit deterministic per-profile noise seeds
   > - 4-pillar, 10-gate Coherence & Hygiene Auditor + Short Audit Report + 1-click Quick Fix Config
   > - Offline `cookies.txt`/JSON staging + surgical WAF clearance token purge
-  > - Built-in autonomous Profile Agents (Ollama/OpenAI-compatible) + 70 MCP tools
+  > - Built-in autonomous Profile Agents (Ollama/OpenAI-compatible) + 76 MCP tools
   >
   > Just opened early access at `https://hollowbrowser.com/#availability`. Happy to answer any questions about building native Rust + SwiftUI desktop apps or pricing against enterprise incumbents!
 
@@ -135,7 +135,7 @@ Stop paying $99–$149/mo for capped cloud browser profiles.
 • **4-Pillar, 10-Gate Coherence & Hygiene Auditor + 1-Click Quick Fix Config**
 • **30 Crowd Blueprints** (Chrome/Edge 157 & 158) + custom WebGL, CPU/RAM & 64-bit noise seeds
 • **Zero-Extension Cookie Studio** (offline staging + surgical WAF clearance purge)
-• **Autonomous Profile Agents & 70 Native MCP Tools** (`hollow-mcp` for Claude Code, Cursor & local LLMs)
+• **Autonomous Profile Agents & 76 Native MCP Tools** (`hollow-mcp` for Claude Code, Cursor & local LLMs)
 
 → Join Early Access: https://hollowbrowser.com/#availability
 ```

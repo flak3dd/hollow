@@ -20,7 +20,7 @@ Hollow is a native Rust + SwiftUI browser workspace where every isolated profile
 • Persistent 64-bit per-profile entropy seeds (Canvas 2D, Web Audio, ClientRects, MediaDevices) across pages, iframes, and Web Workers
 • A 4-pillar, 10-gate **Coherence & Hygiene Auditor** with a one-click **Quick Fix Config** button
 • Offline-staged Netscape `cookies.txt` & JSON jars + selective WAF clearance token purging
-• Built-in autonomous AI agents + **70 native MCP tools** for Claude Code, Cursor, and Codex
+• Built-in autonomous AI agents + **76 native MCP tools** for Claude Code, Cursor, and Codex
 
 Unlimited local profiles. Free developer preview now; planned price **US\$9.99/month**.
 
@@ -66,7 +66,7 @@ Why? Because stock headless Chromium broadcasts automation on every axis: SwiftS
 Hollow takes a different approach: run your AI agents inside **real, coherent, isolated browser profiles**.
 
 What we shipped for AI builders:
-1. **`hollow-mcp` (70 native MCP tools):** Connect Claude Code, Cursor, or Codex over stdio to create profiles, stage cookies, open stateful CDP sessions, inspect network calls, and run workflows.
+1. **`hollow-mcp` (76 native MCP tools):** Connect Claude Code, Cursor, or Codex over stdio to create profiles, stage cookies, open stateful CDP sessions, inspect network calls, and run workflows.
 2. **Bring-Your-Own-Model Agent Loop:** Point Hollow at local Ollama / vLLM / LM Studio or any OpenAI-compatible API, verified upfront by our `/agent/config/health` probe.
 3. **Completion Proofs + Human Gates:** Define deterministic world-truth assertions (`ResultJson`, DOM selectors, cookies, URLs) so agents self-correct—and pause cleanly on 2FA (`awaiting_human`) without killing the browser window.
 
@@ -87,7 +87,7 @@ What's live on day one:
 ⬡ 4-Pillar, 10-Gate Coherence & Hygiene Auditor + 1-click Quick Fix Config
 ⬡ Offline Chromium SQLite forensics & surgical WAF clearance cookie purge
 ⬡ Reusable Geo Identities & route-locked SOCKS5h/HTTP proxies
-⬡ Built-in autonomous Profile Agents, Fleet Batches & 70 MCP tools
+⬡ Built-in autonomous Profile Agents, Fleet Batches & 76 MCP tools
 ⬡ Free developer preview (planned US\$9.99/mo) with unlimited local profiles
 
 If you work in QA geo-testing, multi-profile operations, privacy research, or AI browser automation, I'd love your honest technical feedback today.
@@ -188,4 +188,4 @@ https://hollowbrowser.com/#availability
 - **Slide 4 (Signal 3 — Stale WAF Replay):** `03 · Stale Cross-IP WAF Tokens` — Rotating a proxy while keeping yesterday's `cf_clearance`, `_abck`, or `datadome` leaves stale security cookies tied to the old network. Purge only WAF clearance tokens—keep authenticated login cookies intact.
 - **Slide 5 (Signal 4 — Geo & WebRTC Drift):** `04 · Timezone, Locale & WebRTC Leaks` — A European proxy paired with a US timezone, mismatched `Accept-Language`, or unmasked WebRTC UDP contradicts itself. Bind reusable Geo Identities + `socks5h` remote DNS + `Proxy Required` lock.
 - **Slide 6 (Signal 5 — Extension & Entropy Drift):** `05 · Cookie Extensions & Shared Canvas Hashes` — Third-party cookie extensions mutate your extension footprint, and identical Canvas/Audio hashes link sibling profiles on one Mac. Stage cookies offline via native CDP and assign a persistent 64-bit `noise_seed` per profile.
-- **Slide 7 (CTA):** `Audit All 10 Gates. Fix Configs in 1 Click.` — **Hollow Browser**: Local-first anti-detect workspace + Coherence Auditor + 70 MCP tools. Unlimited local profiles, **free in the developer preview** (planned US\$9.99/mo). → `hollowbrowser.com/#availability`
+- **Slide 7 (CTA):** `Audit All 10 Gates. Fix Configs in 1 Click.` — **Hollow Browser**: Local-first anti-detect workspace + Coherence Auditor + 76 MCP tools. Unlimited local profiles, **free in the developer preview** (planned US\$9.99/mo). → `hollowbrowser.com/#availability`

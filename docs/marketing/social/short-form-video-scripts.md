@@ -32,7 +32,7 @@ Update this table first if the app changes; every script below depends on it.
 | Device presets | **48 featured** (15 macOS · 15 Windows · 3 Linux · 15 Android) + **30 crowd-blending desktop** = 78 unique | `Models.swift:619,1258` |
 | Browser milestones in presets | **Chrome/146** and **Edg/146** | `Models.swift:626+` |
 | Entropy seed | 64-bit `noiseSeed` → Canvas 2D, Web Audio, ClientRects, MediaDevices | `docs/marketing/FEATURE-LIST.md:29` |
-| Trial | **2 days, free, no card, no account** | `TrialManager.swift:37`; `billing.ts:59` |
+| Trial | **7 days, free, no card, no account** | `TrialManager.swift:37`; `billing.ts:59` |
 | Licence model | **One-off licence**, tax-inclusive (`ONE_TIME_UNIT_AMOUNT = 1999`) — *not* monthly | `billing.ts:56-58` |
 | Checkout state | `HOLLOW_SALES_ENABLED: "false"`, `HOLLOW_STRIPE_PRICE_ID: ""` | `website/wrangler.jsonc:62-67` |
 | Local API | `127.0.0.1:8787` | `website/shared/macCopy.ts:17` |
@@ -68,7 +68,7 @@ Update this table first if the app changes; every script below depends on it.
 | Don't say | Why |
 |---|---|
 | "US$9.99/month" / "planned $9.99/mo" | Retired. `billing.ts:51-55` keeps that price ID *only* to recognise legacy subscribers; checkout never falls back to it. The live model is a one-off licence. |
-| "Free developer preview" as a pricing tier | There is no free plan — there is a **2-day card-free trial**, then a licence. |
+| "Free developer preview" as a pricing tier | There is no free plan — there is a **7-day card-free trial**, then a licence. |
 | "$149/mo for 10 profiles" | Not supportable. The site's own comparison table (`macCopy.ts:66-72`) lists competitors at `US$9/mo for 10 profiles`, `€10/mo for 3`, `US$10/mo for 20`, and `US$29/mo`. Argue *per-profile metering and caps*, not an invented number. |
 | "Chrome 157 / 158 blueprints" | Presets ship **Chrome/146** and **Edg/146**. |
 | "68 tools" / "63 tools" | **70**. |
@@ -92,9 +92,9 @@ Update this table first if the app changes; every script below depends on it.
   - *Visual:* `Fingerprint` tab → click **`Run check`** → the 4-pillar readout animates `L1 0.30 · L2 0.20 · L3 0.25 · L4 0.25` → a `VETO` band → click **`Auto-fix (N)`** → band flips to `READY`.
   - *VO:* "Before Chrome even opens, Hollow scores the profile across four pillars and ten deterministic gates — 42 catalogued checks on IP hygiene, transport alignment, browser integrity and storage maturity. One click on Auto-fix repairs what is safely repairable."
 - **30–40s (CTA):**
-  - *Visual:* End slate on `promo-06-refused-launch-gate-cover.png`: `hollowbrowser.com` · `2-day free trial · no card`.
+  - *Visual:* End slate on `promo-06-refused-launch-gate-cover.png`: `hollowbrowser.com` · `7-day free trial · no card`.
   - *VO:* "Two days free, no card, no account. hollowbrowser.com."
-- **Pinned Comment:** `No free plan, no metering — a 2-day card-free trial, then a one-off licence. Unlimited local profiles. → hollowbrowser.com`
+- **Pinned Comment:** `No free plan, no metering — a 7-day card-free trial, then a one-off licence. Unlimited local profiles. → hollowbrowser.com`
 - **Compliance note:** never claim a competitor's exact price. If you need a comparison, quote the numbers already published on `hollowbrowser.com` (`macCopy.ts:66-72`) and say "as listed on their pricing pages".
 
 ---
@@ -111,7 +111,7 @@ Update this table first if the app changes; every script below depends on it.
   - *Visual:* Click **`Auto-fix (N)`**. Banner reads `Quick Fix applied N update(s): score X → Y`. Browser tab updates in place. Band flips `VETO` → `CAUTION` → `READY`.
   - *VO:* "Auto-fix only touches what is safely repairable — it aligns the OS blueprint, normalizes hardware buckets, and re-locks the proxy. Anything it can't fix is listed with the exact check ID so you can fix it yourself."
 - **32–42s (CTA):**
-  - *Visual:* Slate: `hollowbrowser.com` · `2-day free trial`.
+  - *Visual:* Slate: `hollowbrowser.com` · `7-day free trial`.
   - *VO:* "Diagnostic clarity, no guesswork. Two days free at hollowbrowser.com."
 - **Compliance note:** put the **app's own** live numbers on screen. Record a real `GET /profiles/{id}/coherence` → fix → re-score session and let those figures land verbatim, rather than reusing numbers from older cuts or inventing illustrative ones. The band names (`VETO` / `CAUTION` / `READY`), the four pillar weights and the `ready ≥ 75` threshold are all real and safe to state.
 
@@ -124,12 +124,12 @@ Update this table first if the app changes; every script below depends on it.
   - *VO:* "If your agent keeps getting blocked, it's because you handed it headless Chromium and called it a browser."
 - **3–18s (Demo — `hollow-agent-demo.mp4`):**
   - *Visual:* `hollow-mcp` tool list scrolls (**70 tools**). Then: list profiles → launch → observe DOM refs → extract structured JSON inside a proxied profile.
-  - *VO:* "Hollow ships 70 native MCP tools in one stdio server. Claude Code, Cursor or Codex can create a profile, stage cookies offline, lock a SOCKS5h proxy, and drive real headful Chrome over CDP — all on `127.0.0.1:8787`."
+  - *VO:* "Hollow ships 76 native MCP tools in one stdio server. Claude Code, Cursor or Codex can create a profile, stage cookies offline, lock a SOCKS5h proxy, and drive real headful Chrome over CDP — all on `127.0.0.1:8787`."
 - **18–32s (Reliability — proof, not vibes):**
   - *Visual:* `ResultJson` completion proof card + an `awaiting_human` partition card. Cut to `docs/marketing/screenshots/09-autonomous-agent-running.png`.
   - *VO:* "Declarative completion proofs let the agent verify its own work. Human gates let it pause cleanly for 2FA. And a max-step budget stops runaway loops instead of burning your tokens."
 - **32–45s (CTA):**
-  - *Visual:* Slate: `hollowbrowser.com` · `70 MCP tools · 2-day free trial`.
+  - *Visual:* Slate: `hollowbrowser.com` · `76 MCP tools · 7-day free trial`.
   - *VO:* "Local, unlimited profiles, two days free. hollowbrowser.com."
 - **Compliance note:** the tool count is **70**. Earlier cuts said 68 in the title and 63 in the Reels pack — both are wrong.
 
@@ -146,7 +146,7 @@ Update this table first if the app changes; every script below depends on it.
 - **25–40s (CTA):**
   - *Visual:* Slate: `hollowbrowser.com` · `local models run free`.
   - *VO:* "Local models cost nothing per token here. Two days free at hollowbrowser.com."
-- **Compliance note:** say "local models run free", not "the app is free". The app is a paid licence after the 2-day trial.
+- **Compliance note:** say "local models run free", not "the app is free". The app is a paid licence after the 7-day trial.
 
 ---
 

@@ -3,7 +3,7 @@
 > **Cadence:** 1 primary drop/day across X/Twitter + LinkedIn (3×/wk) + Reels/Shorts/TikTok (3×/wk) + Community launches (Weeks 1–3).
 > **Content Pillars:**
 > - **P1 — Product & Coherence Engineering** (10-gate auditor, Quick Fix, 8 hardened identifiers)
-> - **P2 — AI Agents & 70 MCP Tools** (Claude/Cursor/Codex, local LLMs, Fleet Batches, Proofs)
+> - **P2 — AI Agents & 76 MCP Tools** (Claude/Cursor/Codex, local LLMs, Fleet Batches, Proofs)
 > - **P3 — Pricing & Local-First Disruption** (free developer preview now, planned US\$9.99/mo, unlimited local profiles)
 > - **P4 — Operator Workflows & Tutorials** (Staged `cookies.txt`, WAF purge, Geo Identities, SOCKS5h locks)
 
@@ -23,7 +23,7 @@
 
 ---
 
-## Week 2 — AI Agents, 70 MCP Tools & Developer Growth
+## Week 2 — AI Agents, 76 MCP Tools & Developer Growth
 
 | Day | Pillar | Channel(s) | Format & Copy Ref | Visual Asset | CTA |
 | --- | --- | --- | --- | --- | --- |
