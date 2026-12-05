@@ -42,7 +42,7 @@ nonisolated enum PendingAgentActions {
 // The app's copies of these intents run the action. When the system runs the
 // extension's copy instead, it queues the action for the app's next launch.
 
-nonisolated struct ApproveTaskIntent: LiveActivityIntent {
+struct ApproveTaskIntent: LiveActivityIntent {
     static let title: LocalizedStringResource = "Approve agent step"
     static let isDiscoverable = false
 
@@ -57,7 +57,7 @@ nonisolated struct ApproveTaskIntent: LiveActivityIntent {
     }
 }
 
-nonisolated struct AddStepsIntent: LiveActivityIntent {
+struct AddStepsIntent: LiveActivityIntent {
     static let title: LocalizedStringResource = "Give the agent 15 more steps"
     static let isDiscoverable = false
 

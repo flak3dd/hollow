@@ -263,7 +263,7 @@ final class LiveActivities {
 
 // MARK: - Live Activity buttons (app copies run the action)
 
-nonisolated struct ApproveTaskIntent: LiveActivityIntent {
+struct ApproveTaskIntent: LiveActivityIntent {
     static let title: LocalizedStringResource = "Approve agent step"
     static let isDiscoverable = false
 
@@ -279,7 +279,7 @@ nonisolated struct ApproveTaskIntent: LiveActivityIntent {
     }
 }
 
-nonisolated struct AddStepsIntent: LiveActivityIntent {
+struct AddStepsIntent: LiveActivityIntent {
     static let title: LocalizedStringResource = "Give the agent 15 more steps"
     static let isDiscoverable = false
 
