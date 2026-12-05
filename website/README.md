@@ -40,8 +40,11 @@ Purchase and trial events are sent only when the matching Worker values are set.
 | `HOLLOW_GA4_API_SECRET`         | secret            | GA4 Measurement Protocol                                                                                                                                   |
 | `HOLLOW_META_PIXEL_ID`          | public pixel id   | Meta Conversions API. Must be the same pixel as `META_PIXEL_ID` in `shared/seo.ts` (the pixel already on the site) so the browser and server events dedupe |
 | `HOLLOW_META_CAPI_ACCESS_TOKEN` | secret            | Meta Conversions API                                                                                                                                       |
+| `HOLLOW_ANALYTICS_EVENT_SECRET` | secret            | HMAC key for Purchase event ids. When unset, ids are still a SHA-256. The checkout session id is never sent.                                               |
 
-When `checkout.session.completed` provisions a Hollow order, the worker sends Purchase to each configured platform. `event_id` is the Stripe Checkout session id. The value is the session `amount_total` in major units and its currency when Stripe sent both, otherwise US$9.99. The confirmation page fires that Purchase once in the browser (`fbq` `eventID`, and `gtag` when the measurement id is present) so Meta and GA4 can drop the duplicate.
+When `checkout.session.completed` provisions a Hollow order, the worker sends Purchase to each configured platform. `event_id` is `analyticsEventId` (HMAC of the Stripe Checkout session id when `HOLLOW_ANALYTICS_EVENT_SECRET` is set, otherwise SHA-256). The value is the session `amount_total` in major units and its currency when Stripe sent both, otherwise US$9.99. The confirmation page fires that Purchase once in the browser with the same id (`fbq` `eventID`, and `gtag` when the measurement id is present) so Meta and GA4 can drop the duplicate. A script at the top of `<head>` removes `session_id` from `/orders` before the pixel or Google tag records PageView.
+
+Showing the Access Key or opening the Billing Portal from a checkout return also requires the billing email. The session id in the return URL is not enough.
 
 `POST /api/trial/start` sends Meta `StartTrial` and GA4 `start_trial` only the first time a Mac is recorded. The event id is the stored device hash, not the raw device id.
 
