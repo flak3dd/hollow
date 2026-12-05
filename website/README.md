@@ -1,13 +1,19 @@
 # Hollow companion website
 
-A promotional website for Hollow's macOS browser workspace. It uses real, offline-state macOS app captures and a custom orbital hero. The site describes the product as **in early access**.
+The marketing and billing site for Hollow at https://hollowbrowser.com. It uses real macOS app captures and a custom orbital hero. Product numbers come from `shared/productFacts.ts`, and `server/productFacts.test.ts` checks them against the Rust and Swift sources.
+
+## Pages
+
+- `/` home, `/automation`, `/integrations`, `/self-host`, `/download`, `/pricing`, `/antidetect-browser-for-mac` (SEO landing page), `/terms`, `/privacy`, and `/orders` (noindex purchase history).
+- The five product pages render from one data file (`shared/productPages.ts`) through `client/src/pages/ProductPage.tsx`. The same data builds their crawler fallback HTML in `shared/seo.ts`.
 
 ## What the site offers today
 
-- **macOS:** Developer ID signed macOS disk image (`/downloads/Hollow-macOS.dmg`, with `/downloads/Hollow-macOS.zip` also retained in the `hollow-downloads` R2 bucket and routed by `worker/index.ts`), built for Apple silicon.
-- **Windows:** "coming later". The Windows client (`apps/HollowWindows`) can't run the Hollow service yet, so the page offers no Windows download and the worker no longer routes `/downloads/Hollow-Windows-x64.zip` (it returns 404 after the next deploy). The archive itself may still be in R2; removing it is an owner decision.
+- **macOS:** `Hollow-macOS.dmg` (with `Hollow-macOS.zip` also kept in the `hollow-downloads` R2 bucket and routed by `worker/index.ts`), built for Apple silicon. It is signed with a Developer ID certificate but **not notarized** (no stapled ticket, checked 5 December 2026), so the site shows the Open Anyway steps.
+- **Windows:** developer preview. `apps/HollowWindows` is built from source (`scripts/build-windows.ps1 -IncludeRustBinaries`) and in CI; the site offers no Windows download and the worker does not route `/downloads/Hollow-Windows-x64.zip`. Re-add that route only when a release-tested build exists.
+- **iOS:** companion preview. `apps/HollowiOS` pairs with the Mac app or `hollow-node` over an HTTPS tunnel with a scoped `hlw_tok_` token. It is not on the App Store or TestFlight; the site says so.
 - **Early access:** `client/src/components/EarlyAccessForm.tsx` is a name-and-email form, switched off with `EARLY_ACCESS_FORM_ENABLED = false` until a backend for sign-ups is chosen (see the TODO in that file).
-- **Numbers on the page** (MCP tools, blueprints, checks) must match the product. The MCP server currently exposes 76 tools, the hardware catalog ships 48 Chrome 146 blueprints + 30 crowd-blending presets (78 total), the validator emits 53 check ids, and Coherence Audits enforce 4 pillars / 10 gates. The app and worker agree on a 7-day card-free trial.
+- **Numbers on the page** must match the product, and the tests enforce it: `hollow-mcp` exposes **76** MCP tools (the `#[tool]` registrations in `crates/api/src/mcp/mod.rs`; the worker mode is a restricted 14-tool view, not extra tools), the hardware catalog ships 48 Chrome 146 blueprints + 30 crowd-blending presets, the validator emits **53** check ids, Coherence Audits enforce 4 pillars / 10 gates, and the trial is **7 days** with no card in the app, the worker and the copy.
 - Production builds don't include the dev-only `data-loc` source-path attributes (`jsxLocPlugin` runs only in `vite dev`).
 
 ## Development
@@ -18,18 +24,14 @@ Managed assets use the returned `/manus-storage/` paths. The platform resolves t
 
 The website itself uses the genuine Hollow app icon. The Manus project-logo metadata uses an unsigned QuickChart URL that renders a simplified version of its seven-hexagon mark; it depends on that external service and can be replaced with an owner-controlled public HTTPS icon URL in `app.config.ts`.
 
-## Purchase and release boundary
+## Purchase
 
-Purchase is intentionally **unavailable**. The owner has specified a planned subscription of **US$9.99 per month** and an access key after purchase, but subscription checkout and key issuance, delivery and enforcement are not implemented. Release date, distribution, cancellation and other terms remain unconfirmed. The client does not provide an active checkout button. `SALES_RELEASE_READY` is hard-coded to `false` in `server/purchase.ts`, independently of environment configuration.
+Live subscription checkout is **on**. `wrangler.jsonc` sets `HOLLOW_SALES_ENABLED=true`, `HOLLOW_STRIPE_LIVE_MODE=true` and `HOLLOW_BILLING_MODE=subscription`; the worker (`worker/billing.ts`) creates Stripe Checkout sessions at US$9.99 a month with automatic tax, verifies webhooks, mints an Access Key, shows it on the confirmation page and emails it from `access@hollowbrowser.com`, and links to the Stripe Billing Portal. The "Subscribe — US$9.99 / mo" buttons on `/`, `/download` and `/pricing` call `POST /api/billing/checkout` through `client/src/lib/checkout.ts`.
 
-The Stripe test integration is enabled but unclaimed. A managed test webhook was connected to a temporary Cloud Preview and an invalid signature was rejected, but no genuine Stripe event or end-to-end checkout was tested; local development does not itself receive that webhook. The code includes a server-side one-time Checkout-session scaffold, a signature-verified webhook endpoint, a buyer-linked purchase table, a processed-event table, and a private purchase-history view. The webhook records confirmed payments with **fulfilment pending**; it does not deliver a download, access key or entitlement. Checkout is not ready for a real buyer. Subscription checkout, recurring access management and refund-state synchronization are not implemented. The managed webhook does not subscribe to `invoice.paid` or `invoice.payment_failed`, so subscription design must account for that limitation rather than assume those events are received.
+The app's 7-day card-free trial is recorded per device by `POST /api/trial/start` in the `hollow-billing` D1 database, so reinstalling does not restart it.
 
-Before accepting payments, the owner and developer must:
+The older Manus tRPC one-time checkout in `server/purchase.ts` is a separate, unused path: `SALES_RELEASE_READY` stays hard-coded to `false` there. Do not confuse it with the live worker checkout.
 
-1. Confirm the release readiness of Hollow, legal and cancellation terms, distribution and the access-key issuance, delivery, enforcement and rotation method; implement and test fulfilment before any sale.
-2. Implement and test subscription Checkout and recurring entitlement lifecycle, including the managed webhook event limitation; finish the front-end initiation and show accurate terms. Implement refund-state synchronization and validate the Stripe currency's minor-unit rules.
-3. Claim the Stripe sandbox in the website's Integrations settings. When testing resumes, verify the managed test webhook is connected to the current approved Cloud Preview through the supported integration flow; do not manually enter a signing secret.
-4. Run controlled end-to-end test payments, signature checks, duplicate and out-of-order event deliveries, buyer isolation, rejected and cancelled payments, fulfillment, recovery and purchase-history tests. Local unit tests do not replace those checks.
-5. Set a real public origin and confirmed Stripe Price ID through the appropriate protected configuration, review the sales gate in code, configure live Stripe credentials through the owner's Dashboard, and complete the platform's publication and webhook steps. Do not enable sales merely by changing an environment variable.
+Still open (see `TODO.md`): end-to-end tests of the live webhook (duplicate and out-of-order events), refund-state synchronization, and the managed webhook's missing `invoice.paid` / `invoice.payment_failed` subscriptions for renewals.
 
 The existing Hollow production-readiness assessment lists security and distribution blockers that a website or a checkout integration does not resolve. Do not market this revision as production-ready until those gates are addressed.

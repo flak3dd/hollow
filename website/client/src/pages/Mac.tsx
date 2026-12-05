@@ -10,6 +10,7 @@ import {
   MAC_SOURCE_GROUPS,
 } from "@shared/macCopy";
 import { usePageMeta } from "@/usePageMeta";
+import { SiteFooterLinks } from "@/components/SiteChrome";
 
 const logo = "/icon-192.png";
 const downloadHref = "/downloads/Hollow-macOS.dmg";
@@ -58,11 +59,11 @@ export default function Mac() {
             Hollow is an anti-detect browser made for Macs with Apple silicon.
             You get unlimited separate profiles—each with its own device
             settings, proxy, and cookies—plus an optional Hollow Engine browser
-            build, a four-tier AI harness, and 76 MCP tools. Start a 7-day
-            trial with no card, then US$9.99 a month. If you need a free plan,
-            cloud-synced team profiles, or a
-            Windows or Linux app today, compare GoLogin, Octo Browser, Dolphin
-            Anty, and Donut in the <a href="#comparison">table below</a>.
+            build, a four-tier AI harness, and 76 MCP tools. Start a 7-day trial
+            with no card, then US$9.99 a month. If you need a free plan,
+            cloud-synced team profiles, or a Windows or Linux app today, compare
+            GoLogin, Octo Browser, Dolphin Anty, and Donut in the{" "}
+            <a href="#comparison">table below</a>.
           </p>
           <p className="legal-lead">
             Hollow is the Mac app from <Link href="/">hollowbrowser.com</Link>.
@@ -165,12 +166,14 @@ export default function Mac() {
               The app is built for Apple silicon Macs (M1 and newer) running
               macOS 14.0 or later. Device presets include Mac M1–M4 Pro,
               Windows, Linux, and Android setups. Because the installer is Apple
-              silicon only, it will not run on Intel Macs, and a Windows version
-              is not ready yet.
+              silicon only, it will not run on Intel Macs. A Windows client is
+              in developer preview (built from source), and an iOS companion app
+              is in preview; see <Link href="/download">all platforms</Link>.
             </p>
             <p>
-              The current download is ad-hoc signed, so macOS may block the
-              first open. To get started:
+              The current download is signed with an Apple Developer ID
+              certificate but is not yet notarized, so macOS blocks the first
+              open. To get started:
             </p>
             <ol>
               <li>
@@ -349,17 +352,19 @@ export default function Mac() {
           <section id="pricing" className="legal-section">
             <h2>Pricing</h2>
             <p>
-              Start with a 7-day trial, no card required. Then Hollow is
-              US$9.99 a month through Stripe Checkout (plus any local tax
-              calculated at checkout), with unlimited profiles and no per-seat
-              fees. There is no ongoing free plan. Right after payment, you get
-              your Access Key on the confirmation page and by email—just open{" "}
+              Start with a 7-day trial, no card required. Then Hollow is US$9.99
+              a month through Stripe Checkout (plus any local tax calculated at
+              checkout), with unlimited profiles and no per-seat fees. There is
+              no ongoing free plan. Right after payment, you get your Access Key
+              on the confirmation page and by email—just open{" "}
               <code>Hollow.app</code> and sign in with your billing email and
               that key. You can view receipts or cancel anytime in the Stripe
               Billing Portal.
             </p>
             <p>
-              A Windows version is planned for later and is not on sale yet.
+              The Windows client and iOS companion are previews and are not sold
+              separately. See <Link href="/pricing">pricing</Link> for the full
+              details.
             </p>
           </section>
 
@@ -377,8 +382,8 @@ export default function Mac() {
                 fields.
               </li>
               <li>
-                People who want AI tools built into the same browser profiles:
-                a four-tier harness, 76 MCP tools for Claude, Cursor, or Codex,
+                People who want AI tools built into the same browser profiles: a
+                four-tier harness, 76 MCP tools for Claude, Cursor, or Codex,
                 and a local API at <code>127.0.0.1:8787</code>.
               </li>
               <li>
@@ -403,8 +408,9 @@ export default function Mac() {
                 not open on Intel Macs.
               </li>
               <li>
-                Anyone who needs Windows or Linux today—Windows is coming later,
-                with no release date set yet.
+                Anyone who needs a supported Windows or Linux app today—the
+                Windows client is a developer preview built from source, with no
+                release date set yet.
               </li>
               <li>
                 Anyone looking for a guarantee that accounts can never be linked
@@ -460,16 +466,13 @@ export default function Mac() {
               </p>
             </div>
             <div className="footer-links">
-              <Link href="/">Home</Link>
-              <Link href="/antidetect-browser-for-mac">Mac</Link>
               <a href={downloadHref}>Download for macOS</a>
-              <Link href="/terms">Terms of Service</Link>
-              <Link href="/privacy">Privacy Policy</Link>
+              <SiteFooterLinks />
             </div>
           </div>
           <div className="footer-bottom">
             <span>© {new Date().getFullYear()} HOLLOW</span>
-            <span>MACOS DOWNLOAD</span>
+            <span>MACOS · WINDOWS PREVIEW · IOS COMPANION</span>
             <a href="#top">BACK TO TOP ↑</a>
           </div>
         </div>
@@ -495,9 +498,10 @@ function MacHeader() {
             Mac
           </Link>
           <a href="#comparison">Compare</a>
-          <a href="#fingerprint">Fingerprint</a>
-          <a href="#agents">MCP</a>
-          <a href="#questions">FAQ</a>
+          <Link href="/automation">Automation</Link>
+          <Link href="/integrations">Integrations</Link>
+          <Link href="/pricing">Pricing</Link>
+          <Link href="/download">Download</Link>
         </nav>
         <a href={downloadHref} className="header-cta">
           <Download size={15} /> Download for macOS
@@ -525,6 +529,11 @@ function MacHeader() {
           <a href="#fingerprint">Fingerprint</a>
           <a href="#agents">MCP</a>
           <a href="#questions">FAQ</a>
+          <Link href="/automation">Automation</Link>
+          <Link href="/integrations">Integrations</Link>
+          <Link href="/self-host">Self-host</Link>
+          <Link href="/pricing">Pricing</Link>
+          <Link href="/download">All platforms</Link>
           <a href={downloadHref}>Download for macOS</a>
         </nav>
       )}

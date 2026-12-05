@@ -11,8 +11,8 @@ describe("homepage release information", () => {
     createElement(Router, { ssrPath: "/" }, createElement(Home))
   );
 
-  it("offers only the macOS download and labels Windows as coming later", () => {
-    // Only macOS has a build, so there is no platform toggle to pick Windows.
+  it("offers only the macOS download and labels Windows and iOS as previews", () => {
+    // Only macOS has a download; Windows and iOS are previews built from source.
     expect(markup).not.toContain('aria-label="Choose a platform"');
     expect(markup).toContain("Hollow for macOS");
     expect(markup).toContain('href="/downloads/Hollow-macOS.dmg"');
@@ -21,8 +21,15 @@ describe("homepage release information", () => {
     expect(markup).toContain("Download for macOS");
     expect(markup).not.toContain("Download macOS preview");
     expect(markup).toContain("Apple silicon (M1 or later)");
-    expect(markup).toContain("How to open an unsigned app on macOS");
-    expect(markup).toContain("Windows coming later");
+    expect(markup).toContain(
+      "How to open Hollow the first time (not yet notarized)"
+    );
+    expect(markup).not.toContain("unsigned app");
+    expect(markup).toContain("Windows: developer preview, built from source.");
+    expect(markup).toContain("not on the App");
+    expect(markup).toContain("Seven front ends. One local service.");
+    expect(markup).toContain('href="/download"');
+    expect(markup).toContain('href="/integrations"');
     expect(markup).not.toContain("Direct download");
   });
 
@@ -194,5 +201,35 @@ describe("homepage release information", () => {
     expect(privacyMarkup).toContain("Privacy Policy");
     expect(privacyMarkup).toContain("Zero cloud profile harvesting");
     expect(privacyMarkup).toContain("privacy@hollowbrowser.com");
+  });
+});
+
+describe("product pages", () => {
+  it("render each page with honest platform status and a working checkout CTA where needed", async () => {
+    const { default: ProductPage } = await import(
+      "../client/src/pages/ProductPage"
+    );
+    const render = (path: string) =>
+      renderToStaticMarkup(
+        createElement(
+          Router,
+          { ssrPath: path },
+          createElement(ProductPage, { path })
+        )
+      );
+    const download = render("/download");
+    expect(download).toContain("Developer preview");
+    expect(download).toContain("Not on the App Store or TestFlight");
+    expect(download).toContain("not yet notarized");
+    expect(download).not.toContain("Hollow-Windows-x64.zip");
+    expect(download).toContain("Subscribe — US$9.99 / mo");
+
+    const pricing = render("/pricing");
+    expect(pricing).toContain("7 days free. Then US$9.99 a month.");
+    expect(pricing).toContain("Subscribe — US$9.99 / mo");
+
+    expect(render("/integrations")).toContain("76 MCP tools");
+    expect(render("/self-host")).toContain("hollow-node pair");
+    expect(render("/automation")).toContain("A four-tier harness");
   });
 });

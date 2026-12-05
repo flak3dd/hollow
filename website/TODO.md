@@ -1,12 +1,19 @@
 # Hollow website outcomes
 
-- [x] Create a distinctive English-language homepage introducing Hollow, the macOS browser profile and automation app, in the confirmed Midnight Atlas visual direction: deep navy, electric indigo, atmospheric orbital forms and polished editorial layout. Do not make unverified security guarantees.
-- [x] Explain the app’s verified browser-profile, geo-identity, proxy and automation capabilities accurately, with clear release-status qualifications and no claims of guaranteed anonymity or bot-detection evasion.
-- [x] Emphasise Hollow’s anti-detect-oriented browser profile controls, including custom user agents, configurable fingerprint signals and cookie management; distinguish diagnostic checks from guaranteed evasion and describe only supported cookie operations.
-- [x] Change the homepage hero label to “COMPLETE ANTI-DETECT BROWSER with AI INTEGRATION FOR AUTOMATION”.
-- [x] Provide a product gallery using genuine, clearly labelled Hollow application screenshots and responsive layouts for desktop, tablet and mobile visitors.
-- [x] Build a purchase section displaying only confirmed pricing, billing and availability details; keep purchase visibly unavailable until product, price, fulfilment and release details are confirmed. Do not invent terms or accept real payments prematurely.
-- [x] Add an accessible Windows option alongside macOS to the promotional website, clearly qualify Windows availability and feature status, and identify screenshots as macOS captures. Display the planned US$9.99 monthly subscription and planned access-key delivery without implying checkout, delivery or either release is ready. Controls use native buttons and selected-state semantics; interactive keyboard and screen-reader checks remain open below.
-- [ ] Prepare Stripe-backed recurring checkout for activation only after release, fulfilment, cancellation and other terms are confirmed, with server-side session creation, verified webhooks and safe subscription status handling. The sandbox and one-time-payment scaffold exist; subscription lifecycle, a frontend checkout action, key issuance and delivery, and end-to-end testing remain open. The managed webhook does not subscribe to invoice payment events; the design must account for that limitation.
-- [ ] Provide durable, buyer-linked purchase and entitlement records and idempotent webhook processing; show a purchase history to authenticated buyers without granting access from unverified return parameters. Buyer-linked pending-fulfilment records, a history view and event deduplication are implemented; entitlement delivery and live webhook/idempotency tests remain open.
-- [ ] Provide responsive navigation, accessible controls and readable, search-friendly page content, with meaningful homepage content in initial HTML and appropriate metadata. Responsive code, semantic controls and initial HTML are present; interactive keyboard, VoiceOver, contrast and real-device testing remain open.
+Status as of 5 December 2026. Goals are written to match what ships; see `README.md` for the facts behind them.
+
+- [x] A distinctive homepage in the Midnight Atlas visual direction (deep navy, electric indigo, orbital forms, editorial layout) that introduces Hollow without unverified security guarantees.
+- [x] Lead with what can be verified: the hero is "Separate browser profiles you can actually verify." No "undetectable", guaranteed-anonymity, or guaranteed-evasion claims anywhere on the site; diagnostic checks are described as diagnostics.
+- [x] Explain the shipped browser-profile, geo-identity, proxy, cookie, and fingerprint controls accurately, describing only supported cookie operations.
+- [x] Product numbers come from one place (`shared/productFacts.ts`: 76 MCP tools, 53 validator checks, 48 + 30 presets, 7-day trial) and are tested against the Rust and Swift sources.
+- [x] Pages for automation (four-tier harness, steering, team runs, batches, schedules, approval gates), integrations (MCP, local API, CLI, models, tunnels), self-hosting (`hollow-node`, Docker), download (per-platform status), and pricing.
+- [x] Product gallery uses genuine, clearly labelled Hollow macOS screenshots; the unreferenced AI-generated image was removed from `client/public`.
+- [x] Windows and iOS are on the site with honest status: Windows is a developer preview built from source with no download; the iOS companion pairs over an HTTPS tunnel and is not on the App Store or TestFlight. Neither is sold separately.
+- [x] The macOS download is described as Developer ID signed but not yet notarized, with the Open Anyway steps.
+- [x] Live Stripe subscription checkout at US$9.99 a month with automatic tax, Access Key on the confirmation page and by email, Billing Portal cancellation, and a 7-day card-free trial recorded per device.
+- [ ] Live webhook end-to-end tests: duplicate and out-of-order deliveries, buyer isolation, rejected and cancelled payments, recovery. The managed webhook does not subscribe to `invoice.paid` / `invoice.payment_failed`, so renewal handling must not assume those events.
+- [ ] Refund-state synchronization from Stripe to licences.
+- [ ] Notarize the public DMG (`just notarize`) and then drop the Open Anyway steps.
+- [ ] New captures for the harness, team runs, MCP installer, `hollow-node status`, iOS pairing, and the Windows preview (the old media mirror `~/hollow-marketing-media-2026-11-28/` is not on disk).
+- [ ] Interactive keyboard, VoiceOver, contrast, and real-device testing.
+- [ ] Remove the unused Manus tRPC/OAuth server scaffolding once the Cloudflare worker owns every route.

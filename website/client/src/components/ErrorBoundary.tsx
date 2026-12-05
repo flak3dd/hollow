@@ -48,7 +48,7 @@ class ErrorBoundary extends Component<Props, State> {
                 Reload page
               </button>
               <a className="nf-hint" href="/">
-                hollow — browser profile control for macOS &amp; Windows
+                hollow — browser profile control for macOS (Windows preview)
               </a>
             </div>
           </main>

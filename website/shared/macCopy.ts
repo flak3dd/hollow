@@ -18,11 +18,11 @@ export const MAC_FAQS: readonly { q: string; a: string }[] = [
   },
   {
     q: "How do I download and open Hollow on macOS?",
-    a: "Download `Hollow-macOS.dmg` from the Hollow homepage, open it, and drag `Hollow.app` into Applications. The installer is signed with an Apple Developer ID certificate. Open the app and sign in with your billing email and Access Key.",
+    a: "Download `Hollow-macOS.dmg` from the Hollow homepage, open it, and drag `Hollow.app` into Applications. The installer is signed with an Apple Developer ID certificate but is not yet notarized, so the first time, Control-click Hollow.app and choose Open (or use Open Anyway in System Settings → Privacy & Security). Open the app and sign in with your billing email and Access Key.",
   },
   {
     q: "Is there a Windows version? Does Hollow run on Intel Macs?",
-    a: "A Windows version is planned for later, so there is no Windows download today. The current Mac app is Apple silicon only and will not run on Intel Macs.",
+    a: "The Windows client (WPF, Windows 10/11) is a developer preview you build from source, so there is no Windows download or sale yet. An iOS companion that pairs over an HTTPS tunnel is also in preview and is not on the App Store or TestFlight. The current Mac app is Apple silicon only and will not run on Intel Macs.",
   },
   {
     q: "Does Hollow guarantee anonymity, or that accounts will not be linked?",

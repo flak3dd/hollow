@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { HOME_PAGE } from "@shared/seo";
 import { usePageMeta } from "@/usePageMeta";
+import { useCheckout } from "@/lib/checkout";
+import { SiteFooterLinks } from "@/components/SiteChrome";
+import { PRODUCT_FACTS } from "@shared/productFacts";
 import {
   Activity,
   Archive,
@@ -40,8 +43,10 @@ const emblemBg = "/manus-storage/hollow-emblem-bg.webp";
 const midpageOrbit = "/hollow-midpage-orbit.webp";
 
 // Only builds that open on the stated platform are offered for download.
-// macOS: ad-hoc signed Apple silicon build; requires email + Access Key sign-in after install.
-// Windows: not available yet, so there is deliberately no download link.
+// macOS: Developer ID signed (not yet notarized) Apple silicon build; 7-day
+// trial, then email + Access Key sign-in.
+// Windows: developer preview built from source, so there is deliberately no
+// download link. iOS: companion built with Xcode; not on the App Store.
 const DOWNLOADS = {
   macOS: {
     href: "/downloads/Hollow-macOS.dmg",
@@ -54,10 +59,10 @@ const DOWNLOADS = {
   Windows: {
     href: null,
     filename: null,
-    label: "Windows: coming later",
+    label: "Windows: developer preview",
     subtitle:
-      "The Windows app isn’t out yet, so there is nothing to download for Windows today.",
-    packageLabel: "Not available yet",
+      "The Windows client is a developer preview you build from source, so there is no Windows download here yet.",
+    packageLabel: "Build from source",
   },
 } as const;
 
@@ -655,7 +660,7 @@ const capabilityGroups = [
 const faqs = [
   {
     q: "Which Macs are supported?",
-    a: "Hollow runs on Macs with Apple silicon (M1, M2, M3, M4, or newer) running macOS 14 or later. Intel Macs aren't supported, and a Windows version is planned for later.",
+    a: "Hollow runs on Macs with Apple silicon (M1, M2, M3, M4, or newer) running macOS 14 or later. Intel Macs aren't supported. A Windows client is in developer preview (built from source), and an iOS companion app is in preview.",
   },
   {
     q: "What stays on my Mac vs. what goes online?",
@@ -676,6 +681,10 @@ const faqs = [
   {
     q: "Does Hollow promise I will not be detected?",
     a: "No. Hollow keeps profiles separate and shows a 53-check coherence audit so you can see mismatches before you open a site. It does not guarantee anonymity, and it does not promise that another website will fail to link accounts. The Mac page states that limit in full.",
+  },
+  {
+    q: "Is there a Windows or iPhone app?",
+    a: "Both are previews. The Windows client (WPF, Windows 10/11) drives the same local service and is built from source; there is no Windows download or sale yet. The iOS companion pairs with your Mac or a headless node by QR code and connects over an HTTPS tunnel with a scoped token, so you can watch agent runs and approve actions. It is not on the App Store or TestFlight.",
   },
   {
     q: "Are the screenshots on this site from the real app?",
@@ -710,11 +719,11 @@ function Header({
           <a href="#inside" onClick={() => onSelectTourMode("workspace")}>
             Workspace
           </a>
-          <a href="#automation" onClick={() => onSelectStudioTab("demos")}>
-            Automation
-          </a>
-          <a href="#capabilities">Specs</a>
-          <Link href="/antidetect-browser-for-mac">Mac</Link>
+          <Link href="/automation">Automation</Link>
+          <Link href="/integrations">Integrations</Link>
+          <Link href="/self-host">Self-host</Link>
+          <Link href="/pricing">Pricing</Link>
+          <Link href="/download">Download</Link>
         </nav>
         <a href="#availability" className="header-cta">
           Get Hollow <ArrowUpRight size={15} />
@@ -746,9 +755,14 @@ function Header({
             Profile settings
           </a>
           <a href="#automation" onClick={() => onSelectStudioTab("demos")}>
-            Automation
+            Live demos
           </a>
           <a href="#capabilities">Specs</a>
+          <Link href="/automation">Automation</Link>
+          <Link href="/integrations">Integrations</Link>
+          <Link href="/self-host">Self-host</Link>
+          <Link href="/pricing">Pricing</Link>
+          <Link href="/download">Download</Link>
           <Link href="/antidetect-browser-for-mac">Mac</Link>
           <a href="#availability">
             Get Hollow <ArrowUpRight size={16} />
@@ -1683,7 +1697,9 @@ function UnifiedAutomationStudio({
                 onClick={() => onTabChange("mcp")}
               >
                 <span>MCP &amp; API</span>
-                <span className="info-mode-count">70</span>
+                <span className="info-mode-count">
+                  {PRODUCT_FACTS.mcpTools}
+                </span>
               </button>
             </div>
 
@@ -1749,7 +1765,7 @@ function UnifiedAutomationStudio({
                   className="info-switch-link"
                   onClick={() => onTabChange("mcp")}
                 >
-                  Inspect MCP &amp; API (70)
+                  Inspect MCP &amp; API ({PRODUCT_FACTS.mcpTools})
                   <ChevronRight size={13} aria-hidden="true" />
                 </button>
               </div>
@@ -1914,57 +1930,98 @@ function AgentSpotlights() {
   );
 }
 
+const SURFACES: readonly {
+  name: string;
+  status: string;
+  text: string;
+  href: string;
+}[] = [
+  {
+    name: "macOS app",
+    status: "Available",
+    text: "The native SwiftUI workspace. Apple silicon, macOS 14 or later.",
+    href: "/download",
+  },
+  {
+    name: "Agents & harness",
+    status: "In the app",
+    text: "Playbook, Grok, Claude/Codex/OpenCode, then your own model. Steer, pause, or take over.",
+    href: "/automation",
+  },
+  {
+    name: `MCP · ${PRODUCT_FACTS.mcpTools} tools`,
+    status: "In the app",
+    text: "hollow-mcp for Claude Desktop, Cursor, and Codex, plus a scoped worker mode.",
+    href: "/integrations",
+  },
+  {
+    name: "Local API & CLI",
+    status: "In the app",
+    text: `Loopback HTTP API on ${PRODUCT_FACTS.loopbackApi}, a control panel, and the hollow CLI.`,
+    href: "/integrations",
+  },
+  {
+    name: "Headless node & Docker",
+    status: "From source",
+    text: "hollow-node with schedules, watchers, an HTTPS tunnel, and companion pairing.",
+    href: "/self-host",
+  },
+  {
+    name: "Windows client",
+    status: "Developer preview",
+    text: "Native WPF for Windows 10/11 over the same API. Built from source.",
+    href: "/download",
+  },
+  {
+    name: "iOS companion",
+    status: "Preview",
+    text: "Pair by QR code, watch runs, and approve actions over an HTTPS tunnel.",
+    href: "/download",
+  },
+];
+
+function Surfaces() {
+  return (
+    <section
+      className="surfaces"
+      id="surfaces"
+      aria-labelledby="surfaces-title"
+    >
+      <div className="section-wrap">
+        <div className="surfaces-head">
+          <span className="eyebrow">
+            <span className="eyebrow-dot" /> ONE SERVICE, EVERY SURFACE
+          </span>
+          <h2 id="surfaces-title">Seven front ends. One local service.</h2>
+          <p>
+            The app, the CLI, MCP clients, agents, a headless node, and the
+            Windows and iOS previews all drive the same service on your machine.
+            Each status below is the real release status.
+          </p>
+        </div>
+        <div className="surfaces-grid">
+          {SURFACES.map(surface => (
+            <Link
+              key={surface.name}
+              href={surface.href}
+              className="surface-card"
+            >
+              <span className="surface-status">{surface.status}</span>
+              <h3>{surface.name}</h3>
+              <p>{surface.text}</p>
+            </Link>
+          ))}
+        </div>
+      </div>
+    </section>
+  );
+}
+
 function Availability() {
   // Only macOS has a build, so the card shows macOS and notes Windows rather
   // than offering a toggle for a platform with nothing to download.
   const selected = DOWNLOADS.macOS;
-  const [checkoutBusy, setCheckoutBusy] = useState(false);
-  const [checkoutError, setCheckoutError] = useState<string | null>(null);
-
-  async function startCheckout() {
-    if (checkoutBusy) return;
-    setCheckoutBusy(true);
-    setCheckoutError(null);
-    try {
-      const win = window as unknown as {
-        dataLayer?: Array<Record<string, unknown>>;
-        fbq?: (...args: unknown[]) => void;
-      };
-      win.dataLayer?.push({
-        event: "hollow_begin_checkout",
-        currency: "USD",
-        value: 9.99,
-      });
-      win.fbq?.("track", "InitiateCheckout", {
-        currency: "USD",
-        value: 9.99,
-      });
-
-      const response = await fetch("/api/billing/checkout", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({}),
-      });
-      const payload = (await response.json().catch(() => ({}))) as {
-        url?: string;
-        error?: string;
-      };
-      if (!response.ok || !payload.url) {
-        setCheckoutError(
-          payload.error ||
-            "Checkout is temporarily unavailable. Please try again shortly."
-        );
-        return;
-      }
-      window.location.assign(payload.url);
-    } catch {
-      setCheckoutError(
-        "Could not reach checkout right now. Check your connection and try again."
-      );
-    } finally {
-      setCheckoutBusy(false);
-    }
-  }
+  const checkout = useCheckout();
 
   return (
     <section id="availability" className="availability band-light">
@@ -1980,13 +2037,17 @@ function Availability() {
           </h2>
           <p>
             Everything runs locally on your Mac—no cloud profile limits, no
-            per-seat tiers, and no extra charge per profile. Subscribe to get
-            your Access Key right away, then download Hollow.app and sign in.
+            per-seat tiers, and no extra charge per profile. Start with a 7-day
+            trial, no card. Subscribe when you're ready to get your Access Key
+            right away.
           </p>
           <div className="availability-links">
-            <a className="text-link bright" href="#questions">
-              Read the details <ArrowUpRight size={16} />
-            </a>
+            <Link className="text-link bright" href="/pricing">
+              Pricing details <ArrowUpRight size={16} />
+            </Link>
+            <Link className="text-link bright" href="/download">
+              All platforms <ArrowUpRight size={16} />
+            </Link>
             <Link
               className="text-link bright"
               href="/antidetect-browser-for-mac"
@@ -2027,11 +2088,11 @@ function Availability() {
           <button
             type="button"
             className="button primary purchase-download"
-            onClick={startCheckout}
-            disabled={checkoutBusy}
+            onClick={checkout.start}
+            disabled={checkout.busy}
           >
             <span>
-              {checkoutBusy
+              {checkout.busy
                 ? "Opening Stripe Checkout…"
                 : "Subscribe — US$9.99 / mo"}
             </span>
@@ -2045,9 +2106,9 @@ function Availability() {
             <span>{DOWNLOADS.macOS.label}</span>
             <Download size={17} />
           </a>
-          {checkoutError ? (
+          {checkout.error ? (
             <p className="purchase-checkout-error" role="alert">
-              {checkoutError}
+              {checkout.error}
             </p>
           ) : null}
           <p className="purchase-note">
@@ -2055,7 +2116,9 @@ function Availability() {
             calculated automatically at checkout; cancel anytime.
           </p>
           <details className="gatekeeper-steps" id="open-unsigned">
-            <summary>How to open an unsigned app on macOS</summary>
+            <summary>
+              How to open Hollow the first time (not yet notarized)
+            </summary>
             <ol>
               {GATEKEEPER_STEPS.map(step => (
                 <li key={step}>{step}</li>
@@ -2063,7 +2126,10 @@ function Availability() {
             </ol>
           </details>
           <p className="purchase-unavailable" role="note">
-            Windows coming later. {DOWNLOADS.Windows.subtitle}
+            Windows: developer preview, built from source. iPhone and iPad:
+            companion preview that pairs over an HTTPS tunnel, not on the App
+            Store or TestFlight. Neither is sold separately.{" "}
+            <Link href="/download">Platform details</Link>
           </p>
           {EARLY_ACCESS_FORM_ENABLED ? (
             <EarlyAccessForm
@@ -2155,7 +2221,8 @@ function Home() {
                 >
                   How to open it
                 </a>{" "}
-                <span className="note-separator" /> Windows coming later
+                <span className="note-separator" />{" "}
+                <Link href="/download">Windows &amp; iOS previews</Link>
               </div>
             </div>
           </div>
@@ -2174,6 +2241,7 @@ function Home() {
             </span>
           </div>
         </div>
+        <Surfaces />
         <AgentSpotlights />
         <div
           className="midpage-stage"
@@ -2268,7 +2336,9 @@ function Home() {
           <div className="footer-top">
             <div>
               <Brand />
-              <p>Separate browser profiles and AI tools for your Mac.</p>
+              <p>
+                Separate browser profiles and AI tools, on your own machine.
+              </p>
             </div>
             <div className="footer-links">
               <a href="#inside" onClick={() => setTourMode("workspace")}>
@@ -2283,16 +2353,13 @@ function Home() {
               <a href="#automation" onClick={() => setStudioTab("demos")}>
                 Automation
               </a>
-              <Link href="/antidetect-browser-for-mac">Mac</Link>
               <a href="#availability">Availability</a>
-              <Link href="/orders">Purchase history</Link>
-              <Link href="/terms">Terms of Service</Link>
-              <Link href="/privacy">Privacy Policy</Link>
+              <SiteFooterLinks />
             </div>
           </div>
           <div className="footer-bottom">
             <span>© {new Date().getFullYear()} HOLLOW</span>
-            <span>MACOS · WINDOWS COMING LATER</span>
+            <span>MACOS · WINDOWS PREVIEW · IOS COMPANION</span>
             <a href="#top">BACK TO TOP ↑</a>
           </div>
         </div>
