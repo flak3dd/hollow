@@ -1749,7 +1749,10 @@ impl Service {
             .map_err(ApiError::from)
     }
 
-    pub async fn prune_mailbox_done_older_than(&self, cutoff_rfc3339: &str) -> Result<(), ApiError> {
+    pub async fn prune_mailbox_done_older_than(
+        &self,
+        cutoff_rfc3339: &str,
+    ) -> Result<(), ApiError> {
         let conn = self.conn.lock().await;
         hollow_store::CompanionMailboxStore::new(&conn)
             .prune_done_older_than(cutoff_rfc3339)
@@ -1873,37 +1876,6 @@ impl Service {
             .map_err(ApiError::from)
     }
 
-    pub async fn list_recipes(&self) -> Result<Vec<hollow_store::StoredRecipe>, ApiError> {
-        let conn = self.conn.lock().await;
-        hollow_store::RecipeStore::new(&conn)
-            .list()
-            .map_err(ApiError::from)
-    }
-
-    pub async fn upsert_recipe(&self, row: &hollow_store::StoredRecipe) -> Result<(), ApiError> {
-        let conn = self.conn.lock().await;
-        hollow_store::RecipeStore::new(&conn)
-            .upsert(row)
-            .map_err(ApiError::from)
-    }
-
-    pub async fn get_recipe(
-        &self,
-        id: &str,
-    ) -> Result<Option<hollow_store::StoredRecipe>, ApiError> {
-        let conn = self.conn.lock().await;
-        hollow_store::RecipeStore::new(&conn)
-            .get(id)
-            .map_err(ApiError::from)
-    }
-
-    pub async fn delete_recipe(&self, id: &str) -> Result<bool, ApiError> {
-        let conn = self.conn.lock().await;
-        hollow_store::RecipeStore::new(&conn)
-            .delete(id)
-            .map_err(ApiError::from)
-    }
-
     pub async fn log_activity(&self, row: &hollow_store::StoredActivity) -> Result<(), ApiError> {
         let conn = self.conn.lock().await;
         hollow_store::ActivityStore::new(&conn)
@@ -1920,28 +1892,6 @@ impl Service {
         let conn = self.conn.lock().await;
         hollow_store::ActivityStore::new(&conn)
             .list(limit, source, profile_id)
-            .map_err(ApiError::from)
-    }
-
-    pub async fn enqueue_task_command(
-        &self,
-        task_id: &str,
-        command: &str,
-        payload_json: Option<&str>,
-    ) -> Result<hollow_store::StoredTaskCommand, ApiError> {
-        let conn = self.conn.lock().await;
-        hollow_store::TaskCommandStore::new(&conn)
-            .enqueue(task_id, command, payload_json)
-            .map_err(ApiError::from)
-    }
-
-    pub async fn take_task_commands(
-        &self,
-        task_id: &str,
-    ) -> Result<Vec<hollow_store::StoredTaskCommand>, ApiError> {
-        let conn = self.conn.lock().await;
-        hollow_store::TaskCommandStore::new(&conn)
-            .take_pending(task_id)
             .map_err(ApiError::from)
     }
 
@@ -2311,34 +2261,6 @@ impl Service {
             .map_err(ApiError::from)
     }
 
-    fn active_memory_account_id(&self) -> String {
-        let mut raw_acct = hollow_store::DEFAULT_MEMORY_ACCOUNT_ID.to_string();
-        if let Some(acct) = self
-            .appearance
-            .path()
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .and_then(|root| std::fs::read_to_string(root.join("memory_env.json")).ok())
-            .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
-            .and_then(|val| {
-                val.get("account_id")
-                    .and_then(|v| v.as_str())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string)
-            })
-        {
-            raw_acct = acct;
-        }
-        if let Ok(env_acct) = std::env::var("HOLLOW_MEMORY_ACCOUNT_ID") {
-            let t = env_acct.trim();
-            if !t.is_empty() {
-                raw_acct = t.to_string();
-            }
-        }
-        crate::agent_memory::AgentMemoryCoordinator::sanitize_account_id(&raw_acct)
-    }
-
     // ---- Zero-Knowledge Cloud Vault helpers ----
 
     pub fn seal_local_secret(&self, aad: &str, plaintext: &str) -> Result<String, ApiError> {
@@ -2445,31 +2367,6 @@ impl Service {
             Vec::new()
         };
 
-        let agent_memories = if scopes.agent_memories {
-            let m_store = hollow_store::AgentMemoryStore::new(&conn);
-            let active_acct = self.active_memory_account_id();
-            let mut out = m_store
-                .export_for_account(&active_acct)
-                .map_err(ApiError::from)?;
-            let mut seen_ids: std::collections::HashSet<String> =
-                out.iter().map(|r| r.id.clone()).collect();
-            for fallback in [hollow_store::DEFAULT_MEMORY_ACCOUNT_ID, "default"] {
-                if active_acct != fallback {
-                    let extra = m_store
-                        .export_for_account(fallback)
-                        .map_err(ApiError::from)?;
-                    for row in extra {
-                        if seen_ids.insert(row.id.clone()) {
-                            out.push(row);
-                        }
-                    }
-                }
-            }
-            out
-        } else {
-            Vec::new()
-        };
-
         Ok(crate::cloud_sync::CloudVaultPayload {
             schema_version: 2,
             exported_at: hollow_store::now_rfc3339(),
@@ -2481,7 +2378,7 @@ impl Service {
             workspaces,
             origin_trust,
             schedules,
-            agent_memories,
+            agent_memories: Vec::new(),
             staged_cookies,
         })
     }
@@ -2564,31 +2461,6 @@ impl Service {
             }
         }
 
-        if scopes.agent_memories && !bundle.agent_memories.is_empty() {
-            let m_store = hollow_store::AgentMemoryStore::new(&conn);
-            let fallback_acct = self.active_memory_account_id();
-            let mut by_account: std::collections::BTreeMap<
-                String,
-                Vec<hollow_store::StoredAgentMemoryRow>,
-            > = std::collections::BTreeMap::new();
-            for row in &bundle.agent_memories {
-                let acct = {
-                    let t = row.account_id.trim();
-                    if t.is_empty() {
-                        fallback_acct.clone()
-                    } else {
-                        crate::agent_memory::AgentMemoryCoordinator::sanitize_account_id(t)
-                    }
-                };
-                by_account.entry(acct).or_default().push(row.clone());
-            }
-            let mut total_merged = 0usize;
-            for (acct, rows) in by_account {
-                total_merged += m_store.merge_remote(&acct, &rows).map_err(ApiError::from)?;
-            }
-            counts.agent_memories = total_merged;
-        }
-
         if scopes.clean_cookies {
             let c_store = CookieStagingStore::with_secrets(&conn, &self.secrets);
             for jar in bundle.staged_cookies {
@@ -2610,438 +2482,6 @@ impl Service {
 
         Ok(counts)
     }
-
-    // ---- continuous-learning agent memory store ----
-
-    pub async fn upsert_agent_memory(
-        &self,
-        row: &hollow_store::StoredAgentMemoryRow,
-    ) -> Result<hollow_store::StoredAgentMemoryRow, ApiError> {
-        let conn = self.conn.lock().await;
-        hollow_store::AgentMemoryStore::new(&conn)
-            .upsert(row)
-            .map_err(ApiError::from)
-    }
-
-    pub async fn list_agent_memories(
-        &self,
-        account_id: &str,
-        profile_id: Option<&ProfileId>,
-        origin: Option<&str>,
-        kind: Option<hollow_store::AgentMemoryKind>,
-        query: Option<&str>,
-        limit: usize,
-    ) -> Result<Vec<hollow_store::StoredAgentMemoryRow>, ApiError> {
-        let conn = self.conn.lock().await;
-        hollow_store::AgentMemoryStore::new(&conn)
-            .list(account_id, profile_id, origin, kind, query, limit)
-            .map_err(ApiError::from)
-    }
-
-    pub async fn recall_agent_memories_for_step(
-        &self,
-        account_id: &str,
-        profile_id: &ProfileId,
-        current_origin: Option<&str>,
-        task_text: &str,
-        limit: usize,
-    ) -> Result<Vec<hollow_store::StoredAgentMemoryRow>, ApiError> {
-        let conn = self.conn.lock().await;
-        hollow_store::AgentMemoryStore::new(&conn)
-            .recall_for_step(account_id, profile_id, current_origin, task_text, limit)
-            .map_err(ApiError::from)
-    }
-
-    pub async fn mark_agent_memories_recalled(&self, ids: &[String]) -> Result<(), ApiError> {
-        let conn = self.conn.lock().await;
-        hollow_store::AgentMemoryStore::new(&conn)
-            .mark_recalled(ids)
-            .map_err(ApiError::from)
-    }
-
-    pub async fn record_agent_memory_outcome(
-        &self,
-        ids: &[String],
-        succeeded: bool,
-        steps_taken: u32,
-    ) -> Result<(), ApiError> {
-        let conn = self.conn.lock().await;
-        hollow_store::AgentMemoryStore::new(&conn)
-            .record_outcome_for_recalled(ids, succeeded, steps_taken)
-            .map_err(ApiError::from)
-    }
-
-    pub async fn agent_memory_stats(
-        &self,
-        account_id: &str,
-    ) -> Result<hollow_store::AgentMemoryStats, ApiError> {
-        let conn = self.conn.lock().await;
-        hollow_store::AgentMemoryStore::new(&conn)
-            .stats(account_id)
-            .map_err(ApiError::from)
-    }
-
-    pub async fn delete_agent_memory(&self, account_id: &str, id: &str) -> Result<bool, ApiError> {
-        let conn = self.conn.lock().await;
-        hollow_store::AgentMemoryStore::new(&conn)
-            .delete(account_id, id)
-            .map_err(ApiError::from)
-    }
-
-    pub async fn clear_agent_memories(
-        &self,
-        account_id: &str,
-        origin: Option<&str>,
-    ) -> Result<usize, ApiError> {
-        let conn = self.conn.lock().await;
-        hollow_store::AgentMemoryStore::new(&conn)
-            .clear(account_id, origin)
-            .map_err(ApiError::from)
-    }
-
-    pub async fn export_agent_memories_for_account(
-        &self,
-        account_id: &str,
-    ) -> Result<Vec<hollow_store::StoredAgentMemoryRow>, ApiError> {
-        let conn = self.conn.lock().await;
-        hollow_store::AgentMemoryStore::new(&conn)
-            .export_for_account(account_id)
-            .map_err(ApiError::from)
-    }
-
-    pub async fn merge_remote_agent_memories(
-        &self,
-        account_id: &str,
-        rows: &[hollow_store::StoredAgentMemoryRow],
-    ) -> Result<usize, ApiError> {
-        let conn = self.conn.lock().await;
-        hollow_store::AgentMemoryStore::new(&conn)
-            .merge_remote(account_id, rows)
-            .map_err(ApiError::from)
-    }
-
-    // ---- v17 cognitive, autonomy, proactive, checkpoint & orchestration stores ----
-
-    pub async fn record_episodic_log(
-        &self,
-        input: &hollow_store::EpisodicLogInput,
-    ) -> Result<hollow_store::StoredEpisodicLog, ApiError> {
-        let conn = self.conn.lock().await;
-        hollow_store::EpisodicMemoryStore::new(&conn)
-            .record(input)
-            .map_err(ApiError::from)
-    }
-
-    pub async fn list_episodic_logs(
-        &self,
-        account_id: &str,
-        unconsolidated_only: bool,
-        limit: usize,
-    ) -> Result<Vec<hollow_store::StoredEpisodicLog>, ApiError> {
-        let conn = self.conn.lock().await;
-        hollow_store::EpisodicMemoryStore::new(&conn)
-            .list(account_id, unconsolidated_only, limit)
-            .map_err(ApiError::from)
-    }
-
-    pub async fn three_tier_memory_stats(
-        &self,
-        account_id: &str,
-    ) -> Result<hollow_store::ThreeTierMemoryStats, ApiError> {
-        let conn = self.conn.lock().await;
-        hollow_store::EpisodicMemoryStore::new(&conn)
-            .tier_stats(account_id)
-            .map_err(ApiError::from)
-    }
-
-    pub async fn consolidate_memory_sleep(
-        &self,
-        account_id: &str,
-        retention_limit: usize,
-    ) -> Result<hollow_store::SleepConsolidationReport, ApiError> {
-        let conn = self.conn.lock().await;
-        hollow_store::EpisodicMemoryStore::new(&conn)
-            .consolidate_sleep(account_id, retention_limit)
-            .map_err(ApiError::from)
-    }
-
-    pub async fn upsert_agent_skill(
-        &self,
-        input: &hollow_store::SkillInput,
-    ) -> Result<hollow_store::StoredSkill, ApiError> {
-        let conn = self.conn.lock().await;
-        hollow_store::SkillStore::new(&conn)
-            .upsert(input)
-            .map_err(ApiError::from)
-    }
-
-    pub async fn get_agent_skill(
-        &self,
-        id: &str,
-    ) -> Result<Option<hollow_store::StoredSkill>, ApiError> {
-        let conn = self.conn.lock().await;
-        hollow_store::SkillStore::new(&conn)
-            .get(id)
-            .map_err(ApiError::from)
-    }
-
-    pub async fn list_agent_skills(&self) -> Result<Vec<hollow_store::StoredSkill>, ApiError> {
-        let conn = self.conn.lock().await;
-        hollow_store::SkillStore::new(&conn)
-            .list()
-            .map_err(ApiError::from)
-    }
-
-    pub async fn delete_agent_skill(&self, id: &str) -> Result<bool, ApiError> {
-        let conn = self.conn.lock().await;
-        hollow_store::SkillStore::new(&conn)
-            .delete(id)
-            .map_err(ApiError::from)
-    }
-
-    pub async fn match_agent_skills(
-        &self,
-        origin: Option<&str>,
-        goal: &str,
-        limit: usize,
-    ) -> Result<Vec<hollow_store::StoredSkill>, ApiError> {
-        let conn = self.conn.lock().await;
-        hollow_store::SkillStore::new(&conn)
-            .match_for_task(origin, goal, limit)
-            .map_err(ApiError::from)
-    }
-
-    pub async fn record_agent_skill_outcome(
-        &self,
-        id: &str,
-        succeeded: bool,
-    ) -> Result<Option<hollow_store::StoredSkill>, ApiError> {
-        let conn = self.conn.lock().await;
-        hollow_store::SkillStore::new(&conn)
-            .record_outcome(id, succeeded)
-            .map_err(ApiError::from)
-    }
-
-    pub async fn prune_decayed_agent_skills(&self, threshold: f64) -> Result<usize, ApiError> {
-        let conn = self.conn.lock().await;
-        hollow_store::SkillStore::new(&conn)
-            .prune_decayed(threshold)
-            .map_err(ApiError::from)
-    }
-
-    pub async fn upsert_task_checkpoint(
-        &self,
-        cp: &hollow_store::StoredTaskCheckpoint,
-    ) -> Result<(), ApiError> {
-        let conn = self.conn.lock().await;
-        hollow_store::CheckpointStore::new(&conn)
-            .upsert(cp)
-            .map_err(ApiError::from)
-    }
-
-    pub async fn get_task_checkpoint(
-        &self,
-        task_id: &str,
-    ) -> Result<Option<hollow_store::StoredTaskCheckpoint>, ApiError> {
-        let conn = self.conn.lock().await;
-        hollow_store::CheckpointStore::new(&conn)
-            .get(task_id)
-            .map_err(ApiError::from)
-    }
-
-    pub async fn list_resumable_task_checkpoints(
-        &self,
-        profile_id: Option<&ProfileId>,
-        limit: usize,
-    ) -> Result<Vec<hollow_store::StoredTaskCheckpoint>, ApiError> {
-        let conn = self.conn.lock().await;
-        hollow_store::CheckpointStore::new(&conn)
-            .list_resumable(profile_id, limit)
-            .map_err(ApiError::from)
-    }
-
-    pub async fn upsert_proactive_trigger(
-        &self,
-        input: &hollow_store::EventTriggerInput,
-    ) -> Result<hollow_store::StoredEventTrigger, ApiError> {
-        let conn = self.conn.lock().await;
-        hollow_store::ProactiveStore::new(&conn)
-            .upsert_trigger(input)
-            .map_err(ApiError::from)
-    }
-
-    pub async fn get_proactive_trigger(
-        &self,
-        id: &str,
-    ) -> Result<Option<hollow_store::StoredEventTrigger>, ApiError> {
-        let conn = self.conn.lock().await;
-        hollow_store::ProactiveStore::new(&conn)
-            .get_trigger(id)
-            .map_err(ApiError::from)
-    }
-
-    pub async fn list_proactive_triggers(
-        &self,
-        enabled_only: bool,
-    ) -> Result<Vec<hollow_store::StoredEventTrigger>, ApiError> {
-        let conn = self.conn.lock().await;
-        hollow_store::ProactiveStore::new(&conn)
-            .list_triggers(enabled_only)
-            .map_err(ApiError::from)
-    }
-
-    pub async fn delete_proactive_trigger(&self, id: &str) -> Result<bool, ApiError> {
-        let conn = self.conn.lock().await;
-        hollow_store::ProactiveStore::new(&conn)
-            .delete_trigger(id)
-            .map_err(ApiError::from)
-    }
-
-    pub async fn record_proactive_trigger_observation(
-        &self,
-        id: &str,
-        observed_hash: &str,
-    ) -> Result<(), ApiError> {
-        let conn = self.conn.lock().await;
-        hollow_store::ProactiveStore::new(&conn)
-            .record_trigger_observation(id, observed_hash)
-            .map_err(ApiError::from)
-    }
-
-    pub async fn record_proactive_trigger_fired(
-        &self,
-        id: &str,
-        observed_hash: Option<&str>,
-    ) -> Result<(), ApiError> {
-        let conn = self.conn.lock().await;
-        hollow_store::ProactiveStore::new(&conn)
-            .record_trigger_fired(id, observed_hash)
-            .map_err(ApiError::from)
-    }
-
-    pub async fn get_initiative_budget(
-        &self,
-        date_utc: &str,
-    ) -> Result<hollow_store::InitiativeBudgetSnapshot, ApiError> {
-        let conn = self.conn.lock().await;
-        hollow_store::ProactiveStore::new(&conn)
-            .get_daily_budget(date_utc)
-            .map_err(ApiError::from)
-    }
-
-    pub async fn set_daily_initiative_cap(
-        &self,
-        date_utc: &str,
-        cap: u32,
-    ) -> Result<hollow_store::InitiativeBudgetSnapshot, ApiError> {
-        let conn = self.conn.lock().await;
-        hollow_store::ProactiveStore::new(&conn)
-            .set_daily_cap(date_utc, cap)
-            .map_err(ApiError::from)
-    }
-
-    pub async fn try_acquire_initiative(
-        &self,
-        date_utc: &str,
-    ) -> Result<hollow_store::InitiativeAcquireOutcome, ApiError> {
-        let conn = self.conn.lock().await;
-        hollow_store::ProactiveStore::new(&conn)
-            .try_acquire_initiative(date_utc)
-            .map_err(ApiError::from)
-    }
-
-    pub async fn upsert_orchestration_run(
-        &self,
-        run: &hollow_store::StoredOrchestrationRun,
-    ) -> Result<(), ApiError> {
-        let conn = self.conn.lock().await;
-        hollow_store::OrchestrationStore::new(&conn)
-            .upsert_run(run)
-            .map_err(ApiError::from)
-    }
-
-    pub async fn get_orchestration_run(
-        &self,
-        id: &str,
-    ) -> Result<Option<hollow_store::StoredOrchestrationRun>, ApiError> {
-        let conn = self.conn.lock().await;
-        hollow_store::OrchestrationStore::new(&conn)
-            .get_run(id)
-            .map_err(ApiError::from)
-    }
-
-    pub async fn list_orchestration_runs(
-        &self,
-        limit: usize,
-    ) -> Result<Vec<hollow_store::StoredOrchestrationRun>, ApiError> {
-        let conn = self.conn.lock().await;
-        hollow_store::OrchestrationStore::new(&conn)
-            .list_runs(limit)
-            .map_err(ApiError::from)
-    }
-
-    pub async fn delete_orchestration_run(&self, id: &str) -> Result<bool, ApiError> {
-        let conn = self.conn.lock().await;
-        hollow_store::OrchestrationStore::new(&conn)
-            .delete_run(id)
-            .map_err(ApiError::from)
-    }
-
-    pub async fn put_orchestration_blackboard(
-        &self,
-        run_id: &str,
-        key: &str,
-        value: serde_json::Value,
-        author_role: hollow_store::WorkerRole,
-        confidence: f64,
-        expected_fencing_token: Option<u64>,
-    ) -> Result<hollow_store::BlackboardWriteOutcome, ApiError> {
-        let conn = self.conn.lock().await;
-        hollow_store::OrchestrationStore::new(&conn)
-            .put_blackboard(
-                run_id,
-                key,
-                value,
-                author_role,
-                confidence,
-                expected_fencing_token,
-            )
-            .map_err(ApiError::from)
-    }
-
-    pub async fn list_orchestration_blackboard(
-        &self,
-        run_id: &str,
-    ) -> Result<Vec<hollow_store::BlackboardEntry>, ApiError> {
-        let conn = self.conn.lock().await;
-        hollow_store::OrchestrationStore::new(&conn)
-            .list_blackboard(run_id)
-            .map_err(ApiError::from)
-    }
-
-    pub async fn append_orchestration_message(
-        &self,
-        run_id: &str,
-        from_role: hollow_store::WorkerRole,
-        to_role: hollow_store::WorkerRole,
-        subtask_id: Option<&str>,
-        artifact: &hollow_store::TypedWorkerArtifact,
-    ) -> Result<hollow_store::WorkerMessageRow, ApiError> {
-        let conn = self.conn.lock().await;
-        hollow_store::OrchestrationStore::new(&conn)
-            .append_message(run_id, from_role, to_role, subtask_id, artifact)
-            .map_err(ApiError::from)
-    }
-
-    pub async fn list_orchestration_messages(
-        &self,
-        run_id: &str,
-    ) -> Result<Vec<hollow_store::WorkerMessageRow>, ApiError> {
-        let conn = self.conn.lock().await;
-        hollow_store::OrchestrationStore::new(&conn)
-            .list_messages(run_id)
-            .map_err(ApiError::from)
-    }
 }
 
 #[cfg(test)]
@@ -3052,7 +2492,7 @@ mod slice2_tests {
     use super::*;
 
     #[tokio::test]
-    async fn single_origin_trust_delete_lifecycle_gate_and_cloud_memory_accounts_work() {
+    async fn single_origin_trust_delete_and_lifecycle_gate_work() {
         let dir = std::env::temp_dir().join(format!("hollow-svc-slice2-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let secrets = Arc::new(SecretBox::new(&hollow_store::MasterKey::from_bytes(
@@ -3063,7 +2503,6 @@ mod slice2_tests {
         let svc = Service::new(conn, secrets.clone(), app);
 
         let prof = svc.create_profile("trust-test".into()).await.unwrap();
-        // Quarantined is allowed to launch unless require_coherence_ready is set.
         assert!(svc.enforce_launch_lifecycle_gate(&prof).is_ok());
 
         let cooled = svc
@@ -3092,7 +2531,6 @@ mod slice2_tests {
             409
         );
 
-        // Single-origin trust deletion removes only the specified origin.
         svc.record_origin_clean_run(&prof.id, "https://alpha.example/login")
             .await
             .unwrap();
@@ -3113,57 +2551,6 @@ mod slice2_tests {
         assert_eq!(remaining.len(), 1);
         assert_eq!(remaining[0].origin, "https://beta.example");
 
-        // Cloud Vault export/import preserves non-default memory_env.json account_id.
-        std::fs::write(
-            dir.join("memory_env.json"),
-            r#"{"account_id":"team-alpha","endpoint_url":"https://memory.hollowbrowser.com"}"#,
-        )
-        .unwrap();
-        svc.upsert_agent_memory(&hollow_store::StoredAgentMemoryRow {
-            id: String::new(),
-            account_id: "team-alpha".into(),
-            profile_id: None,
-            origin: "https://beta.example".into(),
-            kind: hollow_store::AgentMemoryKind::FastPath,
-            trigger_keywords: "dashboard".into(),
-            title: "Fast-path dashboard".into(),
-            content: "Click Metrics tab".into(),
-            confidence: 0.9,
-            recall_count: 1,
-            success_count: 1,
-            fail_count: 0,
-            avg_steps_to_complete: Some(2.0),
-            source_task_id: None,
-            created_at: String::new(),
-            updated_at: String::new(),
-            last_recalled_at: None,
-        })
-        .await
-        .unwrap();
-
-        let scopes = crate::cloud_sync::CloudSyncScopes::default();
-        let exported = svc.export_cloud_vault_bundle(&scopes).await.unwrap();
-        assert_eq!(exported.agent_memories.len(), 1);
-        assert_eq!(exported.agent_memories[0].account_id, "team-alpha");
-
-        let dir2 =
-            std::env::temp_dir().join(format!("hollow-svc2-slice2-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir2).unwrap();
-        let conn2 = hollow_store::open_in_memory(&secrets).unwrap();
-        let svc2 = Service::new(conn2, secrets, Arc::new(Appearance::load(&dir2)));
-        let counts = svc2
-            .import_cloud_vault_bundle(exported, &scopes)
-            .await
-            .unwrap();
-        assert_eq!(counts.agent_memories, 1);
-        let imported_rows = svc2
-            .list_agent_memories("team-alpha", None, None, None, None, 50)
-            .await
-            .unwrap();
-        assert_eq!(imported_rows.len(), 1);
-        assert_eq!(imported_rows[0].account_id, "team-alpha");
-
         let _ = std::fs::remove_dir_all(&dir);
-        let _ = std::fs::remove_dir_all(&dir2);
     }
 }

@@ -17,6 +17,7 @@ use crate::auth;
 pub struct ApiForward {
     base: String,
     token: String,
+    lease_id: Option<String>,
     http: reqwest::Client,
 }
 
@@ -49,6 +50,7 @@ impl ApiForward {
         let client = Self {
             base: format!("http://127.0.0.1:{port}"),
             token,
+            lease_id: None,
             http,
         };
         // Health requires the token (it sits behind the same admit layer).
@@ -62,6 +64,31 @@ impl ApiForward {
             Ok(resp) if resp.status().is_success() => Some(client),
             _ => None,
         }
+    }
+
+    /// Constructs a stateless loopback forwarder from `HOLLOW_API_URL` and `HOLLOW_API_TOKEN`
+    /// for Seatbelt-confined `hollow-mcp --mode=worker` children (zero filesystem/DB reads).
+    pub fn from_worker_env(lease_id: Option<String>) -> Result<Self, String> {
+        let base = std::env::var("HOLLOW_API_URL")
+            .map(|s| s.trim().trim_end_matches('/').to_string())
+            .map_err(|_| "HOLLOW_API_URL must be set for hollow-mcp --mode=worker".to_string())?;
+        let token = std::env::var("HOLLOW_API_TOKEN")
+            .map(|s| s.trim().to_string())
+            .map_err(|_| "HOLLOW_API_TOKEN must be set for hollow-mcp --mode=worker".to_string())?;
+        if base.is_empty() || token.is_empty() {
+            return Err("HOLLOW_API_URL and HOLLOW_API_TOKEN must be non-empty".into());
+        }
+        let http = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(60))
+            .build()
+            .map_err(|e| format!("http client init failed: {e}"))?;
+        Ok(Self {
+            base,
+            token,
+            lease_id: lease_id.filter(|s| !s.trim().is_empty()),
+            http,
+        })
     }
 
     pub async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T, ForwardError> {
@@ -133,6 +160,9 @@ impl ApiForward {
         };
         let mut req = http.request(verb, &url);
         req = req.header("Authorization", format!("Bearer {}", self.token));
+        if let Some(ref lease) = self.lease_id {
+            req = req.header("X-Hollow-Lease-Id", lease);
+        }
         if let Some(body) = body {
             req = req.json(body);
         }

@@ -40,8 +40,8 @@ pub struct WorkspaceSnapshotView {
     pub playbooks: Vec<PlaybookView>,
     pub schedules: Vec<ScheduleView>,
     pub batches: Vec<BatchView>,
-    pub triggers: Vec<hollow_store::StoredEventTrigger>,
-    pub orchestrations: Vec<hollow_store::StoredOrchestrationRun>,
+    pub triggers: Vec<serde_json::Value>,
+    pub orchestrations: Vec<serde_json::Value>,
     pub pending_approvals: Vec<PendingFillApprovalView>,
 }
 
@@ -219,16 +219,8 @@ impl CompanionSyncCoordinator {
         } else {
             agents.batches().list().await.unwrap_or_default()
         };
-        let triggers = if restricted {
-            Vec::new()
-        } else {
-            service.list_proactive_triggers(false).await.unwrap_or_default()
-        };
-        let orchestrations = if restricted {
-            Vec::new()
-        } else {
-            service.list_orchestration_runs(30).await.unwrap_or_default()
-        };
+        let triggers: Vec<serde_json::Value> = Vec::new();
+        let orchestrations: Vec<serde_json::Value> = Vec::new();
         let pending_approvals = autofill
             .list_pending()
             .into_iter()
@@ -447,10 +439,7 @@ async fn authorize_queued_payload(
                 return Err("token lacks `run_tasks` scope".into());
             }
             if restricted {
-                let task = agents
-                    .get(task_id)
-                    .await
-                    .map_err(|e| e.to_string())?;
+                let task = agents.get(task_id).await.map_err(|e| e.to_string())?;
                 check_profile(&task.profile_id)?;
             }
         }
@@ -501,8 +490,8 @@ async fn execute_single_payload(
                     );
                 }
             }
-            let spec: ProfileSpec = serde_json::from_value(patch)
-                .map_err(|e| format!("invalid profile patch: {e}"))?;
+            let spec: ProfileSpec =
+                serde_json::from_value(patch).map_err(|e| format!("invalid profile patch: {e}"))?;
             launcher
                 .ensure_profile_route_mutable(&existing, &spec)
                 .await
@@ -538,7 +527,7 @@ async fn execute_single_payload(
             let res = crate::playbooks::execute_playbook(
                 service,
                 launcher,
-                agents,
+                agents.harness(),
                 profile_id,
                 &playbook_id,
                 request,
@@ -550,7 +539,7 @@ async fn execute_single_payload(
         QueuedActionPayload::CreateBatch { spec } => {
             let view = agents
                 .batches()
-                .start(agents.clone(), spec)
+                .start(agents.harness().clone(), spec)
                 .await
                 .map_err(|e| e.sentence())?;
             serde_json::to_value(view).map_err(|e| e.to_string())
@@ -568,7 +557,13 @@ async fn execute_single_payload(
                 "cancel" => agents.cancel(&task_id).await.map_err(|e| e.to_string())?,
                 "pause" => agents.pause(&task_id).await.map_err(|e| e.to_string())?,
                 "resume" => agents
-                    .resume(&task_id, ResumeTaskRequest { operator_note: note })
+                    .resume(
+                        &task_id,
+                        ResumeTaskRequest {
+                            operator_note: note,
+                            ..Default::default()
+                        },
+                    )
                     .await
                     .map_err(|e| e.to_string())?,
                 "nudge" | "message" => {

@@ -8,8 +8,8 @@
 //  timestamp) is cached under the app's data root for offline grace checks.
 //
 
+import CryptoKit
 import Foundation
-import Security
 
 /// Non-secret license session metadata cached under `<dataRoot>/license-session.json`.
 struct LicenseSession: Codable, Equatable, Sendable {
@@ -66,58 +66,76 @@ enum LicenseError: LocalizedError, Equatable, Sendable {
     }
 }
 
-/// Stores the Hollow Access Key exclusively in macOS Keychain.
+/// Hardware-bound AES-256-GCM sealed storage for the Hollow Access Key
+/// (`<dataRoot>/license-key.sealed`, `0600` owner-only permissions).
+///
+/// Replaces legacy macOS `SecItem` (`login.keychain-db`), which triggers
+/// repeated modal `securityd` password prompts across rebuilds and updates of
+/// unprovisioned desktop builds, while keeping the Access Key encrypted at rest
+/// and bound to this Mac's `IOPlatformUUID`.
 enum LicenseKeychain {
-    private static let service = "dev.hollow.app.license"
-    private static let account = "access-key"
+    private static let fileName = "license-key.sealed"
+    private static let hkdfSalt = Data("dev.hollow.app.license.v2".utf8)
+    private static let aeadAAD = Data("license-key.sealed/v2".utf8)
 
-    static func load() -> String? {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne,
-        ]
-        var result: AnyObject?
-        let status = SecItemCopyMatching(query as CFDictionary, &result)
-        guard status == errSecSuccess, let data = result as? Data else { return nil }
-        return String(data: data, encoding: .utf8)
+    private static func sealedFileURL(in dataRoot: URL) -> URL {
+        dataRoot.appending(path: fileName)
+    }
+
+    private static func deriveKey() -> SymmetricKey {
+        let hw = DeviceIdentity.platformUUID() ?? "hollow-local-mac-fallback"
+        let ikm = SymmetricKey(data: Data("hollow-license-ikm-v2:\(hw)".utf8))
+        return HKDF<SHA256>.deriveKey(
+            inputKeyMaterial: ikm,
+            salt: hkdfSalt,
+            info: Data("access-key".utf8),
+            outputByteCount: 32
+        )
+    }
+
+    static func load(in dataRoot: URL = ServerController.defaultDataRoot()) -> String? {
+        let url = sealedFileURL(in: dataRoot)
+        guard let combined = try? Data(contentsOf: url), !combined.isEmpty else {
+            return nil
+        }
+        guard let box = try? AES.GCM.SealedBox(combined: combined),
+              let plain = try? AES.GCM.open(box, using: deriveKey(), authenticating: aeadAAD),
+              let key = String(data: plain, encoding: .utf8)?
+                .trimmingCharacters(in: .whitespacesAndNewlines),
+              !key.isEmpty else {
+            return nil
+        }
+        return key
     }
 
     @discardableResult
-    static func save(_ key: String) -> Bool {
+    static func save(_ key: String, in dataRoot: URL = ServerController.defaultDataRoot()) -> Bool {
         let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty {
-            delete()
+            delete(in: dataRoot)
             return true
         }
-        guard let data = trimmed.data(using: .utf8) else { return false }
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-        ]
-        let attributes: [String: Any] = [
-            kSecValueData as String: data,
-            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
-        ]
-        if SecItemUpdate(query as CFDictionary, attributes as CFDictionary) == errSecSuccess {
-            return true
+        guard let plain = trimmed.data(using: .utf8),
+              let box = try? AES.GCM.seal(plain, using: deriveKey(), authenticating: aeadAAD),
+              let combined = box.combined else {
+            return false
         }
-        var addQuery = query
-        addQuery[kSecValueData as String] = data
-        addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-        return SecItemAdd(addQuery as CFDictionary, nil) == errSecSuccess
+        do {
+            try FileManager.default.createDirectory(at: dataRoot, withIntermediateDirectories: true)
+            let url = sealedFileURL(in: dataRoot)
+            try combined.write(to: url, options: .atomic)
+            try? FileManager.default.setAttributes(
+                [.posixPermissions: 0o600],
+                ofItemAtPath: url.path
+            )
+            return true
+        } catch {
+            return false
+        }
     }
 
-    static func delete() {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-        ]
-        SecItemDelete(query as CFDictionary)
+    static func delete(in dataRoot: URL = ServerController.defaultDataRoot()) {
+        try? FileManager.default.removeItem(at: sealedFileURL(in: dataRoot))
     }
 }
 

@@ -65,7 +65,7 @@ struct CompanionPairingSheet: View {
 
                     Text(res.baseUrl)
                         .font(Typo.mono)
-                        .foregroundStyle(res.baseUrl.hasPrefix("https://") ? Palette.live : Palette.textDim)
+                        .foregroundStyle(res.baseUrl.hasPrefix("https://") ? Palette.liveInk : Palette.textDim)
                         .textSelection(.enabled)
 
                     if let nid = res.nodeId {
@@ -138,7 +138,7 @@ struct CompanionPairingSheet: View {
                     if let errorMessage {
                         Text(errorMessage)
                             .font(Typo.small)
-                            .foregroundStyle(Palette.failed)
+                            .foregroundStyle(Palette.failedInk)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
@@ -188,7 +188,7 @@ struct CompanionPairingSheet: View {
                 HStack(spacing: 8) {
                     Image(systemName: "iphone")
                         .font(.system(size: 12))
-                        .foregroundStyle(Palette.accent)
+                        .foregroundStyle(Palette.accentInk)
                     Text(tok.name.replacingOccurrences(of: "ios-companion:", with: ""))
                         .font(Typo.small)
                         .foregroundStyle(Palette.text)
@@ -222,7 +222,7 @@ struct CompanionPairingSheet: View {
                 if let url = status?.publicUrl, status?.active == true {
                     Text("HTTPS Tunnel Live (CA-Trusted TLS)")
                         .font(Typo.small.weight(.semibold))
-                        .foregroundStyle(Palette.live)
+                        .foregroundStyle(Palette.liveInk)
                     Text(url)
                         .font(Typo.mono)
                         .foregroundStyle(Palette.text)

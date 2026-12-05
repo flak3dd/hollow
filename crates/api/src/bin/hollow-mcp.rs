@@ -28,6 +28,49 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn".into()))
         .init();
 
+    let mut mode = "operator".to_string();
+    let mut worker_profile_id: Option<String> = None;
+    let mut worker_session_id: Option<String> = None;
+    let mut worker_lease_id: Option<String> = None;
+
+    let mut argv = std::env::args().skip(1);
+    while let Some(arg) = argv.next() {
+        if let Some(v) = arg.strip_prefix("--mode=") {
+            mode = v.to_string();
+        } else if arg == "--mode" {
+            mode = argv.next().unwrap_or_default();
+        } else if let Some(v) = arg.strip_prefix("--profile-id=") {
+            worker_profile_id = Some(v.to_string());
+        } else if arg == "--profile-id" {
+            worker_profile_id = argv.next();
+        } else if let Some(v) = arg.strip_prefix("--session-id=") {
+            worker_session_id = Some(v.to_string());
+        } else if arg == "--session-id" {
+            worker_session_id = argv.next();
+        } else if let Some(v) = arg.strip_prefix("--lease-id=") {
+            worker_lease_id = Some(v.to_string());
+        } else if arg == "--lease-id" {
+            worker_lease_id = argv.next();
+        }
+    }
+
+    if mode == "worker" {
+        let raw_pid = worker_profile_id
+            .ok_or("--profile-id=<uuid> is required when running hollow-mcp --mode=worker")?;
+        let pid = raw_pid
+            .parse::<uuid::Uuid>()
+            .map(hollow_core::ProfileId::from_uuid)
+            .map_err(|_| format!("invalid --profile-id {raw_pid:?}"))?;
+        let api = hollow_api::mcp_forward::ApiForward::from_worker_env(worker_lease_id.clone())?;
+        let scope = mcp::WorkerScope {
+            profile_id: pid,
+            default_session_id: worker_session_id.filter(|s| !s.trim().is_empty()),
+            lease_id: worker_lease_id.filter(|s| !s.trim().is_empty()),
+        };
+        mcp::serve_worker_stdio(scope, api).await?;
+        return Ok(());
+    }
+
     let data_root = std::env::var_os("HOLLOW_DATA_DIR")
         .map(std::path::PathBuf::from)
         .ok_or("HOLLOW_DATA_DIR must point at the Hollow data directory")?;

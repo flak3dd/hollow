@@ -284,6 +284,13 @@ async fn a_task_started_without_waiting_can_be_polled_and_cancelled() {
         test_runner(svc.clone(), test_launcher()),
     );
     let id = blocked_profile(&t).await;
+    t.set_agent_config(Parameters(crate::agent::AgentConfigInput {
+        base_url: Some("http://127.0.0.1:9/v1".into()),
+        model: Some("unused".into()),
+        ..Default::default()
+    }))
+    .await
+    .unwrap();
 
     let out = t.run_task(Parameters(run_args(&id, false))).await.unwrap();
     let body = text_of(out);

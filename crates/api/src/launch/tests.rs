@@ -685,3 +685,55 @@ fn hollow_profile_engine_resolves_marked_fork_and_pins_native_kind() {
         hollow_gateway::OverrideMode::Native
     );
 }
+
+#[test]
+fn vendored_auto_prefers_unpinned_hollow_and_stock_forces_injected_fallback() {
+    let r = root("phase4-auto-and-stock");
+    let stock_dir = r.join("engines").join("154.0.8037.57");
+    std::fs::create_dir_all(&stock_dir).unwrap();
+    let stock_bin = stock_dir.join("chrome");
+    std::fs::write(&stock_bin, "#!/bin/sh\n").unwrap();
+
+    let hollow_dir = r.join("engines").join("146.0.7680.31-hollow.1");
+    std::fs::create_dir_all(&hollow_dir).unwrap();
+    let hollow_bin = hollow_dir.join("chrome");
+    std::fs::write(&hollow_bin, "#!/bin/sh\n").unwrap();
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for bin in [&stock_bin, &hollow_bin] {
+            std::fs::set_permissions(bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+    std::fs::write(
+        hollow_dir.join(hollow_profile::HOLLOW_ENGINE_MARKER),
+        r#"{"fork":"hollow.1","spec_schema":1,"chromium":"146.0.7680.31"}"#,
+    )
+    .unwrap();
+
+    let l = Launcher::new(&r);
+
+    // Unpinned + ProfileEngine::Vendored -> auto-uses installed Hollow fork natively.
+    let auto_engine = l
+        .resolve_engine_for(hollow_core::ProfileEngine::Vendored, true)
+        .unwrap();
+    assert_eq!(auto_engine.kind, hollow_profile::EngineKind::Hollow);
+    assert_eq!(auto_engine.binary, hollow_bin);
+
+    // Even when pinned globally to Hollow, ProfileEngine::Stock forces stock CDP engine.
+    std::fs::write(
+        r.join("engines").join("current"),
+        "146.0.7680.31-hollow.1\n",
+    )
+    .unwrap();
+    let stock_engine = l
+        .resolve_engine_for(hollow_core::ProfileEngine::Stock, true)
+        .unwrap();
+    assert_eq!(stock_engine.kind, hollow_profile::EngineKind::Vendored);
+    assert_eq!(stock_engine.binary, stock_bin);
+    assert_eq!(
+        hollow_gateway::OverrideMode::from_engine_kind(stock_engine.kind),
+        hollow_gateway::OverrideMode::Injected
+    );
+}

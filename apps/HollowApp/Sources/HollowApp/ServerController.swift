@@ -338,6 +338,7 @@ final class ServerController {
         var environment = ProcessInfo.processInfo.environment
         environment["HOLLOW_DATA_DIR"] = dataRoot.path
         environment["HOLLOW_API_PORT"] = String(chosenPort)
+        environment["HOLLOW_NO_KEYCHAIN"] = environment["HOLLOW_NO_KEYCHAIN"] ?? "1"
         environment["RUST_LOG"] = environment["RUST_LOG"] ?? "info"
         child.environment = environment
 

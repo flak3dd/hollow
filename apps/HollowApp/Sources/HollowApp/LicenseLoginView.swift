@@ -67,7 +67,7 @@ struct LicenseLoginView: View {
                     HStack(alignment: .top, spacing: 14) {
                         Image(systemName: "shield.lefthalf.filled")
                             .font(.system(size: 26, weight: .semibold))
-                            .foregroundStyle(Palette.accent)
+                            .foregroundStyle(Palette.accentInk)
                             .frame(width: 48, height: 48)
                             .background(Palette.accent.opacity(0.14))
                             .overlay(
@@ -106,11 +106,11 @@ struct LicenseLoginView: View {
                             HStack(spacing: 6) {
                                 Image(systemName: "hourglass")
                                     .font(.system(.subheadline, weight: .semibold))
-                                    .foregroundStyle(Palette.live)
+                                    .foregroundStyle(Palette.liveInk)
                                 Text("TRY HOLLOW FREE FOR 2 DAYS")
                                     .font(Typo.monoSmall)
                                     .tracking(0.6)
-                                    .foregroundStyle(Palette.live)
+                                    .foregroundStyle(Palette.liveInk)
                             }
 
                             Text("Full local workspace, isolated profiles, proxies, and browser agents — no card or account required.")
@@ -221,11 +221,11 @@ struct LicenseLoginView: View {
                         HStack(alignment: .top, spacing: 8) {
                             Image(systemName: "exclamationmark.triangle.fill")
                                 .font(.system(.subheadline))
-                                .foregroundStyle(Palette.failed)
+                                .foregroundStyle(Palette.failedInk)
                                 .padding(.top, 1)
                             Text(error)
                                 .font(Typo.small)
-                                .foregroundStyle(Palette.failed)
+                                .foregroundStyle(Palette.failedInk)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                         .padding(.horizontal, 11)
@@ -292,7 +292,7 @@ struct LicenseLoginView: View {
                             .buttonStyle(SlabButtonStyle(tint: Palette.textDim))
                         }
 
-                        Text("Your Access Key is stored locally in macOS Keychain and verified over HTTPS against hollowbrowser.com.")
+                        Text("Your Access Key is encrypted locally on this Mac and verified over HTTPS against hollowbrowser.com.")
                             .font(Typo.small)
                             .foregroundStyle(Palette.textFaint)
                             .fixedSize(horizontal: false, vertical: true)

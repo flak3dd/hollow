@@ -50,6 +50,13 @@ struct HollowApp: App {
                 .keyboardShortcut("n", modifiers: .command)
                 .disabled(!delegate.model.canUseApp || !delegate.model.serverState.isRunning)
             }
+            CommandGroup(after: .saveItem) {
+                Button("Save Active Draft") {
+                    delegate.model.requestSaveActiveDraft()
+                }
+                .keyboardShortcut("s", modifiers: .command)
+                .disabled(!delegate.model.canUseApp || !delegate.model.serverState.isRunning || !delegate.model.hasAnyDirtyDraft)
+            }
             CommandGroup(after: .newItem) {
                 Button("Quick Jump…") {
                     delegate.model.toggleCommandPalette()
@@ -64,9 +71,23 @@ struct HollowApp: App {
                 .disabled(!delegate.model.canUseApp)
 
                 Button("Toggle Profile Settings") {
-                    delegate.model.toggleInspector()
+                    delegate.model.pendingToggleInspectorSequence &+= 1
                 }
                 .keyboardShortcut("i", modifiers: .command)
+                .disabled(!delegate.model.canUseApp)
+
+                Menu("Inspector Lenses") {
+                    Button("Route Settings") { delegate.model.pendingInspectorLensJump = .route }
+                        .keyboardShortcut("1", modifiers: .command)
+                    Button("Device Settings") { delegate.model.pendingInspectorLensJump = .hardware }
+                        .keyboardShortcut("2", modifiers: .command)
+                    Button("Health & Coherence") { delegate.model.pendingInspectorLensJump = .coherence }
+                        .keyboardShortcut("3", modifiers: .command)
+                    Button("Cookies") { delegate.model.pendingInspectorLensJump = .cookies }
+                        .keyboardShortcut("4", modifiers: .command)
+                    Button("Custom AI Rules") { delegate.model.pendingInspectorLensJump = .agentMemory }
+                        .keyboardShortcut("5", modifiers: .command)
+                }
                 .disabled(!delegate.model.canUseApp)
 
                 Button("Delete Profile…") {
@@ -84,6 +105,12 @@ struct HollowApp: App {
                 }
                 .keyboardShortcut("r", modifiers: .command)
                 .disabled(!delegate.model.canUseApp || !delegate.model.serverState.isRunning)
+            }
+            CommandGroup(replacing: .help) {
+                Button("Hollow User Guide & Shortcuts") {
+                    delegate.model.pendingOpenHelp = true
+                }
+                .keyboardShortcut("?", modifiers: .command)
             }
         }
         MenuBarExtra("Hollow agent", systemImage: "sparkle") {

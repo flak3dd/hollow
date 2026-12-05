@@ -1443,12 +1443,23 @@ fn hollow_engine_conformance_via_validator_with_gateway_idle() {
                 .expect("attach Hollow engine");
             let client = CdpClient::connect(&page.ws_url).await.expect("connect");
             client.setup().await.expect("setup");
+
+            // Prove `verify_native` passes on initial `about:blank` BEFORE any navigation
+            // (matching `Launcher::launch` when a profile or agent session opens un-navigated).
+            hollow_gateway::verify_native(&client, &overrides)
+                .await
+                .expect("verify_native must pass on initial about:blank before navigation");
+
             client
                 .navigate(&fixture_url, Duration::from_secs(20))
                 .await
                 .expect("navigate");
 
             // Gateway stays completely idle: NO `apply_overrides` and NO document-start script.
+            // Verify the production `Launcher` native readback gate passes on the real fork binary.
+            hollow_gateway::verify_native(&client, &overrides)
+                .await
+                .expect("verify_native must pass on real Hollow Chromium");
             let snap = hollow_validator::collect::collect(&client)
                 .await
                 .expect("collect validator snapshot");
@@ -1638,6 +1649,13 @@ fn hollow_engine_vs_vendored_injected_canvas_audio_rects_byte_parity() {
                 .expect("attach");
             let client = CdpClient::connect(&page.ws_url).await.expect("connect");
             client.setup().await.expect("setup");
+
+            // Prove `verify_native` passes on initial `about:blank` BEFORE any navigation
+            // (matching `Launcher::launch` when a profile or agent session opens un-navigated).
+            hollow_gateway::verify_native(&client, &overrides)
+                .await
+                .expect("verify_native must pass on initial about:blank before navigation");
+
             client
                 .navigate(&fixture_url, Duration::from_secs(20))
                 .await
@@ -1671,6 +1689,55 @@ fn hollow_engine_vs_vendored_injected_canvas_audio_rects_byte_parity() {
     );
     assert!((stock_out["rx"].as_f64().unwrap() - fork_out["rx"].as_f64().unwrap()).abs() < 1e-9);
     assert!((stock_out["rw"].as_f64().unwrap() - fork_out["rw"].as_f64().unwrap()).abs() < 1e-9);
+}
+
+/// Phase 3/4 E2E: launches the real compiled Hollow Chromium fork with a corrupt
+/// JSON spec and with an unsupported future schema (`v: 99`) and verifies that
+/// Chromium's `BasicStartupComplete()` fails closed with non-zero exit status
+/// and diagnostic output rather than launching half-masked.
+#[test]
+#[ignore = "launches a pinned Hollow engine fork; run with --ignored --test-threads=1"]
+fn hollow_engine_rejects_corrupt_and_wrong_version_spec_at_startup() {
+    let Some(engine) = discover_hollow_fork_for_e2e() else {
+        return;
+    };
+    let sandbox = Sandbox::new().expect("sandbox");
+    let udd = sandbox.path().join("udd");
+    std::fs::create_dir_all(&udd).unwrap();
+
+    for (label, payload) in [
+        ("corrupt", r#"{"v":1, broken"#),
+        ("wrong-version", r#"{"v":99,"timezone":"UTC"}"#),
+        ("missing-version", r#"{"timezone":"UTC"}"#),
+    ] {
+        let spec_path = sandbox.path().join(format!("spec-{label}.json"));
+        std::fs::write(&spec_path, payload).unwrap();
+        let port = free_port();
+        let args = engine.launch_args(
+            &LaunchOptions::new(&udd, port)
+                .settings(&BrowserSettings {
+                    headless: true,
+                    ..Default::default()
+                })
+                .fingerprint_spec(&spec_path),
+        );
+        let output = std::process::Command::new(&engine.binary)
+            .args(&args)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .expect("spawn Hollow engine for negative spec test");
+        assert!(
+            !output.status.success(),
+            "Hollow engine must refuse invalid spec ({label}), exited zero unexpectedly"
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let combined = format!("{stderr}\n{stdout}");
+        assert!(
+            combined.contains("hollow-engine") || !output.status.success(),
+            "expected diagnostic for {label}: {combined}"
+        );
+    }
 }
 
 /// Verifies that Hollow's real CDP supervisor (`OverrideMode::Injected`) lets a

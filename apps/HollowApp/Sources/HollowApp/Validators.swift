@@ -144,21 +144,3 @@ struct URLValidator {
         return .valid
     }
 }
-
-// MARK: - API key validation
-
-struct APIKeyValidator {
-    static func validateBrowserUseKey(_ key: String) -> ValidationResult {
-        let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
-        
-        if trimmed.isEmpty {
-            return .invalid(reason: "API key cannot be empty")
-        }
-        
-        if trimmed.count < 8 {
-            return .invalid(reason: "API key appears too short")
-        }
-        
-        return .valid
-    }
-}

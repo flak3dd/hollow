@@ -260,7 +260,9 @@ fn resolve_display_mode(cli_display: Option<String>) -> String {
 fn maybe_spawn_xvfb(display_mode: &str, mut shutdown_rx: watch::Receiver<bool>) -> Option<String> {
     let mode_lower = display_mode.trim().to_ascii_lowercase();
     if mode_lower == "none" || mode_lower == "off" || mode_lower == "false" {
-        return std::env::var("DISPLAY").ok().filter(|s| !s.trim().is_empty());
+        return std::env::var("DISPLAY")
+            .ok()
+            .filter(|s| !s.trim().is_empty());
     }
 
     let target_display = if mode_lower == "auto" {
@@ -280,7 +282,9 @@ fn maybe_spawn_xvfb(display_mode: &str, mut shutdown_rx: watch::Receiver<bool>) 
     } else if display_mode.trim().starts_with(':') {
         display_mode.trim().to_string()
     } else {
-        return std::env::var("DISPLAY").ok().filter(|s| !s.trim().is_empty());
+        return std::env::var("DISPLAY")
+            .ok()
+            .filter(|s| !s.trim().is_empty());
     };
 
     std::env::set_var("DISPLAY", &target_display);
@@ -291,18 +295,11 @@ fn maybe_spawn_xvfb(display_mode: &str, mut shutdown_rx: watch::Receiver<bool>) 
                 break;
             }
             let mut cmd = tokio::process::Command::new("Xvfb");
-            cmd.args([
-                &disp,
-                "-screen",
-                "0",
-                "1920x1080x24",
-                "-nolisten",
-                "tcp",
-            ])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
+            cmd.args([&disp, "-screen", "0", "1920x1080x24", "-nolisten", "tcp"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .kill_on_drop(true);
 
             match cmd.spawn() {
                 Ok(mut child) => {
@@ -449,14 +446,18 @@ async fn cmd_run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     if tunnel_provider.is_none() {
         if let Ok(env_val) = std::env::var("HOLLOW_TUNNEL") {
             let t = env_val.trim();
-            if !t.is_empty() && !matches!(t.to_ascii_lowercase().as_str(), "0" | "false" | "off" | "none") {
-                tunnel_provider = Some(
-                    if matches!(t.to_ascii_lowercase().as_str(), "1" | "true") {
+            if !t.is_empty()
+                && !matches!(
+                    t.to_ascii_lowercase().as_str(),
+                    "0" | "false" | "off" | "none"
+                )
+            {
+                tunnel_provider =
+                    Some(if matches!(t.to_ascii_lowercase().as_str(), "1" | "true") {
                         "cloudflared_quick".into()
                     } else {
                         t.to_string()
-                    },
-                );
+                    });
             }
         }
     }
@@ -521,9 +522,15 @@ async fn cmd_run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         &data_root,
     ));
 
-    let handle =
-        http::serve_with_role(service, &data_root, port, launcher, agents, NodeRole::Headless)
-            .await?;
+    let handle = http::serve_with_role(
+        service,
+        &data_root,
+        port,
+        launcher,
+        agents,
+        NodeRole::Headless,
+    )
+    .await?;
 
     let mut active_public_url: Option<String> = None;
     if let Some(provider) = validated_provider {
@@ -734,14 +741,12 @@ async fn cmd_pair(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
                 .filter(|s| !s.is_empty())
         })
         .or_else(|| {
-            std::env::var("HOLLOW_COMPANION_HOSTS")
-                .ok()
-                .and_then(|h| {
-                    h.split(',')
-                        .map(str::trim)
-                        .find(|s| !s.is_empty())
-                        .map(|host| format!("https://{host}"))
-                })
+            std::env::var("HOLLOW_COMPANION_HOSTS").ok().and_then(|h| {
+                h.split(',')
+                    .map(str::trim)
+                    .find(|s| !s.is_empty())
+                    .map(|host| format!("https://{host}"))
+            })
         });
 
     if !allow_loopback {
@@ -969,7 +974,10 @@ async fn cmd_status(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             println!(
                 "  API            : {}",
                 if api_up {
-                    format!("up (http://{})", addr.as_deref().unwrap_or("127.0.0.1:8787"))
+                    format!(
+                        "up (http://{})",
+                        addr.as_deref().unwrap_or("127.0.0.1:8787")
+                    )
                 } else {
                     "down".to_string()
                 }
@@ -1066,7 +1074,8 @@ async fn cmd_doctor(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let launcher = launch::Launcher::new(&data_root);
     match launcher.resolve_engine(false) {
         Ok(engine) => {
-            let smoke_dir = std::env::temp_dir().join(format!("hollow-doctor-{}", std::process::id()));
+            let smoke_dir =
+                std::env::temp_dir().join(format!("hollow-doctor-{}", std::process::id()));
             let _ = std::fs::create_dir_all(&smoke_dir);
             let mut cmd = tokio::process::Command::new(&engine.binary);
             cmd.arg("--headless=new")
@@ -1080,7 +1089,10 @@ async fn cmd_doctor(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
                 .stderr(Stdio::piped());
             match tokio::time::timeout(Duration::from_secs(10), cmd.output()).await {
                 Ok(Ok(out)) if out.status.success() => {
-                    println!("[OK]   browser        {} launched about:blank", engine.binary.display());
+                    println!(
+                        "[OK]   browser        {} launched about:blank",
+                        engine.binary.display()
+                    );
                 }
                 Ok(Ok(out)) => {
                     failed = true;
@@ -1172,7 +1184,9 @@ fn check_dev_shm(failed: &mut bool) {
             );
         }
     } else {
-        println!("[WARN] shm            could not stat /dev/shm — ensure at least 1 GB shared memory");
+        println!(
+            "[WARN] shm            could not stat /dev/shm — ensure at least 1 GB shared memory"
+        );
     }
 }
 
@@ -1201,7 +1215,9 @@ async fn check_user_namespaces(failed: &mut bool) {
         .await
     {
         Ok(st) if st.success() => {
-            println!("[OK]   userns         unprivileged user namespaces available for Chromium sandbox");
+            println!(
+                "[OK]   userns         unprivileged user namespaces available for Chromium sandbox"
+            );
         }
         Ok(_) => {
             *failed = true;

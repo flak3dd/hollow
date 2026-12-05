@@ -331,26 +331,5 @@ async fn paired_iphone_can_approve_fill_remotely_but_cannot_mutate_presets_or_op
     .await;
     assert_eq!(st, 403);
 
-    // Practice sandbox routes serve 200 OK on loopback without requiring an API token.
-    for path in [
-        "/practice/checkout",
-        "/practice/card-frame",
-        "/practice/personal-form",
-        "/practice/kyc-upload",
-    ] {
-        let (st, body) = get(addr, &[], path).await;
-        assert_eq!(st, 200, "loopback practice route {path}");
-        assert!(body.contains("<!doctype html>"));
-    }
-
-    // Practice sandbox MUST reject non-loopback Host headers even if forged.
-    let (st, _) = get(
-        addr,
-        &[("Host", "demo-tunnel.trycloudflare.com")],
-        "/practice/checkout",
-    )
-    .await;
-    assert_eq!(st, 403);
-
     handle.shutdown().await;
 }

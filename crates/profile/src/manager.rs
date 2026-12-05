@@ -232,8 +232,10 @@ impl<'a> ProfileManager<'a> {
     /// - `ProfileEngine::Hollow`: requires a `hollow-engine.json`-marked fork
     ///   (refusing with [`EngineError::NoHollowEngine`] if none is installed so
     ///   an opt-in native profile never silently degrades to JS injection).
+    /// - `ProfileEngine::Stock`: resolves a non-Hollow stock/system engine so
+    ///   a profile can force CDP fallback even when a Hollow fork is installed.
     /// - `ProfileEngine::Vendored`: honours `vendored_version` or `engines/current`
-    ///   via [`Engine::discover`].
+    ///   via [`Engine::discover`] (auto-using Hollow when installed/pinned).
     pub fn resolve_engine_for(
         &self,
         preference: hollow_core::ProfileEngine,
@@ -253,6 +255,17 @@ impl<'a> ProfileManager<'a> {
                     }
                 }
                 None => Ok(Engine::discover_hollow(&self.data_root)?),
+            },
+            hollow_core::ProfileEngine::Stock => match vendored_version {
+                Some(v) => {
+                    let engine = Engine::vendored(&self.data_root, v)?;
+                    if engine.kind != crate::EngineKind::Hollow {
+                        Ok(engine)
+                    } else {
+                        Ok(Engine::discover_stock(&self.data_root, false)?)
+                    }
+                }
+                None => Ok(Engine::discover_stock(&self.data_root, false)?),
             },
             hollow_core::ProfileEngine::Vendored => self.resolve_engine(vendored_version),
         }

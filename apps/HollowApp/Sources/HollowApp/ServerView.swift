@@ -33,7 +33,7 @@ struct ServerView: View {
                             VStack(alignment: .leading, spacing: 8) {
                                 Label("Server needs attention", systemImage: "exclamationmark.triangle.fill")
                                     .font(Typo.value)
-                                    .foregroundStyle(Palette.failed)
+                                    .foregroundStyle(Palette.failedInk)
                                 Text(reason)
                                     .font(Typo.body)
                                     .foregroundStyle(Palette.text)
@@ -310,7 +310,7 @@ struct ServerView: View {
                                 if let detail = selectedInfo?.detail {
                                     Text(detail)
                                         .font(Typo.small)
-                                        .foregroundStyle(selectedInfo?.available == false ? Palette.starting : Palette.textDim)
+                                        .foregroundStyle(selectedInfo?.available == false ? Palette.startingInk : Palette.textDim)
                                         .fixedSize(horizontal: false, vertical: true)
                                 }
 
@@ -349,7 +349,7 @@ struct ServerView: View {
                         if let err = tunnelError ?? status?.lastError {
                             Text(err)
                                 .font(Typo.small)
-                                .foregroundStyle(Palette.failed)
+                                .foregroundStyle(Palette.failedInk)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     }

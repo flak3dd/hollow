@@ -192,15 +192,18 @@ fn write_private(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
 #[cfg(all(target_os = "macos", feature = "keychain"))]
 const KEYCHAIN_DEADLINE: Duration = Duration::from_secs(1);
 
-/// Set to switch the keychain off even when one is compiled in and reachable.
-///
-/// The one legitimate use is a run where the key must be the file's: CI, a
-/// container, a scripted install whose master key comes from
-/// `HOLLOW_MASTER_KEY`, or an SSH session where the probe is only latency.
-/// Named for what it does rather than for the platform it applies to, and
-/// checked before the probe so it costs nothing.
+/// Set to switch the keychain off even when `HOLLOW_USE_KEYCHAIN` is enabled.
 #[allow(dead_code)]
 pub const NO_KEYCHAIN: &str = "HOLLOW_NO_KEYCHAIN";
+
+/// Opt-in switch to enable macOS Legacy Keychain master-key lookup/seeding.
+///
+/// Off by default because `hollow-api`, `hollow-mcp`, and `hollow-node` are
+/// unprovisioned helper binaries: probing `login.keychain-db` by default pops
+/// repeated modal `securityd` dialogs across rebuilds and MCP spawns while
+/// `<data_root>/master.key` (`0600`) already holds the authoritative key.
+#[allow(dead_code)]
+pub const USE_KEYCHAIN: &str = "HOLLOW_USE_KEYCHAIN";
 
 /// Whether an on/off environment variable is set to something like "yes".
 ///
@@ -289,7 +292,7 @@ impl KeychainKeySource {
     /// the escape hatch, for CI, containers, and an SSH session where the
     /// probe is pure latency.
     pub fn is_available() -> bool {
-        if env_flag(NO_KEYCHAIN) {
+        if !env_flag(USE_KEYCHAIN) || env_flag(NO_KEYCHAIN) {
             return false;
         }
         let answered = bounded(KEYCHAIN_DEADLINE, || {

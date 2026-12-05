@@ -80,13 +80,27 @@ struct HelpView: View {
                 }
 
                 VStack(alignment: .leading, spacing: 10) {
-                    SectionLabel(text: "Keyboard shortcuts")
+                    SectionLabel(text: "Mac app keyboard shortcuts")
                     Card {
                         VStack(alignment: .leading, spacing: 10) {
                             row("⌘N", "New profile")
-                            row("⌘R", "Refresh")
-                            row("⌘S", "Save profile draft")
+                            row("⌘K", "Open Quick Jump command palette")
+                            row("⌘0", "Switch to All Profiles overview")
+                            row("⌘I", "Toggle Profile Settings inspector")
+                            row("⌘1–⌘5", "Jump to Inspector lens (Route, Device, Coherence, Cookies, AI Rules)")
+                            row("⌘S", "Save active Profile, Proxy, or Identity draft")
+                            row("⌘R", "Refresh workspace")
+                            row("⌘?", "Open Hollow Help & Shortcuts")
                             row("↑ / ↓", "Move profile selection in the sidebar")
+                            row("Esc", "Clear sidebar filter or close overlays")
+                        }
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 10) {
+                    SectionLabel(text: "In-browser Co-Pilot shortcuts")
+                    Card {
+                        VStack(alignment: .leading, spacing: 10) {
                             row("⌘K / ⌘⇧K", "In-browser Co-Pilot Spotlight & Playbook recorder")
                             row("⌃Space", "Inline ✦ fill on the focused browser input")
                             row("Tab / ⌘Z", "Apply staged form ghost-diffs / Undo last agent write")
@@ -109,7 +123,7 @@ struct HelpView: View {
         HStack(alignment: .top, spacing: 12) {
             Text(number)
                 .font(Typo.value)
-                .foregroundStyle(Palette.accent)
+                .foregroundStyle(Palette.accentInk)
                 .frame(width: 22, height: 22)
                 .background(Palette.inset)
                 .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
@@ -129,7 +143,7 @@ struct HelpView: View {
     private func bullet(_ text: String) -> some View {
         HStack(alignment: .top, spacing: 9) {
             Text("•")
-                .foregroundStyle(Palette.accent)
+                .foregroundStyle(Palette.accentInk)
                 .accessibilityHidden(true)
             Text(text)
                 .font(Typo.small)
@@ -142,7 +156,7 @@ struct HelpView: View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
             Text(key)
                 .font(Typo.mono)
-                .foregroundStyle(Palette.accent)
+                .foregroundStyle(Palette.accentInk)
                 .frame(width: 72, alignment: .leading)
             Text(label)
                 .font(Typo.small)

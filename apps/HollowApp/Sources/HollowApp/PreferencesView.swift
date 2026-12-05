@@ -183,6 +183,7 @@ struct PreferencesView: View {
 
                 if let model {
                     accountSection(model: model)
+                    HarnessSettingsCard(model: model, includeBYOMProviderCard: true)
                     vaultShortcutSection(model: model)
                 }
 
@@ -571,7 +572,7 @@ struct PreferencesView: View {
                 HStack(spacing: 12) {
                     Image(systemName: "lock.shield.fill")
                         .font(.system(size: 16))
-                        .foregroundStyle(Palette.accent)
+                        .foregroundStyle(Palette.accentInk)
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Encrypted Vault")
                             .font(Typo.body)

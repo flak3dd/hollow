@@ -628,6 +628,8 @@ struct PhoneBrowserView: View {
                         .font(.footnote.weight(.bold))
                         .frame(width: 34, height: 34)
                         .background(Circle().fill(Palette.elevated))
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
                 .foregroundStyle(Palette.text)
                 .accessibilityLabel("Close browser")
@@ -636,6 +638,8 @@ struct PhoneBrowserView: View {
 
                 Button { showInfo = true } label: {
                     ProfileLamp(name: profile.name, color: profile.color, live: true, size: 32)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
                 .accessibilityLabel("\(profile.name) profile details")
             }
@@ -670,6 +674,8 @@ struct PhoneBrowserView: View {
                         .frame(width: 28, height: 28)
                         .background(Circle().fill(Palette.inset))
                         .overlay(Circle().strokeBorder(Palette.stroke))
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
                 .foregroundStyle(Palette.text)
                 .accessibilityLabel("New tab")
@@ -703,7 +709,8 @@ struct PhoneBrowserView: View {
                     Image(systemName: "xmark")
                         .font(.caption2.weight(.bold))
                         .foregroundStyle(Palette.textTertiary)
-                        .frame(width: 24, height: 28)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Close tab")

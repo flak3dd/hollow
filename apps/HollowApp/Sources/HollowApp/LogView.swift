@@ -53,13 +53,13 @@ struct LogView: View {
                 case .all:
                     return true
                 case .teamRuns:
-                    return line.contains("orchestration_") || line.contains("orchestrator")
+                    return line.contains("harness") || line.contains("grok")
                 case .watchers:
-                    return line.contains("proactive_") || line.contains("cognitive")
+                    return line.contains("session_") || line.contains("playbook")
                 case .schedules:
                     return line.contains("schedule_")
                 case .browser:
-                    return line.contains("hollow_api::agent") || line.contains("hollow_api::launch") || line.contains("hollow_cdp")
+                    return line.contains("hollow_api::harness") || line.contains("hollow_api::launch") || line.contains("hollow_cdp")
                 case .warnings:
                     let up = line.uppercased()
                     return up.contains("WARN") || up.contains("ERROR") || up.contains("FATAL")

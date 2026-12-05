@@ -1063,11 +1063,11 @@ async fn partial_profile_patch_tags_folder_mcp_tools_ttl_zero_and_recipes_work()
     .await;
     assert_eq!(bad_patch.0, 400, "{}", bad_patch.1);
 
-    // 5. GET /agent/recipes seeds built-in recipes.
-    let recipes = get(addr, &[("authorization", &auth)], "/agent/recipes").await;
-    assert_eq!(recipes.0, 200, "{}", recipes.1);
-    let recipes_arr: serde_json::Value = serde_json::from_str(&recipes.1).unwrap();
-    assert!(!recipes_arr.as_array().unwrap().is_empty());
+    // 5. GET /harnesses/status reports the active harness tier.
+    let harnesses = get(addr, &[("authorization", &auth)], "/harnesses/status").await;
+    assert_eq!(harnesses.0, 200, "{}", harnesses.1);
+    let harnesses_json: serde_json::Value = serde_json::from_str(&harnesses.1).unwrap();
+    assert!(harnesses_json["active_tier"].is_string());
 
     handle.shutdown().await;
     assert_eq!(crate::api_port::read_port(dir.path()), None);

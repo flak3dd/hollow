@@ -27,7 +27,8 @@ struct MCPClientInstaller {
         }
     }
 
-    struct Plan: Equatable {
+    struct Plan: Equatable, Identifiable {
+        var id: String { client.rawValue }
         let client: Client
         let url: URL
         let existed: Bool

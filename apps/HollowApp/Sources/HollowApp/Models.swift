@@ -41,11 +41,78 @@ enum ProfileLifecycleState: String, Codable, Hashable, CaseIterable, Sendable {
 enum ProfileEngine: String, Codable, Hashable, CaseIterable, Sendable {
     case vendored
     case hollow
+    case stock
 
     var label: String {
         switch self {
-        case .vendored: "Standard (Vendored)"
-        case .hollow: "Hollow Fork (Native)"
+        case .vendored: "Auto (Hollow Engine)"
+        case .hollow: "Hollow Engine (Strict)"
+        case .stock: "Stock Chrome (CDP)"
+        }
+    }
+}
+
+/// 4-tier automation harness fallback policy mirrored from `hollow_core::ProfileHarness`.
+enum ProfileHarness: String, Codable, Hashable, CaseIterable, Identifiable, Sendable {
+    case vendored
+    case grokStrict = "grok_strict"
+    case externalAcp = "external_acp"
+    case minimalBuiltin = "minimal_builtin"
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .vendored: "Automatic — Grok Build with Fallback"
+        case .grokStrict: "Strict Grok Build"
+        case .externalAcp: "External ACP CLI"
+        case .minimalBuiltin: "Built-in Micro-Loop"
+        }
+    }
+
+    var shortLabel: String {
+        switch self {
+        case .vendored: "Auto (4-Tier)"
+        case .grokStrict: "Grok Strict"
+        case .externalAcp: "External ACP"
+        case .minimalBuiltin: "Built-in"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .vendored: "Runs verified Grok Build (Tier 1), falling over to External ACP (Tier 2) or Built-in Micro-Loop (Tier 3)."
+        case .grokStrict: "Requires verified Grok Build; refuses execution rather than falling over to another harness."
+        case .externalAcp: "Starts on your chosen external ACP stdio CLI (claude, codex, opencode, or custom)."
+        case .minimalBuiltin: "Uses Hollow's embedded <350-LoC OpenAI-compatible tool-calling loop with zero external binary."
+        }
+    }
+}
+
+/// 1-click Tier 2 external ACP CLI preset mirrored from `hollow_core::ExternalAcpPreset`.
+enum ExternalAcpPreset: String, Codable, Hashable, CaseIterable, Identifiable, Sendable {
+    case claude
+    case codex
+    case opencode
+    case custom
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .claude: "Claude Code"
+        case .codex: "Codex CLI"
+        case .opencode: "OpenCode"
+        case .custom: "Custom Command"
+        }
+    }
+
+    var binaryName: String? {
+        switch self {
+        case .claude: "claude"
+        case .codex: "codex"
+        case .opencode: "opencode"
+        case .custom: nil
         }
     }
 }
@@ -271,6 +338,7 @@ struct BrowserSettings: Codable, Hashable, Sendable {
     var autoPurgeWafOnEgressChange: Bool
     var humanizeInput: Bool
     var agentPresence: AgentPresenceMode
+    var harness: ProfileHarness
     var requireCoherenceReady: Bool
     var defaultMaxSteps: Int?
     var hardwareConcurrency: Int?
@@ -336,7 +404,7 @@ struct BrowserSettings: Codable, Hashable, Sendable {
     enum CodingKeys: String, CodingKey {
         case headless, userAgent, acceptLanguages, timezone, homepage
         case autoAdjustFromProxyGeo, hideAutomation
-        case autoPurgeWafOnEgressChange, humanizeInput, agentPresence, requireCoherenceReady, defaultMaxSteps
+        case autoPurgeWafOnEgressChange, humanizeInput, agentPresence, harness, requireCoherenceReady, defaultMaxSteps
         case hardwareConcurrency, deviceMemory, webglVendor, webglRenderer
         case canvasNoise, audioNoise, clientRectsNoise, mediaDevicesSpoof, noiseSeed
         case screenWidth, screenHeight
@@ -354,6 +422,7 @@ struct BrowserSettings: Codable, Hashable, Sendable {
         autoPurgeWafOnEgressChange: Bool = false,
         humanizeInput: Bool = false,
         agentPresence: AgentPresenceMode = .whisper,
+        harness: ProfileHarness = .vendored,
         requireCoherenceReady: Bool = false,
         defaultMaxSteps: Int? = nil,
         hardwareConcurrency: Int? = nil,
@@ -380,6 +449,7 @@ struct BrowserSettings: Codable, Hashable, Sendable {
         self.autoPurgeWafOnEgressChange = autoPurgeWafOnEgressChange
         self.humanizeInput = humanizeInput
         self.agentPresence = agentPresence
+        self.harness = harness
         self.requireCoherenceReady = requireCoherenceReady
         self.defaultMaxSteps = defaultMaxSteps
         self.hardwareConcurrency = hardwareConcurrency
@@ -411,6 +481,7 @@ struct BrowserSettings: Codable, Hashable, Sendable {
         autoPurgeWafOnEgressChange = try c.decodeIfPresent(Bool.self, forKey: .autoPurgeWafOnEgressChange) ?? false
         humanizeInput = try c.decodeIfPresent(Bool.self, forKey: .humanizeInput) ?? false
         agentPresence = try c.decodeIfPresent(AgentPresenceMode.self, forKey: .agentPresence) ?? .whisper
+        harness = try c.decodeIfPresent(ProfileHarness.self, forKey: .harness) ?? .vendored
         requireCoherenceReady = try c.decodeIfPresent(Bool.self, forKey: .requireCoherenceReady) ?? false
         defaultMaxSteps = try c.decodeIfPresent(Int.self, forKey: .defaultMaxSteps)
         hardwareConcurrency = try c.decodeIfPresent(Int.self, forKey: .hardwareConcurrency)
@@ -442,6 +513,9 @@ struct BrowserSettings: Codable, Hashable, Sendable {
         try c.encode(autoPurgeWafOnEgressChange, forKey: .autoPurgeWafOnEgressChange)
         try c.encode(humanizeInput, forKey: .humanizeInput)
         try c.encode(agentPresence, forKey: .agentPresence)
+        if harness != .vendored {
+            try c.encode(harness, forKey: .harness)
+        }
         try c.encode(requireCoherenceReady, forKey: .requireCoherenceReady)
         try c.encodeIfPresent(defaultMaxSteps, forKey: .defaultMaxSteps)
         try c.encodeIfPresent(hardwareConcurrency, forKey: .hardwareConcurrency)
@@ -2200,7 +2274,8 @@ struct ProofResultModel: Codable, Sendable {
 
 /// Payload for `POST /tasks/{id}/resume`.
 struct ResumeTaskBody: Codable, Sendable {
-    var operatorNote: String?
+    var operatorNote: String? = nil
+    var editedPlanSteps: [String]? = nil
 }
 
 struct TaskMessageBody: Codable, Sendable {
@@ -2634,6 +2709,32 @@ struct ScheduleViewModel: Codable, Identifiable, Hashable, Sendable {
         if let s = spec.repeatWindowSecs { return "every \(s)s" }
         return "scheduled"
     }
+
+    var nextRunSummary: String {
+        guard active else { return "Paused" }
+        if let secs = spec.repeatWindowSecs, secs > 0 {
+            let fmt = ISO8601DateFormatter()
+            fmt.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            let parsed = fmt.date(from: updatedAt) ?? ISO8601DateFormatter().date(from: updatedAt)
+            if let anchor = parsed {
+                let nextDate = anchor.addingTimeInterval(TimeInterval(secs))
+                let remaining = Int(nextDate.timeIntervalSinceNow)
+                if remaining > 60 {
+                    let mins = remaining / 60
+                    return "Next in \(mins)m"
+                } else if remaining > 0 {
+                    return "Next in \(remaining)s"
+                }
+            }
+            return "Every \(secs)s"
+        }
+        if let c = spec.cronish?.lowercased() {
+            if c == "hourly" { return "Next: top of hour" }
+            if c == "0 9 * * *" { return "Next: 9:00 AM daily" }
+            if c == "0 9 * * 1-5" { return "Next: 9:00 AM weekdays" }
+        }
+        return "Scheduled · \(cadenceLabel)"
+    }
 }
 
 /// Live runner concurrency, session budget & cumulative token/spend telemetry (`GET /agent/budget`).
@@ -2769,6 +2870,56 @@ struct AgentTaskSpec: Codable, Sendable {
     var headless: Bool? = nil
 }
 
+/// Proposed step from Grok Build ACP Plan Mode.
+struct HarnessPlanStepModel: Codable, Equatable, Hashable, Identifiable, Sendable {
+    var id: Int { index }
+    let index: Int
+    var title: String
+    var status: String
+}
+
+/// Non-secret status of Grok Build's native xAI (`grok.com`) sign-in.
+struct GrokAuthStatusModel: Codable, Equatable, Sendable {
+    var signedIn: Bool = false
+    var state: String = "signed_out"
+    var method: String? = nil
+    var authUrl: String? = nil
+    var userCode: String? = nil
+    var accountLabel: String? = nil
+    var error: String? = nil
+
+    var isAwaitingBrowser: Bool { state == "awaiting_browser" }
+}
+
+/// Live status snapshot returned by `GET /harnesses/status` and `POST /harnesses/install`.
+struct HarnessStatusViewModel: Codable, Equatable, Sendable {
+    let installed: Bool
+    let verified: Bool
+    var source: String? = nil
+    var version: String? = nil
+    var binaryPath: String? = nil
+    var sha256: String? = nil
+    var externalAcpAvailable: [String] = []
+    let activeTier: String
+    var diagnostic: String? = nil
+    var grokAuth: GrokAuthStatusModel? = nil
+
+    var badgeText: String {
+        if installed && verified {
+            if let version, !version.isEmpty {
+                return "Grok Build v\(version) Verified"
+            }
+            return "Grok Build Verified"
+        }
+        switch activeTier {
+        case "tier2_external_acp":
+            return "Tier 2 · External ACP"
+        default:
+            return "Tier 3 · Built-in Fallback"
+        }
+    }
+}
+
 /// One task, as the server returns it.
 struct AgentTaskView: Codable, Identifiable, Sendable {
     let id: String
@@ -2783,10 +2934,6 @@ struct AgentTaskView: Codable, Identifiable, Sendable {
     var workspace: TaskWorkspaceModel? = nil
     var failureKind: String? = nil
     var usage: TaskUsageViewModel? = nil
-    var recalledMemories: [String]? = nil
-    var matchedSkills: [String]? = nil
-    var planDag: [PlanSubtaskNodeModel]? = nil
-    var ledger: TaskLedgerModel? = nil
     let createdAt: String
     let updatedAt: String
     var errorClass: String? = nil
@@ -2799,10 +2946,30 @@ struct AgentTaskView: Codable, Identifiable, Sendable {
     var headless: Bool? = nil
     var maxSteps: Int? = nil
     var outputFormat: String? = nil
+    var activeHarnessTier: String? = nil
+    var planSteps: [HarnessPlanStepModel]? = nil
 
     var isAutoApproveEnabled: Bool { autoApprove == true }
     var isHeadless: Bool { headless == true }
     var effectiveMaxSteps: Int { maxSteps ?? 24 }
+
+    var isAwaitingPlanReview: Bool {
+        isAwaitingHuman && (humanGate?.kind == "plan_review" || phase == "plan_review" || !(planSteps ?? []).isEmpty)
+    }
+
+    var isAwaitingFailoverConfirmation: Bool {
+        isAwaitingHuman && (humanGate?.kind == "failover_resume_confirmation" || humanGate?.kind == "high_stakes_failover")
+    }
+
+    var harnessTierBadgeLabel: String? {
+        switch activeHarnessTier {
+        case "tier0_compiled_trace": "Tier 0 · Compiled Trace"
+        case "tier1_grok_build": "Grok Build"
+        case "tier2_external_acp": "External ACP"
+        case "tier3_minimal_builtin": "Built-in Fallback"
+        default: nil
+        }
+    }
 
     var isLive: Bool {
         state == "queued"
@@ -2872,21 +3039,11 @@ struct PendingApprovalModel: Codable, Sendable, Equatable {
     var url: String
 }
 
-struct AgentRecipe: Codable, Identifiable, Sendable {
-    var id: String
+/// Input payload for creating a Hybrid Playbook (`POST /playbooks`).
+struct PlaybookCreateInputModel: Codable, Sendable {
     var name: String
-    var prompt: String
-    var variablesJson: String? = nil
-    var guardrailsJson: String? = nil
-    var createdAt: String? = nil
-    var updatedAt: String? = nil
-}
-
-struct AgentRecipeInput: Codable, Sendable {
-    var id: String? = nil
-    var name: String
-    var prompt: String
-    var variables: [String] = []
+    var description: String = ""
+    var steps: [PlaybookStepModel]
 }
 
 struct StagedFieldPreviewModel: Codable, Hashable, Sendable {
@@ -2896,7 +3053,8 @@ struct StagedFieldPreviewModel: Codable, Hashable, Sendable {
 }
 
 struct AgentAction: Codable, Sendable {
-    let action: String
+    var action: String
+    var label: String? = nil
     var reference: String? = nil
     var value: String? = nil
     var url: String? = nil
@@ -2919,6 +3077,97 @@ struct AgentAction: Codable, Sendable {
     var milestones: [WorkspaceMilestoneModel]? = nil
     var playbookId: String? = nil
     var params: [String: String]? = nil
+
+    enum CodingKeys: String, CodingKey {
+        case action, label, reference, value, url, expression, result, reason, thought
+        case key, option, dx, dy, edge, kind, timeoutMs, targetId, files, accept
+        case format, fields, milestones, playbookId, params
+    }
+
+    init(
+        action: String,
+        label: String? = nil,
+        reference: String? = nil,
+        value: String? = nil,
+        url: String? = nil,
+        expression: String? = nil,
+        result: String? = nil,
+        reason: String? = nil,
+        thought: String? = nil,
+        key: String? = nil,
+        option: String? = nil,
+        dx: Double? = nil,
+        dy: Double? = nil,
+        edge: String? = nil,
+        kind: String? = nil,
+        timeoutMs: Int? = nil,
+        targetId: String? = nil,
+        files: [String]? = nil,
+        accept: Bool? = nil,
+        format: String? = nil,
+        fields: [StagedFieldPreviewModel]? = nil,
+        milestones: [WorkspaceMilestoneModel]? = nil,
+        playbookId: String? = nil,
+        params: [String: String]? = nil
+    ) {
+        self.action = action
+        self.label = label
+        self.reference = reference
+        self.value = value
+        self.url = url
+        self.expression = expression
+        self.result = result
+        self.reason = reason
+        self.thought = thought
+        self.key = key
+        self.option = option
+        self.dx = dx
+        self.dy = dy
+        self.edge = edge
+        self.kind = kind
+        self.timeoutMs = timeoutMs
+        self.targetId = targetId
+        self.files = files
+        self.accept = accept
+        self.format = format
+        self.fields = fields
+        self.milestones = milestones
+        self.playbookId = playbookId
+        self.params = params
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let decodedLabel = try c.decodeIfPresent(String.self, forKey: .label)
+        let decodedKind = try c.decodeIfPresent(String.self, forKey: .kind)
+        self.action = try c.decodeIfPresent(String.self, forKey: .action)
+            ?? decodedLabel
+            ?? decodedKind
+            ?? "step"
+        self.label = decodedLabel
+        self.reference = try c.decodeIfPresent(String.self, forKey: .reference)
+        self.value = try c.decodeIfPresent(String.self, forKey: .value)
+        self.url = try c.decodeIfPresent(String.self, forKey: .url)
+        self.expression = try c.decodeIfPresent(String.self, forKey: .expression)
+        self.result = try c.decodeIfPresent(String.self, forKey: .result)
+        self.reason = try c.decodeIfPresent(String.self, forKey: .reason)
+        self.thought = try c.decodeIfPresent(String.self, forKey: .thought)
+        self.key = try c.decodeIfPresent(String.self, forKey: .key)
+        self.option = try c.decodeIfPresent(String.self, forKey: .option)
+        self.dx = try c.decodeIfPresent(Double.self, forKey: .dx)
+        self.dy = try c.decodeIfPresent(Double.self, forKey: .dy)
+        self.edge = try c.decodeIfPresent(String.self, forKey: .edge)
+        self.kind = decodedKind
+        self.timeoutMs = try c.decodeIfPresent(Int.self, forKey: .timeoutMs)
+        self.targetId = try c.decodeIfPresent(String.self, forKey: .targetId)
+        self.files = try c.decodeIfPresent([String].self, forKey: .files)
+        self.accept = try c.decodeIfPresent(Bool.self, forKey: .accept)
+        self.format = try c.decodeIfPresent(String.self, forKey: .format)
+        self.fields = try c.decodeIfPresent([StagedFieldPreviewModel].self, forKey: .fields)
+        self.milestones = try c.decodeIfPresent([WorkspaceMilestoneModel].self, forKey: .milestones)
+        self.playbookId = try c.decodeIfPresent(String.self, forKey: .playbookId)
+        self.params = try c.decodeIfPresent([String: String].self, forKey: .params)
+    }
 
     var targetSummary: String? {
         switch action {
@@ -3007,6 +3256,11 @@ struct AgentConfigView: Codable, Sendable {
     var costPer1mInputUsd: Double? = nil
     var costPer1mOutputUsd: Double? = nil
     var defaultHeadless: Bool? = nil
+    var defaultHarness: ProfileHarness? = nil
+    var externalAcpPreset: ExternalAcpPreset? = nil
+    var externalAcpCommand: String? = nil
+    var useGrokLogin: Bool? = nil
+    var grokModel: String? = nil
 }
 
 struct AgentConfigHealth: Codable, Equatable, Sendable {
@@ -3032,6 +3286,11 @@ struct AgentConfigInput: Codable, Sendable {
     var costPer1mInputUsd: Double? = nil
     var costPer1mOutputUsd: Double? = nil
     var defaultHeadless: Bool? = nil
+    var defaultHarness: ProfileHarness? = nil
+    var externalAcpPreset: ExternalAcpPreset? = nil
+    var externalAcpCommand: String? = nil
+    var useGrokLogin: Bool? = nil
+    var grokModel: String? = nil
 }
 
 typealias AgentConfigUpdate = AgentConfigInput
@@ -3525,646 +3784,6 @@ struct AgentMirrorFrameModel: Codable, Equatable, Sendable {
     }
 }
 
-enum MemoryCloudProviderModel: String, Codable, CaseIterable, Hashable, Sendable {
-    case encryptedCloudFolder = "encrypted_cloud_folder"
-    case hollowMemoryCloud = "hollow_memory_cloud"
-
-    var label: String {
-        switch self {
-        case .encryptedCloudFolder: "Encrypted Cloud Folder"
-        case .hollowMemoryCloud: "Hollow Memory Cloud"
-        }
-    }
-
-    var subtitle: String {
-        switch self {
-        case .encryptedCloudFolder:
-            "Per-account XChaCha20-Poly1305 encrypted snapshot folder (iCloud Drive, Tailscale, NAS, or local cloud replica)"
-        case .hollowMemoryCloud:
-            "Dedicated per-account hosted Memory Cloud endpoint with client-side XChaCha20-Poly1305 E2EE"
-        }
-    }
-}
-
-enum AgentMemoryKindModel: String, Codable, CaseIterable, Hashable, Sendable {
-    case fastPath = "fast_path"
-    case pitfallAvoidance = "pitfall_avoidance"
-    case selectorHint = "selector_hint"
-    case domainFact = "domain_fact"
-    case operatorRule = "operator_rule"
-
-    var label: String {
-        switch self {
-        case .fastPath: "Fast Path"
-        case .pitfallAvoidance: "Avoid Pitfall"
-        case .selectorHint: "Selector Hint"
-        case .domainFact: "Domain Fact"
-        case .operatorRule: "Operator Rule"
-        }
-    }
-
-    var icon: String {
-        switch self {
-        case .fastPath: "bolt.fill"
-        case .pitfallAvoidance: "exclamationmark.shield.fill"
-        case .selectorHint: "scope"
-        case .domainFact: "globe"
-        case .operatorRule: "pin.fill"
-        }
-    }
-}
-
-struct AgentMemoryItemModel: Codable, Identifiable, Equatable, Hashable, Sendable {
-    let id: String
-    let accountId: String
-    var profileId: String? = nil
-    let origin: String
-    let kind: AgentMemoryKindModel
-    var triggerKeywords: String? = nil
-    let title: String
-    let content: String
-    let confidence: Double
-    let recallCount: UInt64
-    let successCount: UInt64
-    let failCount: UInt64
-    var avgStepsToComplete: Double? = nil
-    var sourceTaskId: String? = nil
-    let createdAt: String
-    let updatedAt: String
-    var lastRecalledAt: String? = nil
-}
-
-struct AgentMemoryStatsModel: Codable, Equatable, Hashable, Sendable {
-    let accountId: String
-    let totalMemories: Int
-    let distinctOrigins: Int
-    let fastPathsCount: Int
-    let pitfallsCount: Int
-    let totalRecalls: UInt64
-    let totalSuccesses: UInt64
-    let avgConfidence: Double
-    var avgStepsLearned: Double? = nil
-    let estimatedSpeedupPct: Double
-}
-
-struct AgentMemoryEnvModel: Codable, Equatable, Hashable, Sendable {
-    let accountId: String
-    let provider: MemoryCloudProviderModel
-    let endpointUrl: String
-    let effectiveFolderPath: String
-    let envOverrideActive: Bool
-    let autoRecall: Bool
-    let autoLearn: Bool
-    let autoCloudSync: Bool
-    let encryptionArmed: Bool
-    let hasApiToken: Bool
-    var lastSyncedAt: String? = nil
-    let lastRevision: UInt64
-    var lastEncryptedBytes: Int? = nil
-    var lastError: String? = nil
-    let envVarsTemplate: String
-}
-
-struct AgentMemoryEnvInputModel: Codable, Sendable {
-    var accountId: String
-    var provider: MemoryCloudProviderModel
-    var endpointUrl: String? = nil
-    var folderPath: String? = nil
-    var autoRecall: Bool = true
-    var autoLearn: Bool = true
-    var autoCloudSync: Bool = true
-    var apiToken: String? = nil
-    var encryptionPassphrase: String? = nil
-}
-
-struct CreateAgentMemoryInputModel: Codable, Sendable {
-    var profileId: String? = nil
-    var origin: String? = nil
-    var kind: AgentMemoryKindModel = .operatorRule
-    var title: String
-    var content: String
-    var triggerKeywords: String? = nil
-}
-
-struct AgentMemoryBankModel: Codable, Equatable, Sendable {
-    let env: AgentMemoryEnvModel
-    let stats: AgentMemoryStatsModel
-    let memories: [AgentMemoryItemModel]
-}
-
-struct AgentMemorySyncResultModel: Codable, Equatable, Sendable {
-    let accountId: String
-    let revision: UInt64
-    let mergedFromCloud: Int
-    let totalMemories: Int
-    let encryptedBytes: Int
-    let syncedAt: String
-}
-
-// MARK: - Cognitive, Autonomy, Proactive & Multi-Agent Models (v17)
-
-struct PlanSubtaskNodeModel: Codable, Equatable, Identifiable, Sendable {
-    let id: String
-    let title: String
-    var dependsOn: [String]? = nil
-    let status: String
-    var assignedRole: String? = nil
-    var attempts: Int? = nil
-    var evidence: String? = nil
-}
-
-struct TaskLedgerModel: Codable, Equatable, Sendable {
-    var done: [String] = []
-    var blocked: [String] = []
-    var next: [String] = []
-    var openQuestions: [String] = []
-    var intermediateFindings: [String] = []
-
-    var hasEntries: Bool {
-        !done.isEmpty || !blocked.isEmpty || !next.isEmpty
-    }
-}
-
-struct ThreeTierMemoryStatsModel: Codable, Equatable, Sendable {
-    let episodicRaw: UInt64
-    let episodicUnconsolidated: UInt64
-    let semanticFacts: UInt64
-    let proceduralRecipes: UInt64
-    let skillsActive: UInt64
-    let lastConsolidatedAt: String?
-}
-
-struct InitiativeBudgetSnapshotModel: Codable, Equatable, Sendable {
-    let dateUtc: String
-    let actionsUsed: Int
-    let dailyCap: Int
-    let remaining: Int
-    let blockedCount: Int
-    let updatedAt: String
-}
-
-struct CognitiveOverviewModel: Codable, Equatable, Sendable {
-    let memoryTiers: ThreeTierMemoryStatsModel
-    let initiativeBudget: InitiativeBudgetSnapshotModel
-    let activeTriggersCount: Int
-    let resumableCheckpointsCount: Int
-    let recentOrchestrationsCount: Int
-}
-
-struct SleepConsolidationReportModel: Codable, Equatable, Sendable {
-    let episodesScanned: Int
-    let semanticDistilled: Int
-    let proceduralDistilled: Int
-    let noiseDiscarded: Int
-    let oldEpisodesPruned: Int
-    let consolidatedAt: String
-}
-
-struct SleepConsolidateResponseModel: Codable, Equatable, Sendable {
-    let consolidation: SleepConsolidationReportModel
-    let decayedSkillsPruned: Int
-    let memoryTiers: ThreeTierMemoryStatsModel
-}
-
-struct SkillParameterSpecModel: Codable, Equatable, Hashable, Sendable {
-    let name: String
-    let description: String
-    var defaultValue: String? = nil
-}
-
-struct AgentSkillModel: Codable, Identifiable, Equatable, Hashable, Sendable {
-    let id: String
-    let name: String
-    let version: Int
-    let description: String
-    let useWhen: String
-    let dontUseWhen: String
-    let originPattern: String
-    var parameters: [SkillParameterSpecModel] = []
-    var recipeSteps: [String] = []
-    let guidancePrompt: String
-    var sourceTaskId: String? = nil
-    let successCount: Int
-    let failCount: Int
-    let decayScore: Double
-    var lastUsedAt: String? = nil
-    let createdAt: String
-    let updatedAt: String
-}
-
-enum JSONValueModel: Codable, Equatable, Hashable, Sendable {
-    case string(String)
-    case int(Int)
-    case double(Double)
-    case bool(Bool)
-    case array([JSONValueModel])
-    case object([String: JSONValueModel])
-    case null
-
-    init(from decoder: Decoder) throws {
-        let container = try decoder.singleValueContainer()
-        if container.decodeNil() {
-            self = .null
-        } else if let b = try? container.decode(Bool.self) {
-            self = .bool(b)
-        } else if let i = try? container.decode(Int.self) {
-            self = .int(i)
-        } else if let d = try? container.decode(Double.self) {
-            self = .double(d)
-        } else if let s = try? container.decode(String.self) {
-            self = .string(s)
-        } else if let arr = try? container.decode([JSONValueModel].self) {
-            self = .array(arr)
-        } else if let obj = try? container.decode([String: JSONValueModel].self) {
-            self = .object(obj)
-        } else {
-            self = .null
-        }
-    }
-
-    func encode(to encoder: Encoder) throws {
-        var container = encoder.singleValueContainer()
-        switch self {
-        case .string(let s): try container.encode(s)
-        case .int(let i): try container.encode(i)
-        case .double(let d): try container.encode(d)
-        case .bool(let b): try container.encode(b)
-        case .array(let arr): try container.encode(arr)
-        case .object(let obj): try container.encode(obj)
-        case .null: try container.encodeNil()
-        }
-    }
-
-    var stringValue: String? {
-        if case .string(let s) = self { return s }
-        return nil
-    }
-
-    var objectValue: [String: JSONValueModel]? {
-        if case .object(let obj) = self { return obj }
-        return nil
-    }
-
-    var compactText: String {
-        switch self {
-        case .string(let s):
-            return s
-        case .int(let i):
-            return "\(i)"
-        case .double(let d):
-            return d.rounded() == d ? "\(Int(d))" : String(format: "%.3f", d)
-        case .bool(let b):
-            return b ? "true" : "false"
-        case .null:
-            return "null"
-        case .array(let arr):
-            return "[" + arr.map(\.compactText).joined(separator: ", ") + "]"
-        case .object(let obj):
-            let pairs = obj.keys.sorted().compactMap { k -> String? in
-                guard let v = obj[k] else { return nil }
-                return "\(k): \(v.compactText)"
-            }
-            return "{ " + pairs.joined(separator: ", ") + " }"
-        }
-    }
-
-    var prettyText: String {
-        prettyFormatted(indent: 0)
-    }
-
-    private func prettyFormatted(indent: Int) -> String {
-        let pad = String(repeating: "  ", count: indent)
-        let childPad = String(repeating: "  ", count: indent + 1)
-        switch self {
-        case .string(let s):
-            if let data = try? JSONEncoder().encode(s), let quoted = String(data: data, encoding: .utf8) {
-                return quoted
-            }
-            return "\"\(s)\""
-        case .int(let i):
-            return "\(i)"
-        case .double(let d):
-            return d.rounded() == d ? "\(Int(d))" : String(d)
-        case .bool(let b):
-            return b ? "true" : "false"
-        case .null:
-            return "null"
-        case .array(let arr):
-            if arr.isEmpty { return "[]" }
-            let items = arr.map { "\(childPad)\($0.prettyFormatted(indent: indent + 1))" }
-            return "[\n" + items.joined(separator: ",\n") + "\n\(pad)]"
-        case .object(let obj):
-            if obj.isEmpty { return "{}" }
-            let entries = obj.keys.sorted().compactMap { key -> String? in
-                guard let val = obj[key] else { return nil }
-                return "\(childPad)\"\(key)\": \(val.prettyFormatted(indent: indent + 1))"
-            }
-            return "{\n" + entries.joined(separator: ",\n") + "\n\(pad)}"
-        }
-    }
-}
-
-struct ProactiveTriggerModel: Codable, Identifiable, Equatable, Sendable {
-    let id: String
-    let name: String
-    let profileId: String
-    let kind: String
-    var condition: [String: JSONValueModel]? = nil
-    let goalTemplate: String
-    let enabled: Bool
-    let cooldownSecs: Int
-    var lastObservedHash: String? = nil
-    let lastFiredAt: String?
-    let fireCount: Int
-    var createdAt: String? = nil
-    var updatedAt: String? = nil
-
-    var kindLabel: String {
-        switch kind {
-        case "file_changed": "Watched File"
-        case "url_threshold": "Page Monitor"
-        case "webhook_event": "Event / Webhook"
-        case "schedule_wakeup": "Scheduled Check"
-        default: "Standing Goal"
-        }
-    }
-
-    var conditionSummary: String? {
-        guard let condition, !condition.isEmpty else { return nil }
-        for key in ["url", "path", "event"] {
-            if let val = condition[key]?.compactText, !val.isEmpty {
-                return "\(key): \(val)"
-            }
-        }
-        return JSONValueModel.object(condition).compactText
-    }
-}
-
-struct ProactiveTriggerInputModel: Codable, Sendable {
-    var id: String? = nil
-    var name: String
-    var profileId: String
-    var kind: String = "standing_goal"
-    var condition: [String: String] = [:]
-    var goalTemplate: String
-    var enabled: Bool = true
-    var cooldownSecs: Int = 900
-}
-
-struct OrchestrationWorkerArtifactModel: Codable, Equatable, Sendable {
-    let role: String
-    let subtaskId: String
-    let status: String
-    let summary: String
-    var claims: [JSONValueModel] = []
-    var proposedActions: [JSONValueModel] = []
-    var evidenceUrls: [String] = []
-    let confidence: Double
-    var blockers: [String] = []
-
-    init(
-        role: String,
-        subtaskId: String,
-        status: String,
-        summary: String,
-        claims: [JSONValueModel] = [],
-        proposedActions: [JSONValueModel] = [],
-        evidenceUrls: [String] = [],
-        confidence: Double,
-        blockers: [String] = []
-    ) {
-        self.role = role
-        self.subtaskId = subtaskId
-        self.status = status
-        self.summary = summary
-        self.claims = claims
-        self.proposedActions = proposedActions
-        self.evidenceUrls = evidenceUrls
-        self.confidence = confidence
-        self.blockers = blockers
-    }
-
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        role = try c.decode(String.self, forKey: .role)
-        subtaskId = try c.decode(String.self, forKey: .subtaskId)
-        status = try c.decode(String.self, forKey: .status)
-        summary = try c.decode(String.self, forKey: .summary)
-        claims = try c.decodeIfPresent([JSONValueModel].self, forKey: .claims) ?? []
-        proposedActions = try c.decodeIfPresent([JSONValueModel].self, forKey: .proposedActions) ?? []
-        evidenceUrls = try c.decodeIfPresent([String].self, forKey: .evidenceUrls) ?? []
-        confidence = try c.decodeIfPresent(Double.self, forKey: .confidence) ?? 0.0
-        blockers = try c.decodeIfPresent([String].self, forKey: .blockers) ?? []
-    }
-
-    var dispatchedBrowserTaskId: String? {
-        allDispatchedBrowserTasks.first?.taskId
-    }
-
-    var allDispatchedBrowserTasks: [(taskId: String, profileId: String?)] {
-        var seen = Set<String>()
-        var out: [(taskId: String, profileId: String?)] = []
-        for act in proposedActions {
-            if let obj = act.objectValue,
-               let tid = obj["dispatched_browser_task_id"]?.stringValue
-                ?? obj["dispatchedBrowserTaskId"]?.stringValue,
-               !tid.isEmpty,
-               seen.insert(tid).inserted
-            {
-                let pid = obj["profile_id"]?.stringValue ?? obj["profileId"]?.stringValue
-                out.append((tid, pid))
-            }
-        }
-        for claim in claims {
-            guard let obj = claim.objectValue else { continue }
-            let key = obj["key"]?.stringValue ?? ""
-            if key == "browser_task_id" || key == "browserTaskId" {
-                if let val = obj["value"]?.stringValue, !val.isEmpty, seen.insert(val).inserted {
-                    out.append((val, nil))
-                }
-            } else if key == "browser_observation" || key.hasPrefix("profile_observation:") {
-                if let valObj = obj["value"]?.objectValue,
-                   let tid = valObj["browser_task_id"]?.stringValue ?? valObj["browserTaskId"]?.stringValue,
-                   !tid.isEmpty,
-                   seen.insert(tid).inserted
-                {
-                    let pid = valObj["profile_id"]?.stringValue ?? valObj["profileId"]?.stringValue
-                    out.append((tid, pid))
-                }
-            }
-        }
-        return out
-    }
-}
-
-enum OrchestrationTopologyChoice: String, Codable, CaseIterable, Identifiable, Sendable {
-    case hierarchicalDag = "hierarchical_dag"
-    case parallelProfiles = "parallel_profiles"
-    case adversarialDebate = "adversarial_debate"
-    case researchVerify = "research_verify"
-
-    var id: String { rawValue }
-
-    var title: String {
-        switch self {
-        case .hierarchicalDag: "Pipeline DAG"
-        case .parallelProfiles: "Parallel Profiles"
-        case .adversarialDebate: "Adversarial Debate"
-        case .researchVerify: "Research & Verify"
-        }
-    }
-
-    var subtitle: String {
-        switch self {
-        case .hierarchicalDag: "Researcher → Builder → Operator → Critic over shared blackboard."
-        case .parallelProfiles: "Fan out across 2+ profiles in disjoint partitions & synthesize matrix."
-        case .adversarialDebate: "Blinded dual drafts + Devil's Advocate Critic + Arbiter verdict."
-        case .researchVerify: "Lean low-token Researcher → Critic fast verification loop."
-        }
-    }
-
-    var icon: String {
-        switch self {
-        case .hierarchicalDag: "arrow.triangle.branch"
-        case .parallelProfiles: "rectangle.split.3x1"
-        case .adversarialDebate: "scale.3d"
-        case .researchVerify: "bolt.shield"
-        }
-    }
-
-    var roleSummary: String {
-        switch self {
-        case .hierarchicalDag: "Researcher · Builder · Operator · Critic"
-        case .parallelProfiles: "Researcher · N×Profile Operators · Arbiter"
-        case .adversarialDebate: "Eval A ∥ Eval B · Devil's Advocate · Arbiter"
-        case .researchVerify: "Researcher · Critic"
-        }
-    }
-}
-
-struct OrchestrationArbiterNoteModel: Codable, Equatable, Sendable {
-    let key: String
-    let contendingRoles: [String]
-    var chosenValue: JSONValueModel? = nil
-    let rationale: String
-    let resolvedAt: String
-}
-
-struct BlackboardEntryModel: Codable, Identifiable, Equatable, Sendable {
-    let runId: String
-    let key: String
-    let value: JSONValueModel
-    let authorRole: String
-    let confidence: Double
-    let fencingToken: Int
-    var leaseOwner: String? = nil
-    var leaseExpiresAt: String? = nil
-    let updatedAt: String
-
-    var id: String { "\(runId):\(key)" }
-}
-
-struct OrchestrationWorkerMessageModel: Codable, Identifiable, Equatable, Sendable {
-    let id: String
-    let runId: String
-    let seq: Int
-    let fromRole: String
-    let toRole: String
-    var subtaskId: String? = nil
-    let artifact: OrchestrationWorkerArtifactModel
-    let createdAt: String
-}
-
-struct OrchestrationRunModel: Codable, Identifiable, Equatable, Sendable {
-    let id: String
-    let profileId: String?
-    let goal: String
-    let doneCriteria: String
-    let state: String
-    let maxIterations: Int
-    let iterationsUsed: Int
-    let maxTokens: Int
-    let tokensUsed: Int
-    var planDag: [PlanSubtaskNodeModel] = []
-    var artifacts: [OrchestrationWorkerArtifactModel] = []
-    var arbiterNotes: [OrchestrationArbiterNoteModel] = []
-    let finalResult: String?
-    let error: String?
-    let createdAt: String
-    let updatedAt: String
-
-    var isLive: Bool { state == "running" }
-
-    var inferredTopology: OrchestrationTopologyChoice {
-        let ids = Set(planDag.map(\.id))
-        if ids.contains("subtask_blinded_a") || ids.contains("subtask_arbiter_verdict") {
-            return .adversarialDebate
-        }
-        if ids.contains("subtask_arbiter_matrix") || ids.contains(where: { $0.hasPrefix("subtask_operate_") }) {
-            return .parallelProfiles
-        }
-        if !ids.isEmpty && !ids.contains("subtask_build") && ids.contains("subtask_research") {
-            return .researchVerify
-        }
-        return .hierarchicalDag
-    }
-
-    var allDispatchedBrowserTasks: [(taskId: String, profileId: String?)] {
-        var seen = Set<String>()
-        var out: [(taskId: String, profileId: String?)] = []
-        for art in artifacts {
-            for item in art.allDispatchedBrowserTasks where seen.insert(item.taskId).inserted {
-                out.append(item)
-            }
-        }
-        return out
-    }
-}
-
-struct OrchestrateRequestModel: Codable, Sendable {
-    var profileId: String? = nil
-    var profileIds: [String]? = nil
-    var topology: String? = nil
-    var goal: String
-    var url: String? = nil
-    var doneCriteria: String? = nil
-    var maxIterations: Int = 3
-    var maxSteps: Int? = nil
-    var maxTokens: Int = 24000
-    var executeBrowser: Bool = false
-    var headless: Bool? = nil
-    var awaitBrowser: Bool? = nil
-    var browserTimeoutSecs: Int? = nil
-    var background: Bool = true
-}
-
-struct SteerOrchestrationRequestModel: Codable, Sendable {
-    let note: String
-}
-
-struct OrchestrationDetailModel: Codable, Equatable, Sendable {
-    let run: OrchestrationRunModel
-    var blackboard: [BlackboardEntryModel] = []
-    var messages: [OrchestrationWorkerMessageModel] = []
-
-    init(
-        run: OrchestrationRunModel,
-        blackboard: [BlackboardEntryModel] = [],
-        messages: [OrchestrationWorkerMessageModel] = []
-    ) {
-        self.run = run
-        self.blackboard = blackboard
-        self.messages = messages
-    }
-
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        run = try c.decode(OrchestrationRunModel.self, forKey: .run)
-        blackboard = try c.decodeIfPresent([BlackboardEntryModel].self, forKey: .blackboard) ?? []
-        messages = try c.decodeIfPresent([OrchestrationWorkerMessageModel].self, forKey: .messages) ?? []
-    }
-}
-
 struct AgentActivityLogEntryModel: Codable, Identifiable, Equatable, Sendable {
     let id: String
     let source: String
@@ -4184,11 +3803,4 @@ struct ScheduleRunEntryModel: Codable, Identifiable, Equatable, Sendable {
     let firedAt: String
 
     var id: String { "\(scheduleId):\(firedAt):\(taskId ?? state)" }
-}
-
-struct ProactiveFireResponseModel: Codable, Equatable, Sendable {
-    let firedTaskIds: [String]
-    let blockedByBudget: Bool
-    let budget: InitiativeBudgetSnapshotModel
-    let message: String
 }

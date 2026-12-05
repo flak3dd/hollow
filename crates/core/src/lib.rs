@@ -29,8 +29,9 @@ pub use geo_locale::{
 };
 pub use identity::{ClaimedOs, GeoIdentity, IdentityId};
 pub use profile::{
-    normalize_folder, normalize_tags, Profile, ProfileEngine, ProfileId, ProfileLifecycleState,
-    ProfileSummary, WindowColor, WindowGeometry, MAX_FOLDER_CHARS, MAX_TAGS, MAX_TAG_CHARS,
+    normalize_folder, normalize_tags, ExternalAcpPreset, Profile, ProfileEngine, ProfileHarness,
+    ProfileId, ProfileLifecycleState, ProfileSummary, WindowColor, WindowGeometry,
+    MAX_FOLDER_CHARS, MAX_TAGS, MAX_TAG_CHARS,
 };
 pub use proxy::{ProxyConfig, ProxyCredentials, ProxyId, ProxyKind};
 pub use skin::{Accent, Density, Radius, Skin, Theme};

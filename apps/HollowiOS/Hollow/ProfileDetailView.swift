@@ -512,6 +512,8 @@ struct ColorSwatchPicker: View {
                         .frame(width: 28, height: 28)
                         .overlay(Circle().strokeBorder(Palette.text.opacity(selected ? 0.9 : 0), lineWidth: 2).padding(-4))
                         .scaleEffect(selected ? 1.05 : 1)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Color \(hex)")

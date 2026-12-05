@@ -117,19 +117,47 @@ platform_dir() {
 	printf '%s' "$arch"
 }
 
-if (( HOLLOW_MODE == 1 )); then
-	[[ -n "$HOLLOW_TARGET" ]] ||
-		die "--hollow requires a release version (e.g. 146.0.7680.31-hollow.1) or an archive URL"
+SCRIPT_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+DEFAULT_HOLLOW_VERSION="146.0.7680.31-hollow.1"
+HOLLOW_REPO_SLUG="${HOLLOW_ENGINE_REPO_SLUG:-flak3dd/hollow-engine}"
 
+if (( HOLLOW_MODE == 1 )); then
 	PLATFORM="$(platform_dir)"
 	ENGINES_DIR="$DATA_DIR/engines"
 
+	if [[ -z "$HOLLOW_TARGET" ]]; then
+		if (( FROM_LOCAL == 1 )); then
+			sibling_zip="$(cd "$SCRIPT_ROOT/.." && pwd)/hollow-engine/dist/$DEFAULT_HOLLOW_VERSION/hollow-engine-$PLATFORM.zip"
+			if [[ -f "$sibling_zip" ]]; then
+				HOLLOW_TARGET="$sibling_zip"
+			elif [[ -d "/Applications/Hollow Chromium.app" ]]; then
+				HOLLOW_TARGET="/Applications/Hollow Chromium.app"
+			else
+				die "no local Hollow engine build found at $sibling_zip or /Applications/Hollow Chromium.app"
+			fi
+		else
+			HOLLOW_TARGET="$DEFAULT_HOLLOW_VERSION"
+		fi
+	fi
+
+	candidate_urls=()
 	if [[ "$HOLLOW_TARGET" == http://* || "$HOLLOW_TARGET" == https://* || "$HOLLOW_TARGET" == file://* ]]; then
-		url="$HOLLOW_TARGET"
+		candidate_urls=("$HOLLOW_TARGET")
+		VERSION=""
+	elif [[ -e "$HOLLOW_TARGET" ]]; then
 		VERSION=""
 	else
 		VERSION="$HOLLOW_TARGET"
-		url="$HOLLOW_DOWNLOAD_BASE/$VERSION/hollow-engine-$PLATFORM.zip"
+		sibling_zip="$(cd "$SCRIPT_ROOT/.." && pwd)/hollow-engine/dist/$VERSION/hollow-engine-$PLATFORM.zip"
+		if (( FROM_LOCAL == 1 )) && [[ -f "$sibling_zip" ]]; then
+			HOLLOW_TARGET="$sibling_zip"
+		else
+			candidate_urls=(
+				"$HOLLOW_DOWNLOAD_BASE/$VERSION/hollow-engine-$PLATFORM.zip"
+				"https://github.com/$HOLLOW_REPO_SLUG/releases/download/v$VERSION/hollow-engine-$PLATFORM.zip"
+				"https://github.com/$HOLLOW_REPO_SLUG/releases/download/$VERSION/hollow-engine-$PLATFORM.zip"
+			)
+		fi
 	fi
 
 	if [[ -n "$VERSION" && -d "$ENGINES_DIR/$VERSION" && -f "$ENGINES_DIR/$VERSION/hollow-engine.json" ]] && (( FORCE == 0 )); then
@@ -139,16 +167,37 @@ if (( HOLLOW_MODE == 1 )); then
 		# shellcheck disable=SC2064 # the directory must outlive this trap's expansion
 		trap "rm -rf '$work'" EXIT
 
-		archive="$work/hollow-engine.archive"
-		printf 'downloading %s\n' "$url"
-		curl --fail --silent --show-error --location --progress-bar -o "$archive" "$url" ||
-			die "download failed: $url"
-
 		mkdir -p "$work/out"
-		if [[ "$url" == *.tar.gz || "$url" == *.tgz ]]; then
-			tar -xzf "$archive" -C "$work/out" || die "could not unpack tar.gz archive"
+		if [[ -d "$HOLLOW_TARGET" && "$HOLLOW_TARGET" == *.app ]]; then
+			# Direct local `.app` bundle import (expects adjacent hollow-engine.json).
+			bundle_parent="$(dirname "$HOLLOW_TARGET")"
+			[[ -f "$bundle_parent/hollow-engine.json" ]] ||
+				die "$bundle_parent/hollow-engine.json not found next to $HOLLOW_TARGET"
+			ditto "$HOLLOW_TARGET" "$work/out/$(basename "$HOLLOW_TARGET")"
+			cp "$bundle_parent/hollow-engine.json" "$work/out/hollow-engine.json"
 		else
-			unzip -q "$archive" -d "$work/out" || die "could not unpack zip archive"
+			archive="$work/hollow-engine.archive"
+			if [[ -f "$HOLLOW_TARGET" ]]; then
+				cp "$HOLLOW_TARGET" "$archive"
+				src_label="$HOLLOW_TARGET"
+			else
+				fetched_from=""
+				for try_url in "${candidate_urls[@]}"; do
+					printf 'downloading %s\n' "$try_url"
+					if curl --fail --silent --show-error --location --progress-bar -o "$archive" "$try_url"; then
+						fetched_from="$try_url"
+						break
+					fi
+				done
+				[[ -n "$fetched_from" ]] || die "download failed from all candidate URLs: ${candidate_urls[*]}"
+				src_label="$fetched_from"
+			fi
+
+			if [[ "${src_label:-}" == *.tar.gz || "${src_label:-}" == *.tgz ]]; then
+				tar -xzf "$archive" -C "$work/out" || die "could not unpack tar.gz archive"
+			else
+				unzip -q "$archive" -d "$work/out" || die "could not unpack zip archive"
+			fi
 		fi
 
 		marker="$(find "$work/out" -maxdepth 4 -type f -name 'hollow-engine.json' -print -quit 2>/dev/null)"
@@ -168,7 +217,7 @@ if schema != expected:
     sys.exit(f"hollow-engine.json spec_schema={schema}, expected {expected}")
 print(f"{chromium}-{fork}")
 PY
-		)" || die "invalid hollow-engine.json marker in $url"
+		)" || die "invalid hollow-engine.json marker in ${HOLLOW_TARGET:-$marker}"
 
 		if [[ -z "$VERSION" ]]; then
 			VERSION="$marker_version"
@@ -189,7 +238,11 @@ PY
 		TARGET="$ENGINES_DIR/$VERSION"
 		rm -rf "$TARGET"
 		mkdir -p "$TARGET"
-		cp -R "$unit" "$TARGET/"
+		if [[ "$unit" == *.app ]]; then
+			ditto "$unit" "$TARGET/$(basename "$unit")"
+		else
+			cp -R "$unit" "$TARGET/"
+		fi
 		cp "$marker" "$TARGET/hollow-engine.json"
 		printf 'installed Hollow engine %s -> %s\n' "$VERSION" "$TARGET"
 	fi

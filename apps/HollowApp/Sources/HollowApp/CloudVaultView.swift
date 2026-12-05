@@ -71,7 +71,7 @@ struct CloudVaultView: View {
         HStack(spacing: 12) {
             Image(systemName: "lock.icloud.fill")
                 .font(.system(size: 22))
-                .foregroundStyle(Palette.accent)
+                .foregroundStyle(Palette.accentInk)
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 8) {
                     Text("Cloud Backup")
@@ -218,7 +218,7 @@ struct CloudVaultView: View {
                             HStack {
                                 Label("Save your new Vault Secret Key in your recovery kit", systemImage: "key.fill")
                                     .font(Typo.small.weight(.semibold))
-                                    .foregroundStyle(Palette.live)
+                                    .foregroundStyle(Palette.liveInk)
                                 Spacer()
                                 Button(copiedKey ? "Copied" : "Copy Secret Key") {
                                     NSPasteboard.general.clearContents()

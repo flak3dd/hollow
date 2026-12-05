@@ -29,6 +29,7 @@ function setup(overrides?: Partial<Env>) {
     STRIPE_SECRET_KEY: "sk_test_mock_key",
     STRIPE_WEBHOOK_SECRET: WEBHOOK_SECRET,
     HOLLOW_SALES_ENABLED: "true",
+    HOLLOW_BILLING_MODE: "payment",
     HOLLOW_STRIPE_PRICE_ID: PRICE,
     HOLLOW_PUBLIC_ORIGIN: "https://hollowbrowser.com",
     ...overrides,

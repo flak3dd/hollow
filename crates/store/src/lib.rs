@@ -13,13 +13,11 @@ use time::OffsetDateTime;
 mod autofill;
 mod automation;
 mod cloud_crypto;
-mod cognitive;
 mod cookies;
 mod crypto;
 mod diagnostics;
 mod identity;
 mod keys;
-mod memory;
 mod proxy;
 mod workflow;
 
@@ -27,17 +25,6 @@ pub use cloud_crypto::{
     derive_cloud_vault_keys, derive_mailbox_key, generate_vault_secret_key, hkdf_sha256,
     hmac_sha256, hmac_sha256_hex, normalize_vault_secret_key, pbkdf2_hmac_sha256,
     DEFAULT_KDF_ITERATIONS,
-};
-pub use cognitive::{
-    build_initial_plan_dag, compute_plan_delta, sync_ledger_from_dag, today_utc_date_key,
-    ArbiterResolution, BlackboardEntry, BlackboardWriteOutcome, CheckpointStore, EpisodicLogInput,
-    EpisodicMemoryStore, EventTriggerInput, InitiativeAcquireOutcome, InitiativeBudgetSnapshot,
-    MemoryTier, OrchestrationStore, PlanDeltaAction, PlanDeltaRecord, PlanSubtaskNode,
-    ProactiveStore, ProactiveTriggerKind, SkillInput, SkillParameterSpec, SkillStore,
-    SleepConsolidationReport, StoredEpisodicLog, StoredEventTrigger, StoredOrchestrationRun,
-    StoredSkill, StoredTaskCheckpoint, SubtaskStatus, TaskLedger, ThreeTierMemoryStats,
-    TypedWorkerArtifact, WorkerMessageRow, WorkerRole, DEFAULT_DAILY_INITIATIVE_CAP,
-    V17_COGNITIVE_AUTONOMY_COLLABORATION,
 };
 
 pub use autofill::{
@@ -64,16 +51,10 @@ pub use diagnostics::{
 pub use identity::IdentityStore;
 pub use keys::{
     default_key_sources, resolve_key, resolve_key_with_source, EnvKeySource, FileKeySource,
-    KeySource, MemoryKeySource, ResolvedKey, NO_KEYCHAIN,
-};
-pub use memory::{
-    extract_intent_keywords, AgentMemoryKind, AgentMemoryStats, AgentMemoryStore,
-    StoredAgentMemoryRow, DEFAULT_MEMORY_ACCOUNT_ID,
+    KeySource, MemoryKeySource, ResolvedKey, NO_KEYCHAIN, USE_KEYCHAIN,
 };
 pub use proxy::{ProxyStore, ProxySummary, StoredProxy};
-pub use workflow::{
-    ActivityStore, RecipeStore, StoredActivity, StoredRecipe, StoredTaskCommand, TaskCommandStore,
-};
+pub use workflow::{ActivityStore, StoredActivity};
 
 #[cfg(all(target_os = "macos", feature = "keychain"))]
 pub use keys::KeychainKeySource;
@@ -784,7 +765,92 @@ const MIGRATIONS: &[Migration] = &[
         V17_COGNITIVE_AUTONOMY_COLLABORATION,
     ),
     Migration::sql_only(18, "companion_mailbox_worker", V18_COMPANION_MAILBOX),
+    Migration::sql_only(
+        19,
+        "drop_retired_automation_tables",
+        V19_DROP_RETIRED_AUTOMATION_TABLES,
+    ),
 ];
+
+const V17_COGNITIVE_AUTONOMY_COLLABORATION: &str = r#"
+CREATE TABLE IF NOT EXISTS agent_episodic_logs (
+    id              TEXT PRIMARY KEY NOT NULL,
+    created_at      TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS agent_skills (
+    id              TEXT PRIMARY KEY NOT NULL,
+    name            TEXT NOT NULL UNIQUE,
+    created_at      TEXT NOT NULL,
+    updated_at      TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS agent_task_checkpoints (
+    task_id         TEXT PRIMARY KEY NOT NULL,
+    profile_id      TEXT NOT NULL,
+    goal            TEXT NOT NULL,
+    updated_at      TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS agent_event_triggers (
+    id              TEXT PRIMARY KEY NOT NULL,
+    name            TEXT NOT NULL,
+    profile_id      TEXT NOT NULL,
+    kind            TEXT NOT NULL,
+    goal_template   TEXT NOT NULL,
+    created_at      TEXT NOT NULL,
+    updated_at      TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS agent_initiative_budget (
+    date_utc        TEXT PRIMARY KEY NOT NULL,
+    updated_at      TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS agent_orchestration_runs (
+    id              TEXT PRIMARY KEY NOT NULL,
+    goal            TEXT NOT NULL,
+    done_criteria   TEXT NOT NULL,
+    state           TEXT NOT NULL,
+    created_at      TEXT NOT NULL,
+    updated_at      TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS agent_blackboard_entries (
+    run_id          TEXT NOT NULL,
+    key             TEXT NOT NULL,
+    value_json      TEXT NOT NULL,
+    author_role     TEXT NOT NULL,
+    updated_at      TEXT NOT NULL,
+    PRIMARY KEY (run_id, key)
+);
+CREATE TABLE IF NOT EXISTS agent_worker_messages (
+    id              TEXT PRIMARY KEY NOT NULL,
+    run_id          TEXT NOT NULL,
+    seq             INTEGER NOT NULL,
+    from_role       TEXT NOT NULL,
+    to_role         TEXT NOT NULL,
+    artifact_json   TEXT NOT NULL,
+    created_at      TEXT NOT NULL
+);
+"#;
+
+/// v19 drops retired bespoke orchestrator, cognitive memory, skill, recipe, and
+/// task-command SQLite tables superseded by Grok Build + `hollow-mcp`.
+const V19_DROP_RETIRED_AUTOMATION_TABLES: &str = r#"
+DROP TABLE IF EXISTS agent_worker_messages;
+DROP TABLE IF EXISTS agent_blackboard_entries;
+DROP TABLE IF EXISTS agent_orchestration_runs;
+DROP TABLE IF EXISTS agent_episodic_logs;
+DROP TABLE IF EXISTS agent_skills;
+DROP TABLE IF EXISTS agent_task_checkpoints;
+DROP TABLE IF EXISTS agent_event_triggers;
+DROP TABLE IF EXISTS agent_initiative_budget;
+DROP TABLE IF EXISTS agent_memories;
+DROP TABLE IF EXISTS agent_recipes;
+DROP TABLE IF EXISTS task_commands;
+DROP TABLE IF EXISTS orchestration_runs;
+DROP TABLE IF EXISTS worker_messages;
+DROP TABLE IF EXISTS blackboard_entries;
+DROP TABLE IF EXISTS episodic_logs;
+DROP TABLE IF EXISTS stored_skills;
+DROP TABLE IF EXISTS task_ledgers;
+DROP TABLE IF EXISTS event_triggers;
+"#;
 
 const V18_COMPANION_MAILBOX: &str = r#"
 CREATE TABLE IF NOT EXISTS companion_devices (
@@ -2121,6 +2187,53 @@ mod tests {
             assert_eq!(p.tags, ["Work"]);
             assert_eq!(p.folder.as_deref(), Some("Clients"));
             assert_eq!(p.engine, hollow_core::ProfileEngine::Vendored);
+        }
+    }
+
+    #[test]
+    fn v19_drops_retired_cognitive_and_orchestrator_tables_while_preserving_substrate() {
+        let secrets = test_secrets();
+        let conn = open_in_memory(&secrets).unwrap();
+        assert_eq!(schema_version(&conn).unwrap(), 19);
+
+        for retired in [
+            "agent_worker_messages",
+            "agent_blackboard_entries",
+            "agent_orchestration_runs",
+            "agent_episodic_logs",
+            "agent_skills",
+            "agent_task_checkpoints",
+            "agent_event_triggers",
+            "agent_initiative_budget",
+            "agent_memories",
+            "agent_recipes",
+            "task_commands",
+        ] {
+            assert!(
+                conn.prepare(&format!("SELECT * FROM {retired} LIMIT 1"))
+                    .is_err(),
+                "retired table `{retired}` must be dropped by v19"
+            );
+        }
+
+        for preserved in [
+            "profiles",
+            "proxies",
+            "identities",
+            "vault_secrets",
+            "autofill_presets",
+            "autofill_receipts",
+            "automation_playbooks",
+            "automation_schedules",
+            "automation_batches",
+            "automation_tasks",
+            "matrix_runs",
+        ] {
+            assert!(
+                conn.prepare(&format!("SELECT * FROM {preserved} LIMIT 1"))
+                    .is_ok(),
+                "substrate table `{preserved}` must remain intact"
+            );
         }
     }
 }

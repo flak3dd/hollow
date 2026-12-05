@@ -21,8 +21,21 @@ import AppKit
 // MARK: - Palette
 
 enum Palette {
-    /// Adaptive colour helper that pairs lighter Slate-Blue dark surfaces with
-    /// crisp Pearl-Alabaster daylight surfaces.
+    /// Adaptive colour helper built from generated `DesignTokens.Pair`.
+    private static func fromToken(
+        _ pair: DesignTokens.Pair,
+        darkAlpha: CGFloat? = nil,
+        lightAlpha: CGFloat? = nil
+    ) -> Color {
+        Color(nsColor: NSColor(name: nil) { appearance in
+            let isLight = appearance.bestMatch(from: [.aqua, .darkAqua]) == .aqua
+            let c = isLight ? pair.light : pair.dark
+            let alpha = (isLight ? lightAlpha : darkAlpha) ?? c.a
+            return NSColor(srgbRed: c.r, green: c.g, blue: c.b, alpha: alpha)
+        })
+    }
+
+    /// Adaptive colour helper for bespoke non-token values (glass gradient stops, AA inks).
     private static func adaptive(
         dark: (CGFloat, CGFloat, CGFloat, CGFloat),
         light: (CGFloat, CGFloat, CGFloat, CGFloat)
@@ -34,39 +47,16 @@ enum Palette {
         })
     }
 
-    // Window backdrop, sidebar/header panel, raised frosted card, smoked-glass controls, and recessed well.
-    // Dark mode pairs deep slate-indigo rail/wells with lifted frosted glass cards and contrasting smoked buttons;
-    // Light mode pairs a crisp pearl-mist canvas (#F1F4F9) with deeper smoked-slate sidebar/wells/buttons (#DFE5EF / #D2DAE9)
-    // so glassmorphic containers and interactive buttons pop cleanly against the background.
-    static let void = adaptive(
-        dark: (0.129, 0.157, 0.227, 1.0),
-        light: (0.945, 0.955, 0.975, 1.0)
-    )
-    static let panel = adaptive(
-        dark: (0.157, 0.192, 0.278, 0.90),
-        light: (0.902, 0.920, 0.953, 0.90)
-    )
-    static let raised = adaptive(
-        dark: (0.196, 0.239, 0.341, 0.86),
-        light: (0.984, 0.988, 0.996, 0.86)
-    )
-    static let elevated = adaptive(
-        dark: (0.247, 0.302, 0.427, 0.90),
-        light: (0.824, 0.855, 0.912, 0.92)
-    )
-    static let inset = adaptive(
-        dark: (0.098, 0.122, 0.180, 0.88),
-        light: (0.855, 0.880, 0.925, 0.88)
-    )
+    // Window backdrop, sidebar/header panel, raised frosted card, smoked-glass controls, and recessed well
+    // sourced from `DesignTokens.Color` (`design/tokens.json`).
+    static let void = fromToken(DesignTokens.Color.bgBase)
+    static let panel = fromToken(DesignTokens.Color.bgSurface, darkAlpha: 0.90, lightAlpha: 0.90)
+    static let raised = fromToken(DesignTokens.Color.bgRaised, darkAlpha: 0.86, lightAlpha: 0.86)
+    static let elevated = fromToken(DesignTokens.Color.bgElevated, darkAlpha: 0.90, lightAlpha: 0.92)
+    static let inset = fromToken(DesignTokens.Color.bgInset, darkAlpha: 0.88, lightAlpha: 0.88)
     /// Darker smoked-glass structural rail & viewport stage.
-    static let deep = adaptive(
-        dark: (0.094, 0.116, 0.173, 1.0),
-        light: (0.875, 0.898, 0.937, 1.0)
-    )
-    static let deepRaised = adaptive(
-        dark: (0.122, 0.149, 0.220, 1.0),
-        light: (0.910, 0.929, 0.961, 1.0)
-    )
+    static let deep = fromToken(DesignTokens.Color.bgDeep)
+    static let deepRaised = fromToken(DesignTokens.Color.bgDeepRaised)
 
     /// Smoked-glass gradient stops, specular rim highlight, and contact shadow.
     static let glassCardTop = adaptive(
@@ -103,44 +93,35 @@ enum Palette {
     static var surface: Color { panel }
     static var well: Color { deepRaised }
 
-    static let stroke = adaptive(
-        dark: (1.0, 1.0, 1.0, 0.14),
-        light: (0.07, 0.11, 0.20, 0.15)
-    )
-    static let strokeStrong = adaptive(
-        dark: (1.0, 1.0, 1.0, 0.24),
-        light: (0.07, 0.11, 0.20, 0.25)
-    )
+    static let stroke = fromToken(DesignTokens.Color.stroke)
+    static let strokeStrong = fromToken(DesignTokens.Color.strokeStrong)
 
-    static let text = adaptive(
-        dark: (0.973, 0.980, 1.000, 1.0),
-        light: (0.078, 0.102, 0.153, 1.0)
-    )
-    static let textDim = adaptive(
-        dark: (0.824, 0.863, 0.941, 1.0),
-        light: (0.275, 0.333, 0.424, 1.0)
-    )
-    static let textFaint = adaptive(
-        dark: (0.682, 0.733, 0.827, 1.0),
-        light: (0.333, 0.392, 0.482, 1.0)
-    )
+    static let text = fromToken(DesignTokens.Color.textPrimary)
+    static let textDim = fromToken(DesignTokens.Color.textSecondary)
+    static let textFaint = fromToken(DesignTokens.Color.textTertiary)
 
     /// A running browser. The one colour that means "this costs resources".
-    static let live = adaptive(
+    static let live = fromToken(DesignTokens.Color.statusLive)
+    static let starting = fromToken(DesignTokens.Color.statusStarting)
+    static let failed = fromToken(DesignTokens.Color.statusFailed)
+    static let accent = fromToken(DesignTokens.Color.accent)
+
+    /// WCAG AA (>= 4.5:1) semantic foreground ink variants across all dark & light surfaces.
+    static let accentInk = adaptive(
+        dark: (0.639, 0.741, 1.000, 1.0),
+        light: (0.118, 0.259, 0.624, 1.0)
+    )
+    static let liveInk = adaptive(
         dark: (0.200, 0.867, 0.616, 1.0),
-        light: (0.063, 0.635, 0.427, 1.0)
+        light: (0.024, 0.416, 0.271, 1.0)
     )
-    static let starting = adaptive(
+    static let startingInk = adaptive(
         dark: (0.992, 0.769, 0.216, 1.0),
-        light: (0.835, 0.533, 0.039, 1.0)
+        light: (0.522, 0.302, 0.000, 1.0)
     )
-    static let failed = adaptive(
-        dark: (0.988, 0.435, 0.435, 1.0),
-        light: (0.847, 0.216, 0.216, 1.0)
-    )
-    static let accent = adaptive(
-        dark: (0.510, 0.635, 1.000, 1.0),
-        light: (0.220, 0.400, 0.890, 1.0)
+    static let failedInk = adaptive(
+        dark: (1.000, 0.690, 0.690, 1.0),
+        light: (0.682, 0.118, 0.118, 1.0)
     )
 
     /// Choose readable ink for filled semantic buttons in either appearance.
@@ -163,13 +144,13 @@ enum Palette {
         return luminance > 0.179 ? Color(red: 0.035, green: 0.055, blue: 0.09) : .white
     }
 
-    /// Resolves a WCAG AA (`>= 5.0:1`) foreground ink for semantic tints (`live`,
-    /// `starting`, `failed`, `accent`) when used as text/icons on light surfaces
-    /// or light tinted pills, while keeping canonical `tokens.json` colors untouched
-    /// for dark mode, dots, borders, and solid button fills.
+    /// Resolves a WCAG AA (`>= 4.5:1`) foreground ink in BOTH dark and light modes,
+    /// lifting dim semantic tints (such as `accent`/`failed` on `elevated` in dark mode)
+    /// and darkening bright hues on light surfaces.
     static func readableInk(for tint: Color, scheme: ColorScheme) -> Color {
-        guard scheme == .light else { return tint }
-        guard let appearance = NSAppearance(named: .aqua) else { return tint }
+        guard let appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua) else {
+            return tint
+        }
         var resolved: NSColor?
         appearance.performAsCurrentDrawingAppearance {
             resolved = NSColor(tint).usingColorSpace(.sRGB)
@@ -181,15 +162,57 @@ enum Palette {
         let luminance = 0.2126 * linear(rgb.redComponent)
             + 0.7152 * linear(rgb.greenComponent)
             + 0.0722 * linear(rgb.blueComponent)
-        guard luminance > 0.095 else { return tint }
-        let targetLuminance: CGFloat = 0.078
+        if scheme == .dark {
+            // In dark mode, lift low-luminance colors toward white so ratio >= 4.5:1 even on `elevated`.
+            guard luminance < 0.49 else { return tint }
+            let targetLuminance: CGFloat = 0.52
+            let t = min(1.0, max(0.0, (targetLuminance - luminance) / max(0.01, 1.0 - luminance)))
+            let lift = pow(t, 0.65)
+            return Color(
+                .sRGB,
+                red: Double(max(0, min(1, rgb.redComponent + (1.0 - rgb.redComponent) * lift))),
+                green: Double(max(0, min(1, rgb.greenComponent + (1.0 - rgb.greenComponent) * lift))),
+                blue: Double(max(0, min(1, rgb.blueComponent + (1.0 - rgb.blueComponent) * lift))),
+                opacity: Double(rgb.alphaComponent)
+            )
+        } else {
+            guard luminance > 0.095 else { return tint }
+            let targetLuminance: CGFloat = 0.072
+            let scale = pow(targetLuminance / max(luminance, 0.001), 1.0 / 2.2)
+            return Color(
+                .sRGB,
+                red: Double(max(0, min(1, rgb.redComponent * scale))),
+                green: Double(max(0, min(1, rgb.greenComponent * scale))),
+                blue: Double(max(0, min(1, rgb.blueComponent * scale))),
+                opacity: Double(rgb.alphaComponent)
+            )
+        }
+    }
+
+    /// Resolves a WCAG >= 3:1 non-text dot/icon fill in light mode (leaving dark mode untouched).
+    static func dotFill(for color: Color, scheme: ColorScheme) -> Color {
+        guard scheme == .light else { return color }
+        guard let appearance = NSAppearance(named: .aqua) else { return color }
+        var resolved: NSColor?
+        appearance.performAsCurrentDrawingAppearance {
+            resolved = NSColor(color).usingColorSpace(.sRGB)
+        }
+        guard let rgb = resolved else { return color }
+        func linear(_ component: CGFloat) -> CGFloat {
+            component <= 0.04045 ? component / 12.92 : pow((component + 0.055) / 1.055, 2.4)
+        }
+        let luminance = 0.2126 * linear(rgb.redComponent)
+            + 0.7152 * linear(rgb.greenComponent)
+            + 0.0722 * linear(rgb.blueComponent)
+        guard luminance > 0.165 else { return color }
+        let targetLuminance: CGFloat = 0.145
         let scale = pow(targetLuminance / max(luminance, 0.001), 1.0 / 2.2)
         return Color(
             .sRGB,
             red: Double(max(0, min(1, rgb.redComponent * scale))),
             green: Double(max(0, min(1, rgb.greenComponent * scale))),
             blue: Double(max(0, min(1, rgb.blueComponent * scale))),
-            opacity: 1
+            opacity: Double(rgb.alphaComponent)
         )
     }
 }
@@ -210,19 +233,21 @@ extension ServerState {
 // MARK: - Type
 
 enum Typo {
+    static let display = Font.system(size: 22, weight: .bold)
+    static let pageTitle = Font.system(size: 18, weight: .semibold)
     static let title = Font.system(size: 16, weight: .semibold)
-    static let heading = Font.system(size: 10.5, weight: .semibold)
+    static let heading = Font.system(size: 11, weight: .semibold)
     static let body = Font.system(size: 13)
     static let small = Font.system(size: 12)
-    static let micro = Font.system(size: 10.5, weight: .medium)
+    static let micro = Font.system(size: 11, weight: .medium)
     static let value = Font.system(size: 13, weight: .semibold).monospacedDigit()
     static let metric = Font.system(size: 17, weight: .semibold).monospacedDigit()
 
     /// Identifiers, ports, paths and log lines. Anything a user might have to
     /// read aloud or type back in.
     static let mono = Font.system(size: 12, design: .monospaced).monospacedDigit()
-    static let monoSmall = Font.system(size: 11, design: .monospaced).monospacedDigit()
-    static let monoMicro = Font.system(size: 10, weight: .medium, design: .monospaced).monospacedDigit()
+    static let monoSmall = Font.system(size: 11.5, design: .monospaced).monospacedDigit()
+    static let monoMicro = Font.system(size: 11, weight: .medium, design: .monospaced).monospacedDigit()
     static let monoLarge = Font.system(size: 13, weight: .medium, design: .monospaced).monospacedDigit()
 }
 
@@ -472,6 +497,7 @@ struct StatusDot: View {
     var size: CGFloat = 8
     var glow: Bool = false
     @State private var pulse = false
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage(HollowPrefs.visualEffects) private var visualEffectsRaw = VisualEffectsPref.full.rawValue
 
@@ -480,12 +506,13 @@ struct StatusDot: View {
     }
 
     var body: some View {
+        let dotColor = Palette.dotFill(for: color, scheme: colorScheme)
         Circle()
-            .fill(color)
+            .fill(dotColor)
             .frame(width: size, height: size)
             .overlay(
                 Circle()
-                    .fill(color)
+                    .fill(dotColor)
                     .blur(radius: 3)
                     .opacity(pulse ? 0.55 : 0)
                     .scaleEffect(pulse ? 1.9 : 1)
@@ -847,7 +874,7 @@ struct CalmDisclosure<Content: View>: View {
                 HStack(spacing: 8) {
                     Image(systemName: "chevron.right")
                         .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(isExpanded ? Palette.accent : Palette.textFaint)
+                        .foregroundStyle(isExpanded ? Palette.accentInk : Palette.textFaint)
                         .rotationEffect(.degrees(isExpanded ? 90 : 0))
                         .frame(width: 12, height: 12)
 
@@ -912,7 +939,7 @@ struct EmptyState: View {
         VStack(spacing: 13) {
             Image(systemName: icon)
                 .font(.system(size: 22, weight: .medium))
-                .foregroundStyle(Palette.accent)
+                .foregroundStyle(Palette.accentInk)
                 .frame(width: 50, height: 50)
                 .background(Palette.accent.opacity(0.12))
                 .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
@@ -1054,7 +1081,7 @@ struct PipelineStageStrip: View {
                 Text(item.step)
                     .font(Typo.monoMicro.weight(.bold))
                     .monospacedDigit()
-                    .foregroundStyle(item.isActive ? Palette.accent : Palette.textFaint)
+                    .foregroundStyle(item.isActive ? Palette.accentInk : Palette.textFaint)
                     .padding(.horizontal, 5)
                     .padding(.vertical, 2)
                     .background(
@@ -1145,7 +1172,7 @@ struct SubnavTabBar<Tab: Hashable>: View {
                             if let icon = item.icon {
                                 Image(systemName: icon)
                                     .font(.system(size: 11, weight: isOn ? .semibold : .regular))
-                                    .foregroundStyle(isOn ? Palette.accent : Palette.textFaint)
+                                    .foregroundStyle(isOn ? Palette.accentInk : Palette.textFaint)
                             }
                             Text(item.title)
                                 .font(Typo.small.weight(isOn ? .semibold : .medium))
@@ -1263,7 +1290,7 @@ struct DropdownTabSelector<Tab: Hashable>: View {
                 if let icon = current.icon {
                     Image(systemName: icon)
                         .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(Palette.accent)
+                        .foregroundStyle(Palette.accentInk)
                 }
                 Text(current.title)
                     .font(Typo.small.weight(.semibold))
@@ -1315,7 +1342,7 @@ struct InlineError: View {
         HStack(alignment: .top, spacing: 8) {
             Image(systemName: "exclamationmark.triangle")
                 .font(.system(size: 12))
-                .foregroundStyle(Palette.failed)
+                .foregroundStyle(Palette.failedInk)
             Text(message)
                 .font(Typo.small)
                 .foregroundStyle(Palette.textDim)
@@ -1417,7 +1444,7 @@ struct WorkbenchSectionHeader<Trailing: View>: View {
             if let icon {
                 Image(systemName: icon)
                     .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(Palette.accent)
+                    .foregroundStyle(Palette.accentInk)
             }
             Text(title.uppercased())
                 .font(Typo.monoMicro.weight(.semibold))

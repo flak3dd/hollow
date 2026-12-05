@@ -8,27 +8,27 @@ public static class DesignTokens
     public static class Dark
     {
         /// <summary><c>bg.base</c></summary>
-        public const string BgBase = "#171C28";
+        public const string BgBase = "#21283A";
         /// <summary><c>bg.surface</c></summary>
-        public const string BgSurface = "#1E2534";
+        public const string BgSurface = "#283147";
         /// <summary><c>bg.raised</c></summary>
-        public const string BgRaised = "#273042";
+        public const string BgRaised = "#323D57";
         /// <summary><c>bg.elevated</c></summary>
-        public const string BgElevated = "#313C52";
+        public const string BgElevated = "#3F4D6D";
         /// <summary><c>bg.inset</c></summary>
-        public const string BgInset = "#1A202D";
+        public const string BgInset = "#191F2E";
         /// <summary><c>bg.deep</c></summary>
-        public const string BgDeep = "#0B0E19";
+        public const string BgDeep = "#181D2C";
         /// <summary><c>bg.deep.raised</c></summary>
-        public const string BgDeepRaised = "#0E1320";
+        public const string BgDeepRaised = "#1F2638";
         /// <summary><c>text.primary</c></summary>
-        public const string TextPrimary = "#F6F8FC";
+        public const string TextPrimary = "#F8FAFF";
         /// <summary><c>text.secondary</c></summary>
-        public const string TextSecondary = "#C3CFE1";
+        public const string TextSecondary = "#D2DCF0";
         /// <summary><c>text.tertiary</c></summary>
-        public const string TextTertiary = "#AAB6C9";
+        public const string TextTertiary = "#BAC7DE";
         /// <summary><c>accent</c></summary>
-        public const string Accent = "#7496FF";
+        public const string Accent = "#82A2FF";
         /// <summary><c>status.live</c></summary>
         public const string StatusLive = "#33DD9D";
         /// <summary><c>status.starting</c></summary>
@@ -36,34 +36,34 @@ public static class DesignTokens
         /// <summary><c>status.failed</c></summary>
         public const string StatusFailed = "#FC6F6F";
         /// <summary><c>status.stopped</c></summary>
-        public const string StatusStopped = "#AAB6C9";
+        public const string StatusStopped = "#BAC7DE";
     }
 
     /// <summary>Light forms.</summary>
     public static class Light
     {
         /// <summary><c>bg.base</c></summary>
-        public const string BgBase = "#F1F5F9";
+        public const string BgBase = "#F1F4F9";
         /// <summary><c>bg.surface</c></summary>
-        public const string BgSurface = "#E7ECF4";
+        public const string BgSurface = "#E6EBF3";
         /// <summary><c>bg.raised</c></summary>
-        public const string BgRaised = "#FFFFFF";
+        public const string BgRaised = "#FBFCFE";
         /// <summary><c>bg.elevated</c></summary>
-        public const string BgElevated = "#EEF2F9";
+        public const string BgElevated = "#D2DAE9";
         /// <summary><c>bg.inset</c></summary>
-        public const string BgInset = "#F4F7FB";
+        public const string BgInset = "#DAE0EC";
         /// <summary><c>bg.deep</c></summary>
-        public const string BgDeep = "#E2E8F0";
+        public const string BgDeep = "#DFE5EF";
         /// <summary><c>bg.deep.raised</c></summary>
-        public const string BgDeepRaised = "#EAEFF5";
+        public const string BgDeepRaised = "#E8EDF5";
         /// <summary><c>text.primary</c></summary>
         public const string TextPrimary = "#141A27";
         /// <summary><c>text.secondary</c></summary>
         public const string TextSecondary = "#46556C";
         /// <summary><c>text.tertiary</c></summary>
-        public const string TextTertiary = "#55647B";
+        public const string TextTertiary = "#4A5668";
         /// <summary><c>accent</c></summary>
-        public const string Accent = "#335DCC";
+        public const string Accent = "#3866E3";
         /// <summary><c>status.live</c></summary>
         public const string StatusLive = "#10A26D";
         /// <summary><c>status.starting</c></summary>
@@ -71,6 +71,6 @@ public static class DesignTokens
         /// <summary><c>status.failed</c></summary>
         public const string StatusFailed = "#D83737";
         /// <summary><c>status.stopped</c></summary>
-        public const string StatusStopped = "#55647B";
+        public const string StatusStopped = "#4A5668";
     }
 }

@@ -33,8 +33,10 @@ use crate::service::{IdentityInput, ProfileSpec, ProxyInput, Service};
 use hollow_core::Skin;
 mod args;
 mod errors;
+pub mod worker;
 use args::*;
 use errors::*;
+pub use worker::{serve_worker_stdio, WorkerScope, WorkerToolset};
 
 /// The MCP surface. Holds only a handle to the shared service, so an MCP client
 /// and the HTTP listener operate on exactly the same state.
@@ -813,6 +815,7 @@ impl Toolset {
         let id = task_id(&args.id)?;
         let req_body = crate::agent::ResumeTaskRequest {
             operator_note: args.operator_note,
+            ..Default::default()
         };
         if let Some(api) = self.api().await {
             let val: serde_json::Value = api
@@ -1104,7 +1107,7 @@ impl Toolset {
         let res = crate::playbooks::execute_playbook(
             &self.service,
             &self.launcher,
-            &self.agents,
+            self.agents.harness(),
             pid,
             &args.playbook_id,
             args.request.unwrap_or_default(),
@@ -1157,7 +1160,7 @@ impl Toolset {
         let view = self
             .agents
             .batches()
-            .start(self.agents.clone(), spec)
+            .start(self.agents.harness().clone(), spec)
             .await
             .map_err(invalid)?;
         ok(json!(view))

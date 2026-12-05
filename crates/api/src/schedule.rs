@@ -37,7 +37,7 @@ use hollow_store::{now_rfc3339, StoredScheduleRow};
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
-use crate::agent::AgentRunner;
+use crate::harness::HarnessCoordinator;
 use crate::launch::Launcher;
 use crate::service::{ApiError, Service};
 
@@ -384,7 +384,7 @@ impl From<ScheduleError> for ApiError {
 /// over either front end is the schedule the tick fires.
 pub struct ScheduleCoordinator {
     service: Arc<Service>,
-    agents: Arc<AgentRunner>,
+    harness: Arc<HarnessCoordinator>,
     /// Firing log, newest last, capped. In memory because a run that has
     /// already been answered (started or refused) is diagnostic history, not
     /// durable state; the task journal is the durable half.
@@ -397,10 +397,10 @@ pub struct ScheduleCoordinator {
 const MAX_KEPT_RUNS: usize = 500;
 
 impl ScheduleCoordinator {
-    pub fn new(service: Arc<Service>, agents: Arc<AgentRunner>) -> Self {
+    pub fn new(service: Arc<Service>, harness: Arc<HarnessCoordinator>) -> Self {
         Self {
             service,
-            agents,
+            harness,
             runs: tokio::sync::Mutex::new(Vec::new()),
             last_fired: tokio::sync::Mutex::new(HashMap::new()),
         }
@@ -583,7 +583,7 @@ impl ScheduleCoordinator {
                 .insert(schedule.id.clone(), (spec_fp, now_unix));
             let profile_id = schedule.profile_id;
             let outcome = self
-                .agents
+                .harness
                 .start(
                     profile_id,
                     crate::agent::TaskSpec {
@@ -865,8 +865,8 @@ pub const MAX_CONCURRENT_SESSIONS: usize = hollow_gateway::MAX_CONCURRENT_SESSIO
 pub const MAX_BATCH_CONCURRENCY: usize = crate::batches::MAX_BATCH_CONCURRENCY;
 
 /// Builds the snapshot from the runner and hub the router already holds.
-pub async fn budget_snapshot(agents: &AgentRunner) -> BudgetSnapshot {
-    let sessions = agents.sessions().list().await;
+pub async fn budget_snapshot(harness: &HarnessCoordinator) -> BudgetSnapshot {
+    let sessions = harness.sessions().list().await;
     let session_views: Vec<SessionBudgetView> = sessions
         .iter()
         .map(|s| SessionBudgetView {
@@ -877,14 +877,14 @@ pub async fn budget_snapshot(agents: &AgentRunner) -> BudgetSnapshot {
             lease_expires_at: s.lease_expires_at.clone(),
         })
         .collect();
-    let totals = agents.usage_totals();
+    let totals = harness.usage_totals();
     BudgetSnapshot {
-        active_tasks: agents.active_task_count(),
-        max_concurrent_tasks: agents.max_concurrent_tasks(),
+        active_tasks: harness.active_task_count(),
+        max_concurrent_tasks: harness.max_concurrent_tasks(),
         open_sessions: session_views.len(),
         max_concurrent_sessions: MAX_CONCURRENT_SESSIONS,
         sessions: session_views,
-        batch_concurrency: agents.batches().live_partition_count().await,
+        batch_concurrency: harness.batches().live_partition_count().await,
         batch_concurrency_max: MAX_BATCH_CONCURRENCY,
         total_prompt_tokens: totals.total_prompt_tokens,
         total_completion_tokens: totals.total_completion_tokens,
@@ -927,7 +927,7 @@ pub const MAX_URL_BYTES: usize = 2048;
 /// reply shape, so the bar's sentence and this endpoint's message cannot
 /// drift: both come from the runner's own refusals.
 pub async fn run_overlay(
-    agents: &AgentRunner,
+    harness: &Arc<HarnessCoordinator>,
     profile: ProfileId,
     body: OverlayRunBody,
 ) -> OverlayRunResult {
@@ -946,7 +946,7 @@ pub async fn run_overlay(
         .filter(|u| !u.is_empty() && u.len() <= MAX_URL_BYTES)
         .map(str::to_string);
 
-    let outcome = agents
+    let outcome = harness
         .start(
             profile,
             crate::agent::TaskSpec {
@@ -974,10 +974,10 @@ pub async fn run_overlay(
 /// reads one page snapshot, so an [`ObserveSpec`] can be evaluated without a
 /// full task.
 pub async fn observe_now(
-    agents: &AgentRunner,
+    harness: &HarnessCoordinator,
     profile: ProfileId,
 ) -> Result<crate::sessions::SessionObservation, ScheduleError> {
-    let hub = agents.sessions();
+    let hub = harness.sessions();
     // Reuse the profile's session when one is open; the schedule should not
     // fight the imperative plane for the one-session-per-profile slot.
     let existing = hub
@@ -1008,7 +1008,7 @@ pub async fn observe_now(
 /// first receiver, which is why it takes `&mut Option` and no-ops once wired.
 pub async fn wire_overlay(
     launcher: &Launcher,
-    _agents: &Arc<AgentRunner>,
+    _harness: &Arc<HarnessCoordinator>,
     wired: &mut Option<mpsc::UnboundedReceiver<hollow_gateway::OverlayRun>>,
 ) {
     if wired.is_some() {
@@ -1021,10 +1021,10 @@ pub async fn wire_overlay(
 
 /// Starts draining a previously-wired overlay receiver.
 pub fn serve_overlay(
-    agents: &Arc<AgentRunner>,
+    harness: &Arc<HarnessCoordinator>,
     rx: mpsc::UnboundedReceiver<hollow_gateway::OverlayRun>,
 ) {
-    Arc::clone(agents).serve_overlay_runs(rx);
+    Arc::clone(harness).serve_overlay_runs(rx);
 }
 
 #[cfg(test)]

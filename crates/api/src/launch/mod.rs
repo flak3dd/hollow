@@ -755,10 +755,14 @@ impl Launcher {
     /// - `ProfileEngine::Hollow`: requires a `hollow-engine.json`-marked fork
     ///   under `<data_root>/engines/` (returning [`LaunchError::NoHollowEngine`]
     ///   if none is installed rather than silently degrading to JS injection).
-    /// - `ProfileEngine::Vendored`: honours `<data_root>/engines/current` when
-    ///   pinned (returning `Kind::Hollow` if the pin carries `hollow-engine.json`,
-    ///   otherwise `Kind::Vendored`), refuses when `themed` has no pin, and falls
-    ///   back to system discovery for unthemed unpinned launches.
+    /// - `ProfileEngine::Stock`: forces a stock Chrome for Testing or system
+    ///   browser with CDP overrides (`OverrideMode::Injected`), ignoring any
+    ///   installed/pinned Hollow fork.
+    /// - `ProfileEngine::Vendored` (default): honours `<data_root>/engines/current`
+    ///   when pinned (returning `Kind::Hollow` if pinned to a Hollow fork, or
+    ///   `Kind::Vendored` for Chrome for Testing). When unpinned, auto-uses an
+    ///   installed Hollow fork if present, otherwise refuses `themed` launches
+    ///   with [`LaunchError::NoVendoredEngine`] or falls back to system Chrome.
     pub fn resolve_engine_for(
         &self,
         preference: ProfileEngine,
@@ -770,19 +774,28 @@ impl Launcher {
                 other => LaunchError::Engine(other),
             });
         }
-        if themed {
-            let version =
-                pinned_engine_version(&self.data_root).ok_or(LaunchError::NoVendoredEngine)?;
-            return Ok(Engine::vendored(&self.data_root, &version)?);
+        if preference == ProfileEngine::Stock {
+            return Engine::discover_stock(&self.data_root, themed).map_err(|e| match e {
+                EngineError::NotFound { .. } if themed => LaunchError::NoVendoredEngine,
+                other => LaunchError::Engine(other),
+            });
         }
-        // A pin is honoured for an unthemed launch too, and a pin that does not
-        // resolve is an error rather than a reason to fall back. Silently using
-        // the system browser would make the pin mean nothing, and the user would
-        // have no way to tell which version actually ran.
+        // A pin is honoured for both themed and unthemed launches, and a pin
+        // that does not resolve is an error rather than a reason to fall back.
         if let Some(version) = pinned_engine_version(&self.data_root) {
             return Ok(Engine::vendored(&self.data_root, &version)?);
         }
-        Ok(Engine::discover_system()?)
+        match Engine::discover_hollow(&self.data_root) {
+            Ok(hollow) => Ok(hollow),
+            Err(EngineError::NoHollowEngine { .. }) => {
+                if themed {
+                    Err(LaunchError::NoVendoredEngine)
+                } else {
+                    Ok(Engine::discover_system()?)
+                }
+            }
+            Err(e) => Err(LaunchError::Engine(e)),
+        }
     }
 
     /// Reports the active [`hollow_gateway::OverrideMode`] for a running profile.

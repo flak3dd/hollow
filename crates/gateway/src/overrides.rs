@@ -186,12 +186,20 @@ pub async fn apply_overrides_tolerant_with_mode(
     apply_via(client, None, overrides, true, TargetRole::Page, mode).await
 }
 
+fn default_secure_context() -> bool {
+    true
+}
+
 /// Observed readback values probed from a live [`OverrideMode::Native`] engine
 /// during [`verify_native`].
-#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 pub struct NativeReadback {
     #[serde(default)]
     pub user_agent: Option<String>,
+    #[serde(default)]
+    pub navigator_platform: Option<String>,
+    #[serde(default = "default_secure_context")]
+    pub is_secure_context: bool,
     #[serde(default)]
     pub ua_data_platform: Option<String>,
     #[serde(default)]
@@ -204,6 +212,22 @@ pub struct NativeReadback {
     pub canvas_sample_a: Option<String>,
     #[serde(default)]
     pub canvas_sample_b: Option<String>,
+}
+
+impl Default for NativeReadback {
+    fn default() -> Self {
+        Self {
+            user_agent: None,
+            navigator_platform: None,
+            is_secure_context: true,
+            ua_data_platform: None,
+            ua_data_mobile: None,
+            ua_data_brands: None,
+            webgl_renderer: None,
+            canvas_sample_a: None,
+            canvas_sample_b: None,
+        }
+    }
 }
 
 /// One `{ brand, version }` entry from `navigator.userAgentData.brands`.
@@ -239,6 +263,8 @@ pub async fn verify_native(
         r#"(() => {{
   const out = {{
     user_agent: typeof navigator !== 'undefined' ? navigator.userAgent : null,
+    navigator_platform: typeof navigator !== 'undefined' && typeof navigator.platform === 'string' ? navigator.platform : null,
+    is_secure_context: typeof window !== 'undefined' ? Boolean(window.isSecureContext) : true,
     ua_data_platform: null,
     ua_data_mobile: null,
     ua_data_brands: null,
@@ -345,7 +371,30 @@ pub fn check_native_readback(
                 });
             }
         }
-        if !expected_ua.contains("HeadlessChrome") {
+        let expected_nav_platform = derive_platform(expected_ua);
+        if !expected_nav_platform.is_empty() {
+            if let Some(ref actual_nav_platform) = readback.navigator_platform {
+                if platform_os_family(actual_nav_platform)
+                    != platform_os_family(expected_nav_platform)
+                {
+                    return Err(OverrideError {
+                        field: "platform",
+                        reason: format!(
+                            "native navigator.platform mismatch: expected {expected_nav_platform:?}, got {actual_nav_platform:?}"
+                        ),
+                    });
+                }
+            }
+        }
+        // Blink marks `navigator.userAgentData` `[SecureContext]` in `NavigatorUA.idl`,
+        // so on `about:blank` (immediately after process launch) or plain `http://`
+        // pages `window.isSecureContext` is `false` and `navigator.userAgentData` is
+        // `undefined`. Require `userAgentData` whenever `is_secure_context` is `true`
+        // or whenever `userAgentData` was nonetheless populated.
+        let uad_present = readback.ua_data_platform.is_some()
+            || readback.ua_data_mobile.is_some()
+            || readback.ua_data_brands.is_some();
+        if !expected_ua.contains("HeadlessChrome") && (readback.is_secure_context || uad_present) {
             if let Some(expected_meta) = derive_user_agent_metadata(expected_ua) {
                 let expected_platform = expected_meta
                     .get("platform")
@@ -439,6 +488,26 @@ pub fn check_native_readback(
     }
 
     Ok(())
+}
+
+/// Maps a `navigator.platform` string to its canonical OS family so valid
+/// arch variants (e.g. `"Linux armv8l"` vs `"Linux aarch64"` on Android) agree
+/// while cross-OS leaks (e.g. `"MacIntel"` vs `"Win32"`) fail immediately.
+fn platform_os_family(platform: &str) -> &'static str {
+    let lower = platform.to_ascii_lowercase();
+    if lower.contains("android") || lower.contains("armv8") || lower.contains("aarch64") {
+        "android"
+    } else if lower.contains("iphone") || lower.contains("ipad") || lower.contains("ipod") {
+        "ios"
+    } else if lower.contains("mac") {
+        "macos"
+    } else if lower.contains("win") {
+        "windows"
+    } else if lower.contains("linux") || lower.contains("x11") {
+        "linux"
+    } else {
+        "other"
+    }
 }
 
 /// Whether `url` is a Chromium internal WebUI, DevTools, or extension page
@@ -1684,7 +1753,10 @@ pub async fn fit_browser_windows_to_host_screen(port: u16) {
             let mut seen_windows = std::collections::HashSet::new();
             let work = hollow_core::primary_host_work_area();
             for item in arr {
-                let kind = item.get("type").and_then(|v| v.as_str()).unwrap_or_default();
+                let kind = item
+                    .get("type")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default();
                 let url = item.get("url").and_then(|v| v.as_str()).unwrap_or_default();
                 if kind != "page" || is_internal_webui_url(url) {
                     continue;
@@ -4499,10 +4571,40 @@ const vm = require('node:vm');
             webgl_renderer: Some(renderer.into()),
             canvas_sample_a: Some("data:image/png;base64,iVBORw0KGgo=".into()),
             canvas_sample_b: Some("data:image/png;base64,iVBORw0KGgo=".into()),
+            ..Default::default()
         };
         assert_eq!(
             check_native_readback(&ov, &bad_uad).unwrap_err().field,
             "user_agent_data"
+        );
+
+        // Non-secure startup context (`about:blank` where `window.isSecureContext == false`):
+        // Blink omits `[SecureContext] navigator.userAgentData`, so `verify_native` validates
+        // `user_agent` + `navigator.platform` + `webgl_renderer` + `canvas_noise` and still
+        // catches a leaked host `navigator.platform` (e.g. `"MacIntel"` on Windows profile).
+        let about_blank_ok = NativeReadback {
+            user_agent: Some(ua.into()),
+            navigator_platform: Some("Win32".into()),
+            is_secure_context: false,
+            ua_data_platform: None,
+            ua_data_mobile: None,
+            ua_data_brands: None,
+            webgl_renderer: Some(renderer.into()),
+            canvas_sample_a: Some("data:image/png;base64,iVBORw0KGgo=".into()),
+            canvas_sample_b: Some("data:image/png;base64,iVBORw0KGgo=".into()),
+        };
+        check_native_readback(&ov, &about_blank_ok)
+            .expect("about:blank non-secure context with matching Win32 platform passes");
+
+        let about_blank_leaked_mac = NativeReadback {
+            navigator_platform: Some("MacIntel".into()),
+            ..about_blank_ok
+        };
+        assert_eq!(
+            check_native_readback(&ov, &about_blank_leaked_mac)
+                .unwrap_err()
+                .field,
+            "platform"
         );
 
         // Non-deterministic canvas sample mismatch.
@@ -4523,6 +4625,7 @@ const vm = require('node:vm');
             webgl_renderer: Some(renderer.into()),
             canvas_sample_a: Some("data:image/png;base64,AAA=".into()),
             canvas_sample_b: Some("data:image/png;base64,BBB=".into()),
+            ..Default::default()
         };
         assert_eq!(
             check_native_readback(&ov, &bad_canvas).unwrap_err().field,

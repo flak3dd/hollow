@@ -58,17 +58,12 @@
   ],
   "vars": {
     "HOLLOW_PUBLIC_ORIGIN": "https://hollowbrowser.com",
-    // Checkout stays closed until this is exactly "true".
-    "HOLLOW_SALES_ENABLED": "false",
-    // Live-mode Stripe keys are refused for checkout until this is "true".
-    "HOLLOW_STRIPE_LIVE_MODE": "false",
-    // The one-off US$19.99 price (Stripe Dashboard > Product > Price, one-time).
-    // Empty keeps checkout closed. Use the test-mode price id until launch.
-    "HOLLOW_STRIPE_PRICE_ID": "",
-    // Only used by legacy US$9.99/month subscribers to manage or cancel.
+    "HOLLOW_SALES_ENABLED": "true",
+    "HOLLOW_STRIPE_LIVE_MODE": "true",
+    "HOLLOW_BILLING_MODE": "subscription",
+    "HOLLOW_STRIPE_PRICE_ID": "price_1UfRuaLsKXnQofxZAjwf2DKP",
     "HOLLOW_STRIPE_PORTAL_CONFIG_ID": "bpc_1UfSidLsKXnQofxZDy01gtDX",
-    // The one-off price is tax-inclusive; Stripe Tax stays off.
-    "HOLLOW_AUTOMATIC_TAX": "false",
+    "HOLLOW_AUTOMATIC_TAX": "true",
     "HOLLOW_EMAIL_FROM": "access@hollowbrowser.com",
     "HOLLOW_EMAIL_REPLY_TO": "support@hollowbrowser.com",
   },

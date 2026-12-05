@@ -710,7 +710,7 @@ struct WorkspaceOverview: View {
         VStack(spacing: 16) {
             Image(systemName: model.serverState.isStarting ? "hourglass" : "circle.hexagongrid.fill")
                 .font(.system(size: 24, weight: .medium))
-                .foregroundStyle(Palette.accent)
+                .foregroundStyle(Palette.accentInk)
                 .frame(width: 54, height: 54)
                 .background(Palette.accent.opacity(0.12))
                 .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
@@ -771,7 +771,7 @@ struct WorkspaceOverview: View {
         VStack(spacing: 16) {
             Image(systemName: "macwindow.badge.plus")
                 .font(.system(size: 24, weight: .medium))
-                .foregroundStyle(Palette.accent)
+                .foregroundStyle(Palette.accentInk)
                 .frame(width: 54, height: 54)
                 .background(Palette.accent.opacity(0.12))
                 .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))

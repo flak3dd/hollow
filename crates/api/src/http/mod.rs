@@ -74,10 +74,6 @@ struct AppState {
     autofill: Arc<crate::autofill::AutofillCoordinator>,
     /// Runtime HTTPS tunnel coordinator for remote iOS/iPadOS companion access.
     tunnel: Arc<crate::tunnel::TunnelCoordinator>,
-    /// Proactive event subscriptions, sleep consolidation, and daily initiative cap coordinator.
-    proactive: Arc<crate::cognitive::ProactiveCoordinator>,
-    /// Multi-agent role-specialized orchestrator with lease-fenced blackboard & arbiter.
-    orchestrator: Arc<crate::orchestrator::MultiAgentCoordinator>,
     /// Persistent node identity & role metadata (`node.json`).
     node_meta: Arc<std::sync::Mutex<crate::node::NodeMetadata>>,
     /// Hollow Carry workspace snapshot & idempotent offline action queue coordinator.
@@ -94,7 +90,7 @@ pub fn router(
 ) -> Router {
     let schedules = Arc::new(crate::schedule::ScheduleCoordinator::new(
         service.clone(),
-        agents.clone(),
+        agents.harness().clone(),
     ));
     let local_port = auth
         .allowed_hosts()
@@ -112,8 +108,7 @@ pub fn router(
             crate::node::NodeRole::Desktop,
         ),
     ));
-    let companion_sync =
-        crate::companion_sync::CompanionSyncCoordinator::new(launcher.data_root());
+    let companion_sync = crate::companion_sync::CompanionSyncCoordinator::new(launcher.data_root());
     router_with_schedules(
         service,
         auth,
@@ -139,9 +134,6 @@ fn router_with_schedules(
 ) -> Router {
     let cloud_sync = agents.cloud_sync().clone();
     let autofill = agents.autofill().clone();
-    let proactive = crate::cognitive::ProactiveCoordinator::new(service.clone(), agents.clone());
-    let orchestrator =
-        crate::orchestrator::MultiAgentCoordinator::new(service.clone(), agents.clone());
     let idempotency = idempotency::IdempotencyStore::new(launcher.data_root());
     let state = AppState {
         rate_windows: Arc::new(std::sync::Mutex::new(HashMap::new())),
@@ -153,8 +145,6 @@ fn router_with_schedules(
         cloud_sync,
         autofill,
         tunnel,
-        proactive,
-        orchestrator,
         node_meta,
         companion_sync,
         idempotency,
@@ -305,6 +295,11 @@ fn router_with_schedules(
         .route("/sessions/{sid}", get(get_session).delete(close_session))
         .route("/sessions/{sid}/observe", post(session_observe))
         .route("/sessions/{sid}/act", post(session_act))
+        .route("/sessions/{sid}/journal", get(session_journal_http))
+        .route(
+            "/sessions/{sid}/rotate-lease",
+            post(session_rotate_lease_http),
+        )
         .route("/sessions/{sid}/tabs", get(session_tabs))
         .route("/sessions/{sid}/network/watch", post(session_watch_network))
         .route("/sessions/{sid}/network/entries", get(session_read_network))
@@ -321,6 +316,10 @@ fn router_with_schedules(
         .route(
             "/playbooks/{id}/promote-heals",
             post(promote_playbook_heals),
+        )
+        .route(
+            "/playbooks/{id}/propose-heal",
+            post(propose_playbook_heal_http),
         )
         .route("/playbooks/{id}/heals", delete(discard_playbook_heals))
         .route(
@@ -351,7 +350,6 @@ fn router_with_schedules(
         .route("/tasks/{id}/max-steps", post(set_task_max_steps))
         .route("/tasks/{id}/skip", post(skip_task))
         .route("/tasks/{id}/continue", post(continue_task_run))
-        .route("/tasks/{id}/checkpoint", get(get_task_checkpoint_http))
         .route("/tasks/{id}/prompt", get(task_prompt))
         .route("/tasks/{id}/artifacts/{name}", get(task_artifact))
         .route(
@@ -362,67 +360,6 @@ fn router_with_schedules(
             "/agent/events",
             get(stream_all_agent_events).post(stream_all_agent_events),
         )
-        .route(
-            "/agent/memory",
-            get(get_agent_memory_bank).post(create_agent_memory_http),
-        )
-        .route(
-            "/agent/memory/env",
-            get(get_agent_memory_env).put(put_agent_memory_env),
-        )
-        .route("/agent/memory/sync", post(sync_agent_memory_cloud))
-        .route("/agent/memory/clear", post(clear_agent_memories_http))
-        .route("/agent/memory/tiers", get(get_memory_tiers_http))
-        .route(
-            "/agent/memory/consolidate",
-            post(consolidate_memory_sleep_http),
-        )
-        .route("/agent/memory/{id}", delete(delete_agent_memory_http))
-        .route(
-            "/agent/cognitive/overview",
-            get(get_cognitive_overview_http),
-        )
-        .route(
-            "/agent/skills",
-            get(list_skills_http).post(upsert_skill_http),
-        )
-        .route("/agent/skills/prune", post(prune_skills_http))
-        .route(
-            "/agent/skills/{id}",
-            get(get_skill_http).delete(delete_skill_http),
-        )
-        .route("/agent/checkpoints", get(list_resumable_checkpoints_http))
-        .route(
-            "/agent/proactive/triggers",
-            get(list_proactive_triggers_http).post(upsert_proactive_trigger_http),
-        )
-        .route(
-            "/agent/proactive/triggers/{id}",
-            delete(delete_proactive_trigger_http),
-        )
-        .route("/agent/proactive/events", post(fire_proactive_event_http))
-        .route(
-            "/agent/proactive/budget",
-            get(get_proactive_budget_http).put(put_proactive_budget_http),
-        )
-        .route(
-            "/agent/orchestrate",
-            get(list_orchestrations_http).post(start_orchestration_http),
-        )
-        .route(
-            "/agent/orchestrate/{id}",
-            get(get_orchestration_http).delete(delete_orchestration_http),
-        )
-        .route(
-            "/agent/orchestrate/{id}/cancel",
-            post(cancel_orchestration_http),
-        )
-        .route(
-            "/agent/orchestrate/{id}/steer",
-            post(steer_orchestration_http),
-        )
-        .route("/agent/recipes", get(list_recipes).post(upsert_recipe))
-        .route("/agent/recipes/{id}", get(get_recipe).delete(delete_recipe))
         .route("/agent/activity", get(list_activity))
         .route("/agent/models", get(list_provider_models))
         .route("/agent/providers/detect", get(detect_providers))
@@ -432,6 +369,11 @@ fn router_with_schedules(
         .route("/batches/{id}/events", get(stream_batch_events))
         .route("/agent/config", get(get_agent_config).put(put_agent_config))
         .route("/agent/config/health", get(get_agent_config_health))
+        .route("/harnesses/status", get(get_harness_status_http))
+        .route("/harnesses/install", post(install_harness_http))
+        .route("/harnesses/grok/auth", get(get_grok_auth_http))
+        .route("/harnesses/grok/login", post(start_grok_login_http))
+        .route("/harnesses/grok/logout", post(logout_grok_http))
         .route("/agent/schedules", get(list_schedules))
         .route("/agent/schedules", post(upsert_schedule))
         .route("/agent/schedules/{id}", get(get_schedule))
@@ -458,18 +400,7 @@ fn router_with_schedules(
             admit_host_only,
         ));
 
-    // Strictly loopback-only offline practice sandbox (never reachable via HTTPS Tunnel).
-    let practice = Router::<AppState>::new()
-        .route("/practice/checkout", get(practice_checkout_page))
-        .route("/practice/card-frame", get(practice_card_frame_page))
-        .route("/practice/personal-form", get(practice_personal_form_page))
-        .route("/practice/kyc-upload", get(practice_kyc_upload_page))
-        .layer(axum::middleware::from_fn_with_state(
-            state.clone(),
-            admit_loopback_only,
-        ));
-
-    api.merge(panel).merge(practice).with_state(state)
+    api.merge(panel).with_state(state)
 }
 
 /// Rejects anything that is not a loopback request carrying the root token,
@@ -631,6 +562,7 @@ async fn authorize_scoped_request(
             is_read && !restricted && caps.observe
         }
         ["autofill", "approvals"] | ["autofill", "receipts"] => is_read && caps.observe,
+        ["autofill", "approvals", "request"] => *method == Method::POST && caps.session_act,
         ["autofill", "approvals", _, "approve"] | ["autofill", "approvals", _, "reject"] => {
             *method == Method::POST && caps.run_tasks
         }
@@ -825,23 +757,7 @@ async fn authorize_scoped_request(
         ["agent", "events"] => {
             !restricted && (is_read || *method == Method::POST) && (caps.observe || caps.run_tasks)
         }
-        ["agent", "memory", ..] => {
-            if *method == Method::GET {
-                caps.observe
-            } else {
-                caps.run_tasks && !restricted
-            }
-        }
-        ["agent", "cognitive", ..] | ["agent", "checkpoints"] => {
-            !restricted && is_read && caps.observe
-        }
-        ["agent", "skills", ..] | ["agent", "proactive", ..] | ["agent", "orchestrate", ..] => {
-            if is_read {
-                !restricted && (caps.observe || caps.run_tasks)
-            } else {
-                !restricted && caps.run_tasks
-            }
-        }
+        ["harnesses", "status"] => !restricted && is_read && caps.observe,
         ["agent", "overlay-run"] => {
             if restricted {
                 return false;
@@ -865,54 +781,6 @@ async fn admit_host_only(
         return (StatusCode::FORBIDDEN, "forbidden").into_response();
     }
     next.run(req).await
-}
-
-/// Strictly loopback-only gate for `/practice/*` so practice sandbox pages can
-/// NEVER be served over a remote HTTPS Tunnel or LAN companion host.
-async fn admit_loopback_only(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    req: axum::extract::Request,
-    next: axum::middleware::Next,
-) -> Response {
-    if let Err(e) = state.auth.authorize_host_headers(&headers) {
-        tracing::warn!(error = %e, "rejected a practice sandbox request");
-        return (StatusCode::FORBIDDEN, "forbidden").into_response();
-    }
-    let host_ok = headers
-        .get(axum::http::header::HOST)
-        .and_then(|v| v.to_str().ok())
-        .map(|h| {
-            let trimmed = h.trim().to_ascii_lowercase();
-            trimmed == "127.0.0.1"
-                || trimmed.starts_with("127.0.0.1:")
-                || trimmed == "localhost"
-                || trimmed.starts_with("localhost:")
-                || trimmed == "[::1]"
-                || trimmed.starts_with("[::1]:")
-        })
-        .unwrap_or(false);
-    if !host_ok {
-        tracing::warn!("rejected non-loopback request to /practice/*");
-        return (StatusCode::FORBIDDEN, "practice sandbox is loopback-only").into_response();
-    }
-    next.run(req).await
-}
-
-async fn practice_checkout_page() -> Response {
-    crate::practice::html_response(crate::practice::PRACTICE_CHECKOUT_HTML)
-}
-
-async fn practice_card_frame_page() -> Response {
-    crate::practice::html_response(crate::practice::PRACTICE_CARD_FRAME_HTML)
-}
-
-async fn practice_personal_form_page() -> Response {
-    crate::practice::html_response(crate::practice::PRACTICE_PERSONAL_FORM_HTML)
-}
-
-async fn practice_kyc_upload_page() -> Response {
-    crate::practice::html_response(crate::practice::PRACTICE_KYC_UPLOAD_HTML)
 }
 
 /// Serves the control panel shell without embedding `api.token`.
@@ -2037,7 +1905,7 @@ async fn delete_schedule(State(s): State<AppState>, Path(id): Path<String>) -> R
 /// dashboards and the scheduled-run gate that refuses to start a task when the
 /// agent is saturated.
 async fn budget_snapshot(State(s): State<AppState>) -> Response {
-    let snap = crate::schedule::budget_snapshot(&s.agents).await;
+    let snap = crate::schedule::budget_snapshot(s.agents.harness()).await;
     Json(snap).into_response()
 }
 
@@ -2068,7 +1936,7 @@ async fn overlay_run(State(s): State<AppState>, Json(body): Json<OverlayRunHttpB
         }
     };
     let result = crate::schedule::run_overlay(
-        &s.agents,
+        s.agents.harness(),
         profile,
         OverlayRunBody {
             task: body.task,
@@ -2085,6 +1953,72 @@ async fn get_agent_config(State(s): State<AppState>) -> Response {
 
 async fn get_agent_config_health(State(s): State<AppState>) -> Response {
     Json(s.agents.probe_config_health().await).into_response()
+}
+
+#[derive(Debug, Default, serde::Deserialize)]
+struct InstallHarnessBody {
+    #[serde(default)]
+    version: Option<String>,
+}
+
+#[derive(Debug, Default, serde::Deserialize)]
+struct GrokLoginBody {
+    /// `"oauth"` (default PKCE browser sign-in) or `"device_code"`.
+    #[serde(default)]
+    mode: Option<String>,
+}
+
+async fn get_harness_status_http(State(s): State<AppState>) -> Response {
+    Json(s.agents.status().await).into_response()
+}
+
+async fn get_grok_auth_http(State(s): State<AppState>) -> Response {
+    Json(s.agents.grok_auth_status().await).into_response()
+}
+
+async fn start_grok_login_http(
+    State(s): State<AppState>,
+    body: Option<Json<GrokLoginBody>>,
+) -> Response {
+    let mode = body.and_then(|Json(b)| b.mode);
+    match s.agents.start_grok_login(mode.as_deref()).await {
+        Ok(view) => Json(view).into_response(),
+        Err(msg) => (
+            StatusCode::BAD_GATEWAY,
+            Json(serde_json::json!({ "error": msg, "code": "grok_login_failed" })),
+        )
+            .into_response(),
+    }
+}
+
+async fn logout_grok_http(State(s): State<AppState>) -> Response {
+    match s.agents.logout_grok().await {
+        Ok(view) => Json(view).into_response(),
+        Err(msg) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": msg, "code": "grok_logout_failed" })),
+        )
+            .into_response(),
+    }
+}
+
+async fn install_harness_http(
+    State(s): State<AppState>,
+    body: Option<Json<InstallHarnessBody>>,
+) -> Response {
+    let requested_version = body.and_then(|Json(b)| b.version);
+    match s
+        .agents
+        .install_grok_build(requested_version.as_deref())
+        .await
+    {
+        Ok(view) => Json(view).into_response(),
+        Err(msg) => (
+            StatusCode::BAD_GATEWAY,
+            Json(serde_json::json!({ "error": msg, "code": "harness_install_failed" })),
+        )
+            .into_response(),
+    }
 }
 
 /// Replaces parts of the agent's model configuration.
@@ -2367,103 +2301,6 @@ async fn open_profile_window(State(s): State<AppState>, Path(id): Path<String>) 
     }
 }
 
-async fn seed_recipes_if_empty(service: &Service) {
-    if let Ok(existing) = service.list_recipes().await {
-        if !existing.is_empty() {
-            return;
-        }
-    }
-    let now = hollow_store::now_rfc3339();
-    for (name, prompt, _) in crate::workflow::builtin_recipes() {
-        let vars = crate::workflow::recipe_variables(prompt);
-        let row = hollow_store::StoredRecipe {
-            id: uuid::Uuid::new_v4().to_string(),
-            name: name.to_string(),
-            prompt: prompt.to_string(),
-            variables_json: serde_json::to_string(&vars).unwrap_or_else(|_| "[]".into()),
-            guardrails_json: None,
-            created_at: now.clone(),
-            updated_at: now.clone(),
-        };
-        let _ = service.upsert_recipe(&row).await;
-    }
-}
-
-async fn list_recipes(State(s): State<AppState>) -> Response {
-    seed_recipes_if_empty(&s.service).await;
-    match s.service.list_recipes().await {
-        Ok(v) => Json(v).into_response(),
-        Err(e) => e.into_response(),
-    }
-}
-
-#[derive(Debug, serde::Deserialize)]
-struct RecipeInput {
-    id: Option<String>,
-    name: String,
-    prompt: String,
-    #[serde(default)]
-    variables: Vec<String>,
-    guardrails: Option<crate::workflow::TaskGuardrails>,
-}
-
-async fn upsert_recipe(State(s): State<AppState>, Json(input): Json<RecipeInput>) -> Response {
-    let name = input.name.trim();
-    let prompt = input.prompt.trim();
-    if name.is_empty() || prompt.is_empty() {
-        return ApiError::BadRequest("recipe name and prompt are required".into()).into_response();
-    }
-    let now = hollow_store::now_rfc3339();
-    let id = input
-        .id
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-    let vars = if input.variables.is_empty() {
-        crate::workflow::recipe_variables(prompt)
-    } else {
-        input.variables
-    };
-    let existing = s.service.get_recipe(&id).await.ok().flatten();
-    let row = hollow_store::StoredRecipe {
-        id: id.clone(),
-        name: name.to_string(),
-        prompt: prompt.to_string(),
-        variables_json: serde_json::to_string(&vars).unwrap_or_else(|_| "[]".into()),
-        guardrails_json: input
-            .guardrails
-            .as_ref()
-            .and_then(|g| serde_json::to_string(g).ok()),
-        created_at: existing
-            .as_ref()
-            .map(|e| e.created_at.clone())
-            .unwrap_or_else(|| now.clone()),
-        updated_at: now,
-    };
-    match s.service.upsert_recipe(&row).await {
-        Ok(()) => Json(row).into_response(),
-        Err(e) => e.into_response(),
-    }
-}
-
-async fn get_recipe(State(s): State<AppState>, Path(id): Path<String>) -> Response {
-    match s.service.get_recipe(&id).await {
-        Ok(Some(row)) => Json(row).into_response(),
-        Ok(None) => ApiError::NotFound(format!("recipe {id}")).into_response(),
-        Err(e) => e.into_response(),
-    }
-}
-
-async fn delete_recipe(State(s): State<AppState>, Path(id): Path<String>) -> Response {
-    match s.service.delete_recipe(&id).await {
-        Ok(true) => StatusCode::NO_CONTENT.into_response(),
-        Ok(false) => ApiError::NotFound(format!("recipe {id}")).into_response(),
-        Err(e) => e.into_response(),
-    }
-}
-
 async fn list_activity(
     State(s): State<AppState>,
     Query(q): Query<HashMap<String, String>>,
@@ -2482,7 +2319,7 @@ async fn list_provider_models(
     Query(q): Query<HashMap<String, String>>,
 ) -> Response {
     let full_cfg =
-        crate::agent::AgentConfig::load_sealed(s.agents.data_root(), s.service.secret_box());
+        crate::harness::HarnessConfig::load_sealed(s.agents.data_root(), s.service.secret_box());
     let base = q
         .get("base_url")
         .cloned()
@@ -2493,7 +2330,7 @@ async fn list_provider_models(
     }
     let url = format!("{base}/models");
     let mut builder = reqwest::Client::builder().timeout(Duration::from_secs(8));
-    if crate::agent::decider::is_local_or_tailscale_endpoint(base) {
+    if crate::harness::is_local_or_tailscale_url(base) {
         builder = builder.no_proxy();
     }
     let client = match builder.build() {
@@ -2568,11 +2405,20 @@ fn session_error_response(e: &SessionError) -> Response {
         SessionError::NoSuchProfile | SessionError::NoSuchSession => StatusCode::NOT_FOUND,
         SessionError::SessionAlreadyOpen(_)
         | SessionError::StaleSnapshot { .. }
-        | SessionError::BudgetExhausted(_) => StatusCode::CONFLICT,
+        | SessionError::BudgetExhausted(_)
+        | SessionError::LeaseRevoked(_) => StatusCode::CONFLICT,
         SessionError::PolicyViolation(_) => StatusCode::FORBIDDEN,
         SessionError::Browser(_) => StatusCode::BAD_GATEWAY,
     };
     (status, Json(serde_json::json!({ "error": e.to_string() }))).into_response()
+}
+
+fn extract_lease_header(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get("x-hollow-lease-id")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
 }
 
 // ---- scoped tokens (Pillar 7) ----
@@ -2766,6 +2612,7 @@ async fn approve_autofill_request(
                             &tid,
                             crate::ResumeTaskRequest {
                                 operator_note: Some(note),
+                                ..Default::default()
                             },
                         )
                         .await;
@@ -2796,6 +2643,7 @@ async fn reject_autofill_request(
                                     "User rejected the requested autofill fill for {}. Do not retry filling it unless instructed.",
                                     receipt.preset_label
                                 )),
+                                ..Default::default()
                             },
                         )
                         .await;
@@ -2862,10 +2710,17 @@ struct CloseSessionQuery {
 
 async fn close_session(
     State(s): State<AppState>,
+    headers: HeaderMap,
     Path(sid): Path<String>,
     Query(q): Query<CloseSessionQuery>,
 ) -> Response {
-    match s.agents.sessions().close(&sid, q.stop_browser).await {
+    let lease = extract_lease_header(&headers);
+    match s
+        .agents
+        .sessions()
+        .close_with_lease(&sid, q.stop_browser, lease)
+        .await
+    {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => session_error_response(&e),
     }
@@ -2873,11 +2728,18 @@ async fn close_session(
 
 async fn session_observe(
     State(s): State<AppState>,
+    headers: HeaderMap,
     Path(sid): Path<String>,
     body: Option<Json<SessionObserveRequest>>,
 ) -> Response {
     let req = body.map(|Json(v)| v).unwrap_or_default();
-    match s.agents.sessions().observe(&sid, req).await {
+    let lease = extract_lease_header(&headers);
+    match s
+        .agents
+        .sessions()
+        .observe_with_lease(&sid, req, lease)
+        .await
+    {
         Ok(obs) => Json(obs).into_response(),
         Err(e) => session_error_response(&e),
     }
@@ -2885,11 +2747,32 @@ async fn session_observe(
 
 async fn session_act(
     State(s): State<AppState>,
+    headers: HeaderMap,
     Path(sid): Path<String>,
     Json(action): Json<SessionAction>,
 ) -> Response {
-    match s.agents.sessions().act(&sid, action).await {
+    let lease = extract_lease_header(&headers);
+    match s
+        .agents
+        .sessions()
+        .act_with_lease(&sid, action, lease)
+        .await
+    {
         Ok(res) => Json(res).into_response(),
+        Err(e) => session_error_response(&e),
+    }
+}
+
+async fn session_journal_http(State(s): State<AppState>, Path(sid): Path<String>) -> Response {
+    match s.agents.sessions().journal(&sid).await {
+        Ok(entries) => Json(entries).into_response(),
+        Err(e) => session_error_response(&e),
+    }
+}
+
+async fn session_rotate_lease_http(State(s): State<AppState>, Path(sid): Path<String>) -> Response {
+    match s.agents.sessions().rotate_lease(&sid).await {
+        Ok(lease_id) => Json(serde_json::json!({ "lease_id": lease_id })).into_response(),
         Err(e) => session_error_response(&e),
     }
 }
@@ -3000,6 +2883,43 @@ async fn promote_playbook_heals(
     }
 }
 
+#[derive(Debug, serde::Deserialize)]
+struct ProposePlaybookHealBody {
+    step_index: usize,
+    original_locator: String,
+    proposed_locator: String,
+    #[serde(default)]
+    matched_role: String,
+    #[serde(default)]
+    matched_name: String,
+    #[serde(default)]
+    observed_url: String,
+}
+
+async fn propose_playbook_heal_http(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<ProposePlaybookHealBody>,
+) -> Response {
+    if body.proposed_locator.trim().is_empty() {
+        return ApiError::BadRequest("proposed_locator must not be empty".into()).into_response();
+    }
+    let heal = hollow_store::PendingSelectorHeal {
+        heal_id: format!("heal_{}", uuid::Uuid::new_v4().simple()),
+        step_index: body.step_index,
+        original_locator: body.original_locator,
+        proposed_locator: body.proposed_locator,
+        matched_role: body.matched_role,
+        matched_name: body.matched_name,
+        observed_url: body.observed_url,
+        created_at: hollow_store::now_rfc3339(),
+    };
+    match s.service.record_playbook_heal(&id, heal).await {
+        Ok(heals) => (StatusCode::CREATED, Json(heals)).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
 async fn discard_playbook_heals(State(s): State<AppState>, Path(id): Path<String>) -> Response {
     match s.service.discard_playbook_heals(&id).await {
         Ok(v) => Json(v).into_response(),
@@ -3020,7 +2940,7 @@ async fn run_playbook_http(
     match crate::playbooks::execute_playbook(
         &s.service,
         &s.launcher,
-        &s.agents,
+        s.agents.harness(),
         profile_id,
         &pid,
         req,
@@ -3204,12 +3124,10 @@ async fn pair_companion_device(
         pairing_uri.push_str(&percent_encode_query(pin));
     }
     if let Some(ref exp_str) = minted.record.expires_at {
-        let exp_param = time::OffsetDateTime::parse(
-            exp_str,
-            &time::format_description::well_known::Rfc3339,
-        )
-        .map(|dt| dt.unix_timestamp().to_string())
-        .unwrap_or_else(|_| exp_str.clone());
+        let exp_param =
+            time::OffsetDateTime::parse(exp_str, &time::format_description::well_known::Rfc3339)
+                .map(|dt| dt.unix_timestamp().to_string())
+                .unwrap_or_else(|_| exp_str.clone());
         pairing_uri.push_str("&exp=");
         pairing_uri.push_str(&percent_encode_query(&exp_param));
     }
@@ -3231,7 +3149,10 @@ async fn pair_companion_device(
                     pairing_uri.push_str(&encoded);
                     mailbox_included = true;
                 }
-                s.cloud_sync.mint_mailbox_grant(&meta.node_id).ok().flatten()
+                s.cloud_sync
+                    .mint_mailbox_grant(&meta.node_id)
+                    .ok()
+                    .flatten()
             }
             None => {
                 mailbox_reason = Some("cloud_not_configured");
@@ -3286,7 +3207,11 @@ async fn build_node_info_view(
     s: &AppState,
     scoped: Option<&hollow_store::ScopedTokenRecord>,
 ) -> crate::node::NodeInfoView {
-    let meta = s.node_meta.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let meta = s
+        .node_meta
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     let running_profiles = s.launcher.running_ports().await.len();
     let active_tasks = s
         .agents
@@ -3298,7 +3223,8 @@ async fn build_node_info_view(
     let (mbx_ready, tenant_id) = s.cloud_sync.mailbox_summary();
     let granted_scopes = match scoped {
         Some(rec) => {
-            let caps_in: crate::vault::ScopedTokenCapabilitiesInput = rec.capabilities.clone().into();
+            let caps_in: crate::vault::ScopedTokenCapabilitiesInput =
+                rec.capabilities.clone().into();
             crate::node::capabilities_to_scope_list(&caps_in)
         }
         None => crate::node::all_root_scopes(),
@@ -3345,7 +3271,11 @@ async fn put_node_info(
 ) -> Response {
     {
         let mut guard = s.node_meta.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(name) = input.node_name.map(|v| v.trim().to_string()).filter(|v| !v.is_empty()) {
+        if let Some(name) = input
+            .node_name
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+        {
             guard.node_name = name;
         }
         if let Some(role) = input.role {
@@ -3384,10 +3314,7 @@ struct NodeWakeRequest {
 }
 
 /// Broadcasts a 102-byte Wake-on-LAN magic packet over UDP ports 9 and 7 (`§2.6`).
-async fn post_node_wake(
-    State(s): State<AppState>,
-    Json(req): Json<NodeWakeRequest>,
-) -> Response {
+async fn post_node_wake(State(s): State<AppState>, Json(req): Json<NodeWakeRequest>) -> Response {
     let wake_relay = s
         .node_meta
         .lock()
@@ -3477,7 +3404,11 @@ async fn drain_companion_queue(
     Json(req): Json<crate::companion_sync::DrainQueueRequest>,
 ) -> Response {
     let scoped = resolve_request_scoped_record(&s, &headers).await;
-    let meta = s.node_meta.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let meta = s
+        .node_meta
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     let res = s
         .companion_sync
         .drain_actions(
@@ -3506,9 +3437,7 @@ struct StatelessCoherenceBody {
     sibling_profiles: Vec<hollow_core::Profile>,
 }
 
-async fn evaluate_stateless_coherence_http(
-    Json(body): Json<StatelessCoherenceBody>,
-) -> Response {
+async fn evaluate_stateless_coherence_http(Json(body): Json<StatelessCoherenceBody>) -> Response {
     let report = crate::fingerprint::evaluate_stateless_coherence(
         &body.profile,
         body.proxy.as_ref(),
@@ -3899,7 +3828,12 @@ async fn list_batches(State(s): State<AppState>) -> Response {
 }
 
 async fn start_batch(State(s): State<AppState>, Json(spec): Json<BatchSpec>) -> Response {
-    match s.agents.batches().start(s.agents.clone(), spec).await {
+    match s
+        .agents
+        .batches()
+        .start(s.agents.harness().clone(), spec)
+        .await
+    {
         Ok(v) => (StatusCode::CREATED, Json(v)).into_response(),
         Err(e) => e.into_response(),
     }
@@ -4047,7 +3981,11 @@ async fn enqueue_cloud_mailbox(
 }
 
 async fn drain_cloud_mailbox(State(s): State<AppState>) -> Response {
-    let meta = s.node_meta.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let meta = s
+        .node_meta
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     match s
         .cloud_sync
         .drain_mailbox_for_node(
@@ -4213,20 +4151,6 @@ fn parse_id(s: &str) -> Result<ProfileId, ApiError> {
         .map_err(|_| ApiError::BadRequest(format!("{s:?} is not a profile id")))
 }
 
-#[derive(Debug, Default, serde::Deserialize)]
-struct AgentMemoryQuery {
-    #[serde(default)]
-    profile_id: Option<String>,
-    #[serde(default)]
-    origin: Option<String>,
-    #[serde(default)]
-    kind: Option<String>,
-    #[serde(default, alias = "query")]
-    q: Option<String>,
-    #[serde(default)]
-    limit: Option<usize>,
-}
-
 async fn get_profile_agent_mirror(State(s): State<AppState>, Path(id): Path<String>) -> Response {
     let pid = match parse_id(&id) {
         Ok(p) => p,
@@ -4238,318 +4162,6 @@ async fn get_profile_agent_mirror(State(s): State<AppState>, Path(id): Path<Stri
             ApiError::NotFound(format!("profile {id}")).into_response()
         }
         Err(e) => ApiError::BadRequest(e.to_string()).into_response(),
-    }
-}
-
-async fn get_agent_memory_bank(
-    State(s): State<AppState>,
-    axum::extract::Query(q): axum::extract::Query<AgentMemoryQuery>,
-) -> Response {
-    let pid = match q.profile_id.as_deref().filter(|v| !v.trim().is_empty()) {
-        Some(raw) => match parse_id(raw) {
-            Ok(p) => Some(p),
-            Err(e) => return e.into_response(),
-        },
-        None => None,
-    };
-    let kind = q
-        .kind
-        .as_deref()
-        .filter(|v| !v.trim().is_empty())
-        .map(hollow_store::AgentMemoryKind::from_str_lossy);
-    match s
-        .agents
-        .memory()
-        .bank(
-            pid.as_ref(),
-            q.origin.as_deref(),
-            kind,
-            q.q.as_deref(),
-            q.limit.unwrap_or(120),
-        )
-        .await
-    {
-        Ok(bank) => Json(bank).into_response(),
-        Err(e) => e.into_response(),
-    }
-}
-
-async fn create_agent_memory_http(
-    State(s): State<AppState>,
-    Json(input): Json<crate::agent_memory::CreateAgentMemoryInput>,
-) -> Response {
-    let acct = s.agents.memory().active_account_id();
-    let row = hollow_store::StoredAgentMemoryRow {
-        id: String::new(),
-        account_id: acct,
-        profile_id: input.profile_id,
-        origin: input.origin.unwrap_or_else(|| "*".into()),
-        kind: input
-            .kind
-            .unwrap_or(hollow_store::AgentMemoryKind::OperatorRule),
-        trigger_keywords: input.trigger_keywords.unwrap_or_default(),
-        title: crate::agent_memory::scrub_secrets(&input.title),
-        content: crate::agent_memory::scrub_secrets(&input.content),
-        confidence: 0.98,
-        recall_count: 0,
-        success_count: 1,
-        fail_count: 0,
-        avg_steps_to_complete: None,
-        source_task_id: None,
-        created_at: String::new(),
-        updated_at: String::new(),
-        last_recalled_at: None,
-    };
-    match s.service.upsert_agent_memory(&row).await {
-        Ok(saved) => {
-            if s.agents.memory().env_view().await.auto_cloud_sync {
-                let _ = s.agents.memory().sync_cloud().await;
-            }
-            (StatusCode::CREATED, Json(saved)).into_response()
-        }
-        Err(e) => e.into_response(),
-    }
-}
-
-async fn get_agent_memory_env(State(s): State<AppState>) -> Response {
-    Json(s.agents.memory().env_view().await).into_response()
-}
-
-async fn put_agent_memory_env(
-    State(s): State<AppState>,
-    Json(input): Json<crate::agent_memory::AgentMemoryEnvInput>,
-) -> Response {
-    match s.agents.memory().update_env(input).await {
-        Ok(view) => Json(view).into_response(),
-        Err(e) => e.into_response(),
-    }
-}
-
-async fn sync_agent_memory_cloud(State(s): State<AppState>) -> Response {
-    match s.agents.memory().sync_cloud().await {
-        Ok(res) => Json(res).into_response(),
-        Err(e) => e.into_response(),
-    }
-}
-
-async fn clear_agent_memories_http(
-    State(s): State<AppState>,
-    Json(input): Json<crate::agent_memory::ClearAgentMemoryInput>,
-) -> Response {
-    let acct = s.agents.memory().active_account_id();
-    match s
-        .service
-        .clear_agent_memories(&acct, input.origin.as_deref())
-        .await
-    {
-        Ok(deleted) => Json(serde_json::json!({ "deleted": deleted })).into_response(),
-        Err(e) => e.into_response(),
-    }
-}
-
-async fn delete_agent_memory_http(State(s): State<AppState>, Path(id): Path<String>) -> Response {
-    let acct = s.agents.memory().active_account_id();
-    match s.service.delete_agent_memory(&acct, &id).await {
-        Ok(true) => StatusCode::NO_CONTENT.into_response(),
-        Ok(false) => ApiError::NotFound(format!("memory {id}")).into_response(),
-        Err(e) => e.into_response(),
-    }
-}
-
-async fn get_cognitive_overview_http(State(s): State<AppState>) -> Response {
-    let acct = s.agents.memory().active_account_id();
-    match s.proactive.overview(&acct).await {
-        Ok(view) => Json(view).into_response(),
-        Err(e) => e.into_response(),
-    }
-}
-
-async fn get_memory_tiers_http(State(s): State<AppState>) -> Response {
-    let acct = s.agents.memory().active_account_id();
-    match s.service.three_tier_memory_stats(&acct).await {
-        Ok(stats) => Json(stats).into_response(),
-        Err(e) => e.into_response(),
-    }
-}
-
-async fn consolidate_memory_sleep_http(
-    State(s): State<AppState>,
-    body: Option<Json<crate::cognitive::SleepConsolidateRequest>>,
-) -> Response {
-    let mut req = body.map(|Json(b)| b).unwrap_or_default();
-    if req.account_id.is_none() {
-        req.account_id = Some(s.agents.memory().active_account_id());
-    }
-    match s.proactive.consolidate_now(req).await {
-        Ok(res) => Json(res).into_response(),
-        Err(e) => e.into_response(),
-    }
-}
-
-async fn list_skills_http(State(s): State<AppState>) -> Response {
-    match s.service.list_agent_skills().await {
-        Ok(skills) => Json(skills).into_response(),
-        Err(e) => e.into_response(),
-    }
-}
-
-async fn get_skill_http(State(s): State<AppState>, Path(id): Path<String>) -> Response {
-    match s.service.get_agent_skill(&id).await {
-        Ok(Some(skill)) => Json(skill).into_response(),
-        Ok(None) => ApiError::NotFound(format!("skill {id}")).into_response(),
-        Err(e) => e.into_response(),
-    }
-}
-
-async fn upsert_skill_http(
-    State(s): State<AppState>,
-    Json(input): Json<hollow_store::SkillInput>,
-) -> Response {
-    match s.service.upsert_agent_skill(&input).await {
-        Ok(skill) => Json(skill).into_response(),
-        Err(e) => e.into_response(),
-    }
-}
-
-async fn delete_skill_http(State(s): State<AppState>, Path(id): Path<String>) -> Response {
-    match s.service.delete_agent_skill(&id).await {
-        Ok(true) => StatusCode::NO_CONTENT.into_response(),
-        Ok(false) => ApiError::NotFound(format!("skill {id}")).into_response(),
-        Err(e) => e.into_response(),
-    }
-}
-
-async fn prune_skills_http(State(s): State<AppState>) -> Response {
-    match s.service.prune_decayed_agent_skills(0.75).await {
-        Ok(pruned) => Json(serde_json::json!({ "pruned": pruned })).into_response(),
-        Err(e) => e.into_response(),
-    }
-}
-
-async fn get_task_checkpoint_http(State(s): State<AppState>, Path(id): Path<String>) -> Response {
-    match s.service.get_task_checkpoint(&id).await {
-        Ok(Some(cp)) => Json(cp).into_response(),
-        Ok(None) => ApiError::NotFound(format!("checkpoint for task {id}")).into_response(),
-        Err(e) => e.into_response(),
-    }
-}
-
-async fn list_resumable_checkpoints_http(State(s): State<AppState>) -> Response {
-    match s.service.list_resumable_task_checkpoints(None, 50).await {
-        Ok(cps) => Json(cps).into_response(),
-        Err(e) => e.into_response(),
-    }
-}
-
-async fn list_proactive_triggers_http(State(s): State<AppState>) -> Response {
-    match s.service.list_proactive_triggers(false).await {
-        Ok(list) => Json(list).into_response(),
-        Err(e) => e.into_response(),
-    }
-}
-
-async fn upsert_proactive_trigger_http(
-    State(s): State<AppState>,
-    Json(input): Json<hollow_store::EventTriggerInput>,
-) -> Response {
-    match s.service.upsert_proactive_trigger(&input).await {
-        Ok(t) => Json(t).into_response(),
-        Err(e) => e.into_response(),
-    }
-}
-
-async fn delete_proactive_trigger_http(
-    State(s): State<AppState>,
-    Path(id): Path<String>,
-) -> Response {
-    match s.service.delete_proactive_trigger(&id).await {
-        Ok(true) => StatusCode::NO_CONTENT.into_response(),
-        Ok(false) => ApiError::NotFound(format!("proactive trigger {id}")).into_response(),
-        Err(e) => e.into_response(),
-    }
-}
-
-async fn fire_proactive_event_http(
-    State(s): State<AppState>,
-    Json(payload): Json<crate::cognitive::ProactiveEventPayload>,
-) -> Response {
-    match s.proactive.fire_event(payload).await {
-        Ok(res) => Json(res).into_response(),
-        Err(e) => e.into_response(),
-    }
-}
-
-async fn get_proactive_budget_http(State(s): State<AppState>) -> Response {
-    match s
-        .service
-        .get_initiative_budget(&hollow_store::today_utc_date_key())
-        .await
-    {
-        Ok(b) => Json(b).into_response(),
-        Err(e) => e.into_response(),
-    }
-}
-
-async fn put_proactive_budget_http(
-    State(s): State<AppState>,
-    Json(input): Json<crate::cognitive::UpdateInitiativeBudgetInput>,
-) -> Response {
-    match s
-        .service
-        .set_daily_initiative_cap(&hollow_store::today_utc_date_key(), input.daily_cap)
-        .await
-    {
-        Ok(b) => Json(b).into_response(),
-        Err(e) => e.into_response(),
-    }
-}
-
-async fn list_orchestrations_http(State(s): State<AppState>) -> Response {
-    match s.service.list_orchestration_runs(50).await {
-        Ok(runs) => Json(runs).into_response(),
-        Err(e) => e.into_response(),
-    }
-}
-
-async fn start_orchestration_http(
-    State(s): State<AppState>,
-    Json(req): Json<crate::orchestrator::OrchestrateRequest>,
-) -> Response {
-    match s.orchestrator.start(req).await {
-        Ok(detail) => Json(detail).into_response(),
-        Err(e) => e.into_response(),
-    }
-}
-
-async fn get_orchestration_http(State(s): State<AppState>, Path(id): Path<String>) -> Response {
-    match s.orchestrator.get_detail(&id).await {
-        Ok(detail) => Json(detail).into_response(),
-        Err(e) => e.into_response(),
-    }
-}
-
-async fn cancel_orchestration_http(State(s): State<AppState>, Path(id): Path<String>) -> Response {
-    match s.orchestrator.cancel(&id).await {
-        Ok(detail) => Json(detail).into_response(),
-        Err(e) => e.into_response(),
-    }
-}
-
-async fn steer_orchestration_http(
-    State(s): State<AppState>,
-    Path(id): Path<String>,
-    Json(req): Json<crate::orchestrator::SteerOrchestrationRequest>,
-) -> Response {
-    match s.orchestrator.steer(&id, &req.note).await {
-        Ok(detail) => Json(detail).into_response(),
-        Err(e) => e.into_response(),
-    }
-}
-
-async fn delete_orchestration_http(State(s): State<AppState>, Path(id): Path<String>) -> Response {
-    match s.orchestrator.delete(&id).await {
-        Ok(()) => Json(serde_json::json!({ "deleted": true, "id": id })).into_response(),
-        Err(e) => e.into_response(),
     }
 }
 
@@ -4667,7 +4279,7 @@ pub async fn serve_with_role(
     let auth = Arc::new(Auth::new(token, local_addr.port()).with_companion_hosts(companion_hosts));
     let schedules = Arc::new(crate::schedule::ScheduleCoordinator::new(
         service.clone(),
-        agents.clone(),
+        agents.harness().clone(),
     ));
     let initial_node_meta = crate::node::NodeMetadata::load_or_init(data_root, default_role);
     let companion_sync = crate::companion_sync::CompanionSyncCoordinator::new(data_root);
@@ -4685,9 +4297,9 @@ pub async fn serve_with_role(
     let node_meta = Arc::new(std::sync::Mutex::new(initial_node_meta));
     // Wire the launcher's overlay-run sender to a receiver and start draining it.
     let mut overlay_rx = None;
-    crate::schedule::wire_overlay(&launcher, &agents, &mut overlay_rx).await;
+    crate::schedule::wire_overlay(&launcher, agents.harness(), &mut overlay_rx).await;
     if let Some(rx) = overlay_rx.take() {
-        crate::schedule::serve_overlay(&agents, rx);
+        crate::schedule::serve_overlay(agents.harness(), rx);
     }
 
     // Wire the isolated-world browser Co-Pilot (`⌘K`, `⌥Click`, `⌘⇧E`, Yield/Approve, Recorder)
@@ -4699,10 +4311,31 @@ pub async fn serve_with_role(
 
     if let Ok(existing_tokens) = service.list_scoped_tokens().await {
         for t in existing_tokens {
-            if t.name == "hollow-sidepanel-companion" {
+            if t.name == "hollow-sidepanel-companion" || t.name == "hollow-harness-worker" {
                 let _ = service.revoke_scoped_token(&t.id).await;
             }
         }
+    }
+    if let Ok(worker_minted) = service
+        .mint_scoped_token(ScopedTokenInput {
+            name: "hollow-harness-worker".into(),
+            capabilities: crate::vault::ScopedTokenCapabilitiesInput {
+                observe: true,
+                session_act: true,
+                run_tasks: false,
+                run_playbooks: true,
+                fingerprint: true,
+                ..Default::default()
+            },
+            allowed_profiles: Vec::new(),
+            rate_limit_per_min: Some(600),
+            ttl_seconds: Some(86_400 * 7),
+        })
+        .await
+    {
+        agents
+            .bind_worker_endpoint(format!("http://{local_addr}"), worker_minted.token)
+            .await;
     }
     if let Ok(minted) = service
         .mint_scoped_token(ScopedTokenInput {
@@ -4796,8 +4429,6 @@ mod agent_route_tests;
 mod archive_route_tests;
 #[cfg(test)]
 mod autofill_route_tests;
-#[cfg(test)]
-mod cognitive_route_tests;
 #[cfg(test)]
 mod companion_route_tests;
 #[cfg(test)]

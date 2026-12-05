@@ -56,7 +56,7 @@ enum InspectorLens: String, CaseIterable, Hashable, Identifiable {
         case .hardware: "Hardware"
         case .coherence: "Coherence"
         case .cookies: "Cookies"
-        case .agentMemory: "Agent & Mem"
+        case .agentMemory: "Automation"
         }
     }
 
@@ -198,6 +198,18 @@ final class AppModel {
     var inspectorExpandedCanvas: Bool = false
     /// ContentView observes this to jump straight to the Multi-Session Fleet Operations Grid (`⌘0`).
     var pendingOpenFleetGrid: Bool = false
+    /// ContentView observes this to open Settings → Help (`⌘?`).
+    var pendingOpenHelp: Bool = false
+    /// Incremented by menu bar `⌘I` so ContentView toggles or opens the Inspector Drawer.
+    var pendingToggleInspectorSequence: Int = 0
+    /// Target lens requested from menu bar `⌘1`–`⌘5`.
+    var pendingInspectorLensJump: InspectorLens? = nil
+    /// Sequence counter incremented by window-level `⌘S` so any active dirty draft (Profile, Proxy, Identity) commits.
+    var saveDraftSequence: Int = 0
+
+    func requestSaveActiveDraft() {
+        saveDraftSequence &+= 1
+    }
     /// Profile id queued for destructive delete confirmation in `ContentView`.
     var pendingDeleteProfileId: String? = nil
     /// Proxy id whose editor ProxiesView should open with the password field
@@ -275,10 +287,12 @@ final class AppModel {
         recentArchives = Self.loadRecentArchives(from: server.dataRoot)
         agentPromptHistory = Self.loadAgentPromptHistory(from: server.dataRoot)
 
-        // Restore cached verified license only if both metadata and Keychain key exist.
+        // Restore cached verified license only if both metadata and sealed key exist.
         if let saved = LicensePersistence.load(from: server.dataRoot) {
             lastAttemptedLicenseEmail = saved.email
-            let storedKey = self.useSystemKeychain ? LicenseKeychain.load() : inMemoryAccessKey
+            let storedKey = self.useSystemKeychain
+                ? LicenseKeychain.load(in: server.dataRoot)
+                : inMemoryAccessKey
             if let key = storedKey, !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 if saved.isWithinOfflineGracePeriod {
                     licenseSession = saved
@@ -288,7 +302,9 @@ final class AppModel {
             }
         }
 
-        loadTrialRecord()
+        if licenseSession == nil {
+            loadTrialRecord()
+        }
 
         server.onUnexpectedExit = { [weak self] message in
             guard let self else { return }
@@ -339,7 +355,7 @@ final class AppModel {
             }
 
             if useSystemKeychain {
-                _ = LicenseKeychain.save(normKey)
+                _ = LicenseKeychain.save(normKey, in: server.dataRoot)
             } else {
                 inMemoryAccessKey = normKey
             }
@@ -379,9 +395,11 @@ final class AppModel {
         session: URLSession = .shared
     ) async {
         guard let current = licenseSession else { return }
-        let storedKey = useSystemKeychain ? LicenseKeychain.load() : inMemoryAccessKey
+        let storedKey = useSystemKeychain
+            ? LicenseKeychain.load(in: server.dataRoot)
+            : inMemoryAccessKey
         guard let key = storedKey, !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            await signOutLicense(reason: "Stored Access Key was missing from Keychain. Please sign in again.")
+            await signOutLicense(reason: "Stored Access Key was missing. Please sign in again.")
             return
         }
 
@@ -433,11 +451,13 @@ final class AppModel {
         if trialRecord != nil { touchTrial() }
     }
 
-    private func persistTrial(_ record: TrialRecord) {
+    private func persistTrial(_ record: TrialRecord, updateBackup: Bool = true) {
         trialRecord = record
         TrialPersistence.save(record, in: server.dataRoot)
         if useSystemKeychain {
-            TrialKeychain.save(record)
+            if updateBackup {
+                TrialKeychain.save(record)
+            }
         } else {
             inMemoryTrialRecord = record
         }
@@ -446,11 +466,11 @@ final class AppModel {
     /// Moves lastSeenAt forward (never back), so a rolled-back clock can't
     /// buy extra trial time.
     func touchTrial() {
-        guard var record = trialRecord else { return }
+        guard !isLicensed, var record = trialRecord else { return }
         let current = now()
         guard current > record.lastSeenAt else { return }
         record.lastSeenAt = current
-        persistTrial(record)
+        persistTrial(record, updateBackup: false)
     }
 
     /// Starts the 2-day trial (no card). The local start is written first so
@@ -511,8 +531,9 @@ final class AppModel {
     /// Called on a timer while the workspace is open. When the trial runs out
     /// the browsers and server stop and the gate appears; nothing is deleted.
     func enforceTrial() async {
+        guard !isLicensed else { return }
         touchTrial()
-        guard !isLicensed, trialRecord != nil, !trialState.isActive else { return }
+        guard trialRecord != nil, !trialState.isActive else { return }
         if licenseError == nil {
             licenseError = "Your 2-day free trial has ended. Your profiles and data are kept. Buy Hollow or enter your Access Key to continue."
         }
@@ -527,7 +548,7 @@ final class AppModel {
         }
         await shutdown()
         if useSystemKeychain {
-            LicenseKeychain.delete()
+            LicenseKeychain.delete(in: server.dataRoot)
         } else {
             inMemoryAccessKey = nil
         }
@@ -563,7 +584,7 @@ final class AppModel {
         cookies: [String: [CookieItem]] = [:],
         cookieInspections: [String: CookieJarInspection] = [:],
         agentMirrorFrames: [String: AgentMirrorFrameModel] = [:],
-        agentMemoryBank: AgentMemoryBankModel? = nil,
+        harnessStatus: HarnessStatusViewModel? = nil,
         autofillPresets: [AutofillPresetViewModel] = [],
         pendingFillApprovals: [PendingFillApprovalViewModel] = [],
         autofillReceipts: [AutofillReceiptViewModel] = [],
@@ -586,7 +607,7 @@ final class AppModel {
         self.cookies = cookies
         self.cookieInspections = cookieInspections
         self.agentMirrorFrames = agentMirrorFrames
-        self.agentMemoryBank = agentMemoryBank
+        self.harnessStatus = harnessStatus
         self.autofillPresets = autofillPresets
         self.pendingFillApprovals = pendingFillApprovals
         self.autofillReceipts = autofillReceipts
@@ -1802,18 +1823,15 @@ final class AppModel {
     private(set) var pendingFillApprovals: [PendingFillApprovalViewModel] = []
     private(set) var autofillReceipts: [AutofillReceiptViewModel] = []
     private(set) var savedPlaybooks: [PlaybookSummaryView] = []
-    private(set) var agentRecipes: [AgentRecipe] = []
     private(set) var fleetBatches: [BatchViewModel] = []
     private(set) var agentSchedules: [ScheduleViewModel] = []
     private(set) var agentBudget: AgentBudgetModel?
+    private(set) var harnessStatus: HarnessStatusViewModel?
+    private(set) var installingHarness = false
+    private(set) var signingInGrok = false
+    private var grokLoginPollTask: Task<Void, Never>?
     private(set) var scopedTokens: [ScopedTokenViewModel] = []
-    var cognitiveOverview: CognitiveOverviewModel?
-    var learnedSkills: [AgentSkillModel] = []
-    var proactiveTriggers: [ProactiveTriggerModel] = []
-    var orchestrationRuns: [OrchestrationRunModel] = []
     var agentActivityLogs: [AgentActivityLogEntryModel] = []
-    var consolidatingMemory = false
-    var runningOrchestration = false
     var lastMintedScopedToken: String?
     private(set) var stagedUploadFiles: [String] = []
     private(set) var isAgentSSEConnected: Bool = false
@@ -1838,9 +1856,115 @@ final class AppModel {
             agentConfig = nil
         }
         agentBudget = try? await api.getAgentBudget()
+        harnessStatus = try? await api.getHarnessStatus()
     }
 
-    /// Refreshes open `@Tab` chips, `@vault:<alias>` chips, learned site trust, staged uploads, Playbooks, Mirror frame, and Memory Cloud bank.
+    func saveAgentConfig(_ input: AgentConfigInput) async {
+        guard let api = server.api else {
+            banner = Banner(level: .failure, text: "Start the server to save automation configuration.")
+            return
+        }
+        do {
+            agentConfig = try await api.setAgentConfig(input)
+            agentConfigHealth = nil
+        } catch {
+            report(error, doing: "save automation configuration")
+        }
+    }
+
+    func updateSavedPlaybooks(_ list: [PlaybookSummaryView]) {
+        savedPlaybooks = list
+    }
+
+    func refreshHarnessStatus() async {
+        guard let api = server.api else { return }
+        harnessStatus = try? await api.getHarnessStatus()
+    }
+
+    func installGrokBuildHarness(version: String? = nil) async {
+        guard let api = server.api else {
+            banner = Banner(level: .failure, text: "Start the server before installing Grok Build.")
+            return
+        }
+        installingHarness = true
+        defer { installingHarness = false }
+        do {
+            let status = try await api.installHarness(version: version)
+            harnessStatus = status
+            banner = Banner(
+                level: .success,
+                text: "Installed & verified \(status.badgeText)."
+            )
+        } catch {
+            report(error, doing: "install Grok Build harness")
+        }
+    }
+
+    func startGrokXaiLogin(mode: String = "oauth") async {
+        guard let api = server.api else {
+            banner = Banner(level: .failure, text: "Start the server before signing in with Grok.")
+            return
+        }
+        signingInGrok = true
+        defer { signingInGrok = false }
+        do {
+            let auth = try await api.startGrokLogin(mode: mode)
+            harnessStatus?.grokAuth = auth
+            if let rawUrl = auth.authUrl, let url = URL(string: rawUrl) {
+                NSWorkspace.shared.open(url)
+            }
+            beginPollingGrokLogin()
+        } catch {
+            report(error, doing: "start Grok xAI sign-in")
+        }
+    }
+
+    func logoutGrokXai() async {
+        grokLoginPollTask?.cancel()
+        grokLoginPollTask = nil
+        guard let api = server.api else { return }
+        do {
+            let auth = try await api.logoutGrok()
+            harnessStatus?.grokAuth = auth
+            await loadAgentConfig()
+            await refreshHarnessStatus()
+            banner = Banner(level: .info, text: "Signed out of Grok xAI account.")
+        } catch {
+            report(error, doing: "sign out of Grok xAI")
+        }
+    }
+
+    private func beginPollingGrokLogin() {
+        grokLoginPollTask?.cancel()
+        grokLoginPollTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            for _ in 0..<180 {
+                if Task.isCancelled { return }
+                try? await Task.sleep(for: .milliseconds(1500))
+                if Task.isCancelled { return }
+                guard let api = self.server.api,
+                      let next = try? await api.getGrokAuthStatus() else {
+                    continue
+                }
+                self.harnessStatus?.grokAuth = next
+                if next.signedIn {
+                    await self.loadAgentConfig()
+                    await self.refreshHarnessStatus()
+                    await self.checkAgentConfigHealth()
+                    self.banner = Banner(
+                        level: .success,
+                        text: "Signed in with Grok (\(next.accountLabel ?? "xAI Account")). Ready for browser automation."
+                    )
+                    return
+                }
+                if !next.isAwaitingBrowser {
+                    return
+                }
+            }
+        }
+    }
+
+    /// Refreshes open `@Tab` chips, `@vault:<alias>` chips, learned site trust, staged uploads, Playbooks, and Mirror frame.
     func loadAgentCopilotContext(profileId: String) async {
         refreshStagedUploadFiles()
         guard let api = server.api else { return }
@@ -1859,32 +1983,29 @@ final class AppModel {
         if let playbooks = try? await api.listPlaybooks() {
             savedPlaybooks = playbooks
         }
-        if let recipes = try? await api.listRecipes() {
-            agentRecipes = recipes
-        }
-        if let bank = try? await api.getAgentMemoryBank(profileId: profileId) {
-            agentMemoryBank = bank
+        if let status = try? await api.getHarnessStatus() {
+            harnessStatus = status
         }
         if let mirror = try? await api.getProfileAgentMirror(profileId: profileId) {
             agentMirrorFrames[profileId] = mirror
         }
     }
 
-    /// Refreshes global Agents hub collections (Vault, Routines, Playbooks, Batches, Schedules, Budget, API Keys).
+    /// Refreshes global Agents hub collections (Vault, Playbooks, Batches, Schedules, Harness, Budget, API Keys).
     func loadAgentsStudioData() async {
         refreshStagedUploadFiles()
         guard let api = server.api else { return }
         if let budget = try? await api.getAgentBudget() {
             agentBudget = budget
         }
+        if let status = try? await api.getHarnessStatus() {
+            harnessStatus = status
+        }
         if let secrets = try? await api.listVaultSecretChips() {
             vaultSecretChips = secrets
         }
         if let playbooks = try? await api.listPlaybooks() {
             savedPlaybooks = playbooks
-        }
-        if let recipes = try? await api.listRecipes() {
-            agentRecipes = recipes
         }
         if let batches = try? await api.listBatches() {
             fleetBatches = batches
@@ -1895,29 +2016,10 @@ final class AppModel {
         if let tokens = try? await api.listScopedTokens() {
             scopedTokens = tokens
         }
-        if let overview = try? await api.getCognitiveOverview() {
-            cognitiveOverview = overview
-        }
-        if let skills = try? await api.listAgentSkills() {
-            learnedSkills = skills
-        }
-        if let triggers = try? await api.listProactiveTriggers() {
-            proactiveTriggers = triggers
-        }
-        if let runs = try? await api.listOrchestrationRuns() {
-            orchestrationRuns = runs
-        }
         if let activity = try? await api.listAgentActivity(limit: 120) {
             agentActivityLogs = activity
         }
         await refreshAutofillVault()
-    }
-
-    func refreshAgentRecipes() async {
-        guard let api = server.api else { return }
-        if let recipes = try? await api.listRecipes() {
-            agentRecipes = recipes
-        }
     }
 
     func refreshAutofillVault() async {
@@ -2687,120 +2789,14 @@ final class AppModel {
         }
     }
 
-    // MARK: - Mirrored Focus Browser & Continuous-Learning Memory Cloud Env
+    // MARK: - Mirrored Focus Browser
 
     private(set) var agentMirrorFrames: [String: AgentMirrorFrameModel] = [:]
-    private(set) var agentMemoryBank: AgentMemoryBankModel?
-    private(set) var lastMemorySyncResult: AgentMemorySyncResultModel?
-    private(set) var agentMemoryBusy = false
 
     func refreshProfileAgentMirror(profileId: String) async {
         guard let api = server.api else { return }
         if let mirror = try? await api.getProfileAgentMirror(profileId: profileId) {
             agentMirrorFrames[profileId] = mirror
-        }
-    }
-
-    func loadAgentMemoryBank(
-        profileId: String? = nil,
-        origin: String? = nil,
-        kind: String? = nil,
-        query: String? = nil
-    ) async {
-        guard let api = server.api else { return }
-        if let bank = try? await api.getAgentMemoryBank(
-            profileId: profileId,
-            origin: origin,
-            kind: kind,
-            query: query
-        ) {
-            agentMemoryBank = bank
-        }
-    }
-
-    func saveAgentMemoryEnv(_ input: AgentMemoryEnvInputModel, profileId: String? = nil) async -> Bool {
-        guard let api = server.api else {
-            banner = Banner(level: .failure, text: "Start the server to save the Memory Cloud Data Env.")
-            return false
-        }
-        agentMemoryBusy = true
-        defer { agentMemoryBusy = false }
-        do {
-            _ = try await api.updateAgentMemoryEnv(input)
-            await loadAgentMemoryBank(profileId: profileId)
-            banner = Banner(
-                level: .success,
-                text: "Saved per-account Memory Cloud Env (\(input.accountId) · \(input.provider.label))."
-            )
-            return true
-        } catch {
-            report(error, doing: "save Memory Cloud Data Env")
-            return false
-        }
-    }
-
-    func syncAgentMemoryCloud(profileId: String? = nil) async {
-        guard let api = server.api else {
-            banner = Banner(level: .failure, text: "Start the server to sync the Memory Cloud.")
-            return
-        }
-        agentMemoryBusy = true
-        defer { agentMemoryBusy = false }
-        do {
-            let res = try await api.syncAgentMemoryCloud()
-            lastMemorySyncResult = res
-            await loadAgentMemoryBank(profileId: profileId)
-            banner = Banner(
-                level: .success,
-                text: "Synced Memory Cloud (\(res.accountId) rev #\(res.revision) · \(res.totalMemories) memories · \(res.encryptedBytes) B E2EE)."
-            )
-        } catch {
-            report(error, doing: "sync Memory Cloud")
-        }
-    }
-
-    func createAgentMemory(_ input: CreateAgentMemoryInputModel, profileId: String? = nil) async -> Bool {
-        guard let api = server.api else {
-            banner = Banner(level: .failure, text: "Start the server to save an agent memory.")
-            return false
-        }
-        agentMemoryBusy = true
-        defer { agentMemoryBusy = false }
-        do {
-            _ = try await api.createAgentMemory(input)
-            await loadAgentMemoryBank(profileId: profileId)
-            banner = Banner(level: .success, text: "Saved memory “\(input.title)” to account bank.")
-            return true
-        } catch {
-            report(error, doing: "save agent memory")
-            return false
-        }
-    }
-
-    func deleteAgentMemory(id: String, profileId: String? = nil) async {
-        guard let api = server.api else { return }
-        do {
-            try await api.deleteAgentMemory(id: id)
-            await loadAgentMemoryBank(profileId: profileId)
-            banner = Banner(level: .info, text: "Deleted memory entry.")
-        } catch {
-            report(error, doing: "delete agent memory")
-        }
-    }
-
-    func clearAgentMemories(origin: String? = nil, profileId: String? = nil) async {
-        guard let api = server.api else { return }
-        agentMemoryBusy = true
-        defer { agentMemoryBusy = false }
-        do {
-            try await api.clearAgentMemories(origin: origin)
-            await loadAgentMemoryBank(profileId: profileId)
-            banner = Banner(
-                level: .info,
-                text: origin.map { "Cleared learned memories for \($0)." } ?? "Cleared account memory bank."
-            )
-        } catch {
-            report(error, doing: "clear agent memories")
         }
     }
 
@@ -2917,9 +2913,6 @@ final class AppModel {
                 await syncRunningFromServer()
                 if let budget = try? await api.getAgentBudget() {
                     agentBudget = budget
-                }
-                if let bank = try? await api.getAgentMemoryBank(profileId: refreshed.profileId) {
-                    agentMemoryBank = bank
                 }
                 if let mirror = try? await api.getProfileAgentMirror(profileId: refreshed.profileId) {
                     agentMirrorFrames[refreshed.profileId] = mirror

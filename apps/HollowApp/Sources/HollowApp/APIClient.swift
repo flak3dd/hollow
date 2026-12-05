@@ -565,11 +565,17 @@ struct APIClient: Sendable {
         try await send(path: "/tasks/\(id)/cancel", method: "POST", body: Optional<Data>.none)
     }
 
-    func resumeTask(id: String, operatorNote: String? = nil) async throws -> AgentTaskView {
+    func resumeTask(
+        id: String,
+        operatorNote: String? = nil,
+        editedPlanSteps: [String]? = nil
+    ) async throws -> AgentTaskView {
         try await send(
             path: "/tasks/\(id)/resume",
             method: "POST",
-            body: try encoder.encode(ResumeTaskBody(operatorNote: operatorNote))
+            body: try encoder.encode(
+                ResumeTaskBody(operatorNote: operatorNote, editedPlanSteps: editedPlanSteps)
+            )
         )
     }
 
@@ -671,18 +677,6 @@ struct APIClient: Sendable {
         )
     }
 
-    func listRecipes() async throws -> [AgentRecipe] {
-        try await send(path: "/agent/recipes", method: "GET", body: Optional<Data>.none)
-    }
-
-    func upsertRecipe(_ input: AgentRecipeInput) async throws -> AgentRecipe {
-        try await send(path: "/agent/recipes", method: "POST", body: try encoder.encode(input))
-    }
-
-    func deleteRecipe(id: String) async throws {
-        _ = try await raw(path: "/agent/recipes/\(id)", method: "DELETE", body: nil)
-    }
-
     /// Streams workspace-wide live agent SSE events (`GET /agent/events`).
     /// Parses raw UTF-8 newline boundaries directly so blank `\n\n` frame delimiters
     /// flush events immediately without `AsyncLineSequence` empty-line elision.
@@ -755,6 +749,10 @@ struct APIClient: Sendable {
 
     func listPlaybooks() async throws -> [PlaybookSummaryView] {
         try await send(path: "/playbooks", method: "GET", body: Optional<Data>.none)
+    }
+
+    func createPlaybook(_ input: PlaybookCreateInputModel) async throws -> PlaybookSummaryView {
+        try await send(path: "/playbooks", method: "POST", body: try encoder.encode(input))
     }
 
     func runPlaybook(
@@ -924,6 +922,42 @@ struct APIClient: Sendable {
         try await send(path: "/agent/config", method: "PUT", body: try encoder.encode(input))
     }
 
+    func getHarnessStatus() async throws -> HarnessStatusViewModel {
+        try await send(path: "/harnesses/status", method: "GET", body: Optional<Data>.none)
+    }
+
+    func installHarness(version: String? = nil) async throws -> HarnessStatusViewModel {
+        struct InstallBody: Encodable { let version: String? }
+        return try await send(
+            path: "/harnesses/install",
+            method: "POST",
+            body: try encoder.encode(InstallBody(version: version)),
+            longRunning: true
+        )
+    }
+
+    func getGrokAuthStatus() async throws -> GrokAuthStatusModel {
+        try await send(path: "/harnesses/grok/auth", method: "GET", body: Optional<Data>.none)
+    }
+
+    func startGrokLogin(mode: String = "oauth") async throws -> GrokAuthStatusModel {
+        struct LoginBody: Encodable { let mode: String }
+        return try await send(
+            path: "/harnesses/grok/login",
+            method: "POST",
+            body: try encoder.encode(LoginBody(mode: mode)),
+            longRunning: true
+        )
+    }
+
+    func logoutGrok() async throws -> GrokAuthStatusModel {
+        try await send(
+            path: "/harnesses/grok/logout",
+            method: "POST",
+            body: Optional<Data>.none
+        )
+    }
+
     // MARK: - Zero-Knowledge Cloud Vault
 
     func getCloudSyncStatus() async throws -> CloudSyncStatusModel {
@@ -973,182 +1007,12 @@ struct APIClient: Sendable {
         _ = try await raw(path: "/cloud-sync/leases/\(profileId)", method: "DELETE", body: nil)
     }
 
-    // MARK: - Mirrored Focus Browser & Continuous-Learning Memory Cloud Env
+    // MARK: - Mirrored Focus Browser & Activity
 
     func getProfileAgentMirror(profileId: String) async throws -> AgentMirrorFrameModel {
         try await send(
             path: "/profiles/\(profileId)/agent-mirror",
             method: "GET",
-            body: Optional<Data>.none
-        )
-    }
-
-    func getAgentMemoryBank(
-        profileId: String? = nil,
-        origin: String? = nil,
-        kind: String? = nil,
-        query: String? = nil,
-        limit: Int = 60
-    ) async throws -> AgentMemoryBankModel {
-        var q: [URLQueryItem] = [URLQueryItem(name: "limit", value: "\(limit)")]
-        if let profileId, !profileId.isEmpty {
-            q.append(URLQueryItem(name: "profile_id", value: profileId))
-        }
-        if let origin, !origin.isEmpty {
-            q.append(URLQueryItem(name: "origin", value: origin))
-        }
-        if let kind, !kind.isEmpty {
-            q.append(URLQueryItem(name: "kind", value: kind))
-        }
-        if let query, !query.isEmpty {
-            q.append(URLQueryItem(name: "q", value: query))
-        }
-        return try await send(
-            path: "/agent/memory",
-            method: "GET",
-            body: Optional<Data>.none,
-            query: q
-        )
-    }
-
-    func createAgentMemory(_ input: CreateAgentMemoryInputModel) async throws -> AgentMemoryItemModel {
-        try await send(
-            path: "/agent/memory",
-            method: "POST",
-            body: try encoder.encode(input)
-        )
-    }
-
-    func deleteAgentMemory(id: String) async throws {
-        _ = try await raw(path: "/agent/memory/\(id)", method: "DELETE", body: nil)
-    }
-
-    func clearAgentMemories(origin: String? = nil) async throws {
-        struct ClearBody: Encodable { let origin: String? }
-        _ = try await raw(
-            path: "/agent/memory/clear",
-            method: "POST",
-            body: try encoder.encode(ClearBody(origin: origin))
-        )
-    }
-
-    func getAgentMemoryEnv() async throws -> AgentMemoryEnvModel {
-        try await send(path: "/agent/memory/env", method: "GET", body: Optional<Data>.none)
-    }
-
-    func updateAgentMemoryEnv(_ input: AgentMemoryEnvInputModel) async throws -> AgentMemoryEnvModel {
-        try await send(
-            path: "/agent/memory/env",
-            method: "PUT",
-            body: try encoder.encode(input),
-            longRunning: true
-        )
-    }
-
-    func syncAgentMemoryCloud() async throws -> AgentMemorySyncResultModel {
-        try await send(
-            path: "/agent/memory/sync",
-            method: "POST",
-            body: Optional<Data>.none,
-            longRunning: true
-        )
-    }
-
-    // MARK: - Cognitive, Skills, Proactive Watchers & Multi-Agent Orchestration (v17)
-
-    func getCognitiveOverview() async throws -> CognitiveOverviewModel {
-        try await send(path: "/agent/cognitive/overview", method: "GET", body: Optional<Data>.none)
-    }
-
-    func consolidateAgentMemory() async throws -> SleepConsolidateResponseModel {
-        try await send(
-            path: "/agent/memory/consolidate",
-            method: "POST",
-            body: Optional<Data>.none,
-            longRunning: true
-        )
-    }
-
-    func listAgentSkills() async throws -> [AgentSkillModel] {
-        try await send(path: "/agent/skills", method: "GET", body: Optional<Data>.none)
-    }
-
-    func deleteAgentSkill(id: String) async throws {
-        _ = try await raw(path: "/agent/skills/\(id)", method: "DELETE", body: nil)
-    }
-
-    func pruneAgentSkills() async throws -> Int {
-        struct PruneReply: Decodable { let pruned: Int }
-        let reply: PruneReply = try await send(
-            path: "/agent/skills/prune",
-            method: "POST",
-            body: Optional<Data>.none
-        )
-        return reply.pruned
-    }
-
-    func listProactiveTriggers() async throws -> [ProactiveTriggerModel] {
-        try await send(path: "/agent/proactive/triggers", method: "GET", body: Optional<Data>.none)
-    }
-
-    func upsertProactiveTrigger(_ input: ProactiveTriggerInputModel) async throws -> ProactiveTriggerModel {
-        try await send(
-            path: "/agent/proactive/triggers",
-            method: "POST",
-            body: try encoder.encode(input)
-        )
-    }
-
-    func deleteProactiveTrigger(id: String) async throws {
-        _ = try await raw(path: "/agent/proactive/triggers/\(id)", method: "DELETE", body: nil)
-    }
-
-    func setDailyInitiativeCap(_ dailyCap: Int) async throws -> InitiativeBudgetSnapshotModel {
-        struct BudgetBody: Encodable { let dailyCap: Int }
-        return try await send(
-            path: "/agent/proactive/budget",
-            method: "PUT",
-            body: try encoder.encode(BudgetBody(dailyCap: dailyCap))
-        )
-    }
-
-    func listOrchestrationRuns() async throws -> [OrchestrationRunModel] {
-        try await send(path: "/agent/orchestrate", method: "GET", body: Optional<Data>.none)
-    }
-
-    func getOrchestrationDetail(id: String) async throws -> OrchestrationDetailModel {
-        try await send(path: "/agent/orchestrate/\(id)", method: "GET", body: Optional<Data>.none)
-    }
-
-    func startOrchestration(_ req: OrchestrateRequestModel) async throws -> OrchestrationDetailModel {
-        try await send(
-            path: "/agent/orchestrate",
-            method: "POST",
-            body: try encoder.encode(req),
-            longRunning: true
-        )
-    }
-
-    func cancelOrchestration(id: String) async throws -> OrchestrationDetailModel {
-        try await send(
-            path: "/agent/orchestrate/\(id)/cancel",
-            method: "POST",
-            body: Optional<Data>.none
-        )
-    }
-
-    func steerOrchestration(id: String, note: String) async throws -> OrchestrationDetailModel {
-        try await send(
-            path: "/agent/orchestrate/\(id)/steer",
-            method: "POST",
-            body: try encoder.encode(SteerOrchestrationRequestModel(note: note))
-        )
-    }
-
-    func deleteOrchestration(id: String) async throws {
-        let _: JSONValueModel = try await send(
-            path: "/agent/orchestrate/\(id)",
-            method: "DELETE",
             body: Optional<Data>.none
         )
     }
@@ -1181,17 +1045,6 @@ struct APIClient: Sendable {
             return env.runs
         }
         return try decoder.decode([ScheduleRunEntryModel].self, from: body)
-    }
-
-    func fireProactiveTriggerNow(id: String) async throws -> ProactiveFireResponseModel {
-        struct FireBody: Encodable {
-            let triggerId: String
-        }
-        return try await send(
-            path: "/agent/proactive/events",
-            method: "POST",
-            body: try encoder.encode(FireBody(triggerId: id))
-        )
     }
 
     // MARK: - Transport

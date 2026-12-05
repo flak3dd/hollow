@@ -141,7 +141,6 @@ struct ProfileDetailView: View {
     private func selectLens(_ lens: InspectorLens, openDrawer: Bool = true) {
         if lens == .agentMemory {
             model.pendingPresentProfileRules = true
-            Task { await model.loadAgentMemoryBank(profileId: profileId) }
             return
         }
         if followModelInspector {
@@ -239,6 +238,10 @@ struct ProfileDetailView: View {
             guard let pending = model.pendingProfileDetailTab, pending.profileId == profileId else { return }
             applyRequestedTab(pending.tab)
             model.pendingProfileDetailTab = nil
+        }
+        .onChange(of: model.saveDraftSequence) { _, _ in
+            guard isDirty, let currentDraft = draft, currentDraft.isValid, model.serverState.isRunning else { return }
+            Task { await model.save(profileId: profileId, spec: currentDraft.spec) }
         }
         .sheet(isPresented: $showQuickConnectModelSheet) {
             QuickConnectModelSheet(model: model) {
@@ -516,7 +519,6 @@ struct ProfileDetailView: View {
                                         .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Palette.accent))
                                 }
                                 .buttonStyle(.plain)
-                                .keyboardShortcut("s", modifiers: .command)
                                 .disabled(!draft.wrappedValue.isValid || !model.serverState.isRunning || isBusy)
                             }
                             .padding(.horizontal, 18)
@@ -953,8 +955,25 @@ struct ProfileDetailView: View {
                 }
             }
 
-            // Browser Engine Preference (`vendored` default, `hollow` native fork opt-in)
+            // Browser Engine Preference (`vendored` auto, `hollow` strict native, `stock` CDP fallback)
             calmField("Browser engine") {
+                let engineStatus = ThemedEngineInstaller.inspectEngineStatus(in: model.server.dataRoot)
+                let caption: String = switch draft.wrappedValue.engine {
+                case .vendored:
+                    if let hollow = engineStatus.installedHollowVersions.first {
+                        "Auto · uses installed Hollow Engine (\(hollow.version)) natively"
+                    } else {
+                        "Auto · Chrome for Testing CDP overrides (Hollow Engine not yet installed)"
+                    }
+                case .hollow:
+                    if let hollow = engineStatus.installedHollowVersions.first {
+                        "Locked · Native C++ startup fingerprint (\(hollow.version))"
+                    } else {
+                        "Locked · Requires Hollow Engine installed under Settings › Appearance"
+                    }
+                case .stock:
+                    "Fallback · Forces stock Chrome with CDP/JS overrides"
+                }
                 VStack(alignment: .leading, spacing: 5) {
                     Picker("Engine", selection: draft.engine) {
                         ForEach(ProfileEngine.allCases, id: \.self) { kind in
@@ -965,13 +984,9 @@ struct ProfileDetailView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .disabled(isRunning)
 
-                    Text(
-                        draft.wrappedValue.engine == .hollow
-                            ? "Native startup fingerprint (requires Hollow fork)"
-                            : "Standard Chrome with CDP overrides"
-                    )
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(Palette.textFaint)
+                    Text(caption)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(Palette.textFaint)
                 }
             }
 

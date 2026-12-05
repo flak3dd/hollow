@@ -25,90 +25,90 @@ impl Pair {
 
 /// `bg.base`
 pub const BG_BASE: Pair = Pair {
-    dark: "#171c28",
-    light: "#f1f5f9",
-    dark_rgb: [23, 28, 40],
-    light_rgb: [241, 245, 249],
+    dark: "#21283a",
+    light: "#f1f4f9",
+    dark_rgb: [33, 40, 58],
+    light_rgb: [241, 244, 249],
 };
 
 /// `bg.surface`
 pub const BG_SURFACE: Pair = Pair {
-    dark: "#1e2534",
-    light: "#e7ecf4",
-    dark_rgb: [30, 37, 52],
-    light_rgb: [231, 236, 244],
+    dark: "#283147",
+    light: "#e6ebf3",
+    dark_rgb: [40, 49, 71],
+    light_rgb: [230, 235, 243],
 };
 
 /// `bg.raised`
 pub const BG_RAISED: Pair = Pair {
-    dark: "#273042",
-    light: "#ffffff",
-    dark_rgb: [39, 48, 66],
-    light_rgb: [255, 255, 255],
+    dark: "#323d57",
+    light: "#fbfcfe",
+    dark_rgb: [50, 61, 87],
+    light_rgb: [251, 252, 254],
 };
 
 /// `bg.elevated`
 pub const BG_ELEVATED: Pair = Pair {
-    dark: "#313c52",
-    light: "#eef2f9",
-    dark_rgb: [49, 60, 82],
-    light_rgb: [238, 242, 249],
+    dark: "#3f4d6d",
+    light: "#d2dae9",
+    dark_rgb: [63, 77, 109],
+    light_rgb: [210, 218, 233],
 };
 
 /// `bg.inset`
 pub const BG_INSET: Pair = Pair {
-    dark: "#1a202d",
-    light: "#f4f7fb",
-    dark_rgb: [26, 32, 45],
-    light_rgb: [244, 247, 251],
+    dark: "#191f2e",
+    light: "#dae0ec",
+    dark_rgb: [25, 31, 46],
+    light_rgb: [218, 224, 236],
 };
 
 /// `bg.deep`
 pub const BG_DEEP: Pair = Pair {
-    dark: "#0b0e19",
-    light: "#e2e8f0",
-    dark_rgb: [11, 14, 25],
-    light_rgb: [226, 232, 240],
+    dark: "#181d2c",
+    light: "#dfe5ef",
+    dark_rgb: [24, 29, 44],
+    light_rgb: [223, 229, 239],
 };
 
 /// `bg.deep.raised`
 pub const BG_DEEP_RAISED: Pair = Pair {
-    dark: "#0e1320",
-    light: "#eaeff5",
-    dark_rgb: [14, 19, 32],
-    light_rgb: [234, 239, 245],
+    dark: "#1f2638",
+    light: "#e8edf5",
+    dark_rgb: [31, 38, 56],
+    light_rgb: [232, 237, 245],
 };
 
 /// `text.primary`
 pub const TEXT_PRIMARY: Pair = Pair {
-    dark: "#f6f8fc",
+    dark: "#f8faff",
     light: "#141a27",
-    dark_rgb: [246, 248, 252],
+    dark_rgb: [248, 250, 255],
     light_rgb: [20, 26, 39],
 };
 
 /// `text.secondary`
 pub const TEXT_SECONDARY: Pair = Pair {
-    dark: "#c3cfe1",
+    dark: "#d2dcf0",
     light: "#46556c",
-    dark_rgb: [195, 207, 225],
+    dark_rgb: [210, 220, 240],
     light_rgb: [70, 85, 108],
 };
 
 /// `text.tertiary`
 pub const TEXT_TERTIARY: Pair = Pair {
-    dark: "#aab6c9",
-    light: "#55647b",
-    dark_rgb: [170, 182, 201],
-    light_rgb: [85, 100, 123],
+    dark: "#bac7de",
+    light: "#4a5668",
+    dark_rgb: [186, 199, 222],
+    light_rgb: [74, 86, 104],
 };
 
 /// `accent`
 pub const ACCENT: Pair = Pair {
-    dark: "#7496ff",
-    light: "#335dcc",
-    dark_rgb: [116, 150, 255],
-    light_rgb: [51, 93, 204],
+    dark: "#82a2ff",
+    light: "#3866e3",
+    dark_rgb: [130, 162, 255],
+    light_rgb: [56, 102, 227],
 };
 
 /// `status.live`
@@ -137,8 +137,8 @@ pub const STATUS_FAILED: Pair = Pair {
 
 /// `status.stopped`
 pub const STATUS_STOPPED: Pair = Pair {
-    dark: "#aab6c9",
-    light: "#55647b",
-    dark_rgb: [170, 182, 201],
-    light_rgb: [85, 100, 123],
+    dark: "#bac7de",
+    light: "#4a5668",
+    dark_rgb: [186, 199, 222],
+    light_rgb: [74, 86, 104],
 };

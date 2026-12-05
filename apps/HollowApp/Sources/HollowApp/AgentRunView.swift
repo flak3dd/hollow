@@ -86,7 +86,7 @@ struct AgentRunView: View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text(phaseLabel)
                 .font(Typo.small.weight(.semibold))
-                .foregroundStyle(task.isAwaitingHuman || task.isFailed ? Palette.starting : Palette.text)
+                .foregroundStyle(task.isAwaitingHuman || task.isFailed ? Palette.startingInk : Palette.text)
             Text("Step \(task.steps.count)/\(task.effectiveMaxSteps)")
                 .font(Typo.monoSmall)
                 .foregroundStyle(Palette.textDim)
@@ -107,7 +107,7 @@ struct AgentRunView: View {
         VStack(alignment: .leading, spacing: 6) {
             Text(title)
                 .font(Typo.small.weight(.semibold))
-                .foregroundStyle(failed ? Palette.failed : Palette.text)
+                .foregroundStyle(failed ? Palette.failedInk : Palette.text)
             Text(body)
                 .font(Typo.small)
                 .foregroundStyle(Palette.text)
@@ -150,12 +150,12 @@ struct AgentRunView: View {
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
                 Image(systemName: isAutofillGate ? "creditcard.and.123" : "hand.raised.fill")
-                    .foregroundStyle(Palette.starting)
+                    .foregroundStyle(Palette.startingInk)
                 Text(isAutofillGate
                      ? "Autofill approval required"
                      : (task.pendingApproval != nil ? "Waiting for your confirmation" : "Paused for you"))
                     .font(Typo.small.weight(.semibold))
-                    .foregroundStyle(Palette.starting)
+                    .foregroundStyle(Palette.startingInk)
             }
             if let approval = task.pendingApproval {
                 Text(approval.label)
@@ -398,7 +398,7 @@ struct AgentRunView: View {
                 Button("Continue") {
                     Task { await model.continueAgentTask(id: task.id) }
                 }
-                Button("Save as recipe…") {
+                Button("Save as playbook…") {
                     recipeName = String(task.task.prefix(48))
                     showingSaveRecipe = true
                 }
@@ -410,7 +410,7 @@ struct AgentRunView: View {
         }
         .sheet(isPresented: $showingSaveRecipe) {
             VStack(alignment: .leading, spacing: 10) {
-                Text("Save as recipe").font(Typo.small.weight(.semibold))
+                Text("Save as playbook").font(Typo.small.weight(.semibold))
                 TextField("Name", text: $recipeName)
                     .textFieldStyle(.roundedBorder)
                 HStack {
@@ -420,7 +420,7 @@ struct AgentRunView: View {
                         let name = recipeName.trimmingCharacters(in: .whitespacesAndNewlines)
                         guard !name.isEmpty else { return }
                         Task {
-                            await model.saveAgentRecipe(name: name, prompt: task.task)
+                            await model.savePlaybookFromPrompt(name: name, prompt: task.task)
                             showingSaveRecipe = false
                         }
                     }

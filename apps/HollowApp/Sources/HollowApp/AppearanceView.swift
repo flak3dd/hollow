@@ -5,13 +5,16 @@
 //  Panel skin and generated browser theme extension.
 //
 
+import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct AppearanceView: View {
     @Bindable var model: AppModel
     @State private var draft: Skin = .default
     @State private var loaded = false
     @State private var pinnedEngine: String?
+    @State private var engineStatus: InstalledEngineStatus?
     @State private var localCfT: (bundle: URL, version: String)?
     @State private var installingEngine = false
 
@@ -82,6 +85,8 @@ struct AppearanceView: View {
 
                 themedEngineCard
 
+                HarnessSettingsCard(model: model, includeBYOMProviderCard: false)
+
                 VStack(alignment: .leading, spacing: 10) {
                     SectionLabel(text: "How it applies")
                     Card {
@@ -116,20 +121,44 @@ struct AppearanceView: View {
     }
 
     private var themedEngineCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            SectionLabel(text: "Themed browser engine")
+        let activePinned = pinnedEngine ?? engineStatus?.pinnedVersion
+        let activeHollow = engineStatus?.pinnedHollowManifest
+        let isHollowPinned = activeHollow != nil
+
+        return VStack(alignment: .leading, spacing: 10) {
+            SectionLabel(text: "Browser engines — Hollow Fork & Chrome for Testing")
             Card {
                 VStack(alignment: .leading, spacing: 12) {
                     HStack(alignment: .center, spacing: 8) {
                         StatusDot(
-                            color: pinnedEngine != nil ? Palette.accent : Palette.starting,
+                            color: isHollowPinned ? Palette.live : (activePinned != nil ? Palette.accent : Palette.starting),
                             size: 8,
-                            glow: pinnedEngine != nil
+                            glow: activePinned != nil
                         )
-                        if let version = pinnedEngine {
+                        if let manifest = activeHollow, let version = activePinned {
+                            Text("Pinned Hollow Engine \(version)")
+                                .font(Typo.value)
+                                .foregroundStyle(Palette.text)
+                            Spacer(minLength: 6)
+                            Text("Native C++ · Schema v\(manifest.specSchema)")
+                                .font(Typo.micro)
+                                .foregroundStyle(Palette.liveInk)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(Palette.live.opacity(0.14))
+                                .clipShape(Capsule())
+                        } else if let version = activePinned {
                             Text("Pinned Chrome for Testing \(version)")
                                 .font(Typo.value)
                                 .foregroundStyle(Palette.text)
+                            Spacer(minLength: 6)
+                            Text("CDP Overrides")
+                                .font(Typo.micro)
+                                .foregroundStyle(Palette.accentInk)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(Palette.accent.opacity(0.14))
+                                .clipShape(Capsule())
                         } else {
                             Text("No vendored engine pinned")
                                 .font(Typo.value)
@@ -137,25 +166,68 @@ struct AppearanceView: View {
                         }
                     }
 
-                    Text("Google Chrome 137+ ignores --load-extension on branded builds. Pinning Chrome for Testing under \(model.server.dataRoot.appendingPathComponent("engines").path) enables themed browser launches.")
+                    Text("When installed under \(model.server.dataRoot.appendingPathComponent("engines").path), profiles using Auto or Hollow Engine apply identity and hardware specs natively inside C++/Blink before any page script executes.")
                         .font(Typo.small)
                         .foregroundStyle(Palette.textDim)
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
 
-                    HStack(spacing: 9) {
-                        if let local = localCfT, pinnedEngine != local.version {
-                            Button(installingEngine ? "Pinning…" : "Pin installed Chrome for Testing (\(local.version))") {
-                                pinLocalEngine(local)
+                    if let status = engineStatus,
+                       status.hasHollowInstalled || !status.installedStockVersions.isEmpty
+                    {
+                        HStack(spacing: 6) {
+                            ForEach(status.installedHollowVersions) { item in
+                                let isCurrent = item.version == activePinned
+                                Button {
+                                    pinExistingVersion(item.version)
+                                } label: {
+                                    Text(isCurrent ? "✓ \(item.version)" : "Use \(item.version)")
+                                        .font(Typo.micro)
+                                }
+                                .buttonStyle(SlabButtonStyle(tint: Palette.live, filled: isCurrent, compact: true))
+                                .disabled(installingEngine || isCurrent)
                             }
-                            .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: true))
+                            ForEach(status.installedStockVersions, id: \.self) { ver in
+                                let isCurrent = ver == activePinned
+                                Button {
+                                    pinExistingVersion(ver)
+                                } label: {
+                                    Text(isCurrent ? "✓ CfT \(ver)" : "Use CfT \(ver)")
+                                        .font(Typo.micro)
+                                }
+                                .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: isCurrent, compact: true))
+                                .disabled(installingEngine || isCurrent)
+                            }
+                        }
+                    }
+
+                    HStack(spacing: 9) {
+                        if let localHollow = engineStatus?.localHollowSource, !isHollowPinned {
+                            Button(installingEngine ? "Installing…" : "Install local Hollow Engine") {
+                                installHollowFromURL(localHollow)
+                            }
+                            .buttonStyle(SlabButtonStyle(tint: Palette.live, filled: true))
                             .disabled(installingEngine)
                         }
 
-                        Button(installingEngine ? "Installing…" : (pinnedEngine == nil ? "Download Chrome for Testing" : "Update Chrome for Testing")) {
+                        Button(installingEngine ? "Importing…" : "Import Hollow Engine…") {
+                            pickAndInstallHollowArchive()
+                        }
+                        .buttonStyle(SlabButtonStyle(tint: Palette.live, filled: !isHollowPinned && engineStatus?.localHollowSource == nil))
+                        .disabled(installingEngine)
+
+                        if let local = localCfT, activePinned != local.version {
+                            Button(installingEngine ? "Pinning…" : "Pin Chrome for Testing (\(local.version))") {
+                                pinLocalEngine(local)
+                            }
+                            .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: false))
+                            .disabled(installingEngine)
+                        }
+
+                        Button(installingEngine ? "Installing…" : (activePinned == nil ? "Download Chrome for Testing" : "Update Chrome for Testing")) {
                             downloadEngine()
                         }
-                        .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: pinnedEngine == nil && localCfT == nil))
+                        .buttonStyle(SlabButtonStyle())
                         .disabled(installingEngine)
 
                         Button("Reveal engines folder") {
@@ -169,8 +241,68 @@ struct AppearanceView: View {
     }
 
     private func refreshEngineState() {
-        pinnedEngine = ThemedEngineInstaller.pinnedVersion(in: model.server.dataRoot)
+        let status = ThemedEngineInstaller.inspectEngineStatus(in: model.server.dataRoot)
+        engineStatus = status
+        if let diskPin = status.pinnedVersion {
+            pinnedEngine = diskPin
+        }
         localCfT = ThemedEngineInstaller.localChromeForTestingBundle()
+    }
+
+    private func pinExistingVersion(_ version: String) {
+        installingEngine = true
+        let root = model.server.dataRoot
+        Task {
+            defer {
+                installingEngine = false
+                refreshEngineState()
+            }
+            do {
+                try await Task.detached(priority: .userInitiated) {
+                    try ThemedEngineInstaller.pinInstalledVersion(version, in: root)
+                }.value
+                model.banner = Banner(
+                    level: .success,
+                    text: "Pinned engine \(version). Stop any running profile to launch with it."
+                )
+            } catch {
+                model.banner = Banner(level: .failure, text: error.localizedDescription)
+            }
+        }
+    }
+
+    private func pickAndInstallHollowArchive() {
+        let panel = NSOpenPanel()
+        panel.title = "Select Hollow Engine Archive or App Bundle"
+        panel.message = "Choose a packaged hollow-engine-mac-arm64.zip archive or Hollow Chromium.app bundle."
+        panel.allowedContentTypes = [.zip, .gzip, .applicationBundle]
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        installHollowFromURL(url)
+    }
+
+    private func installHollowFromURL(_ url: URL) {
+        installingEngine = true
+        let root = model.server.dataRoot
+        Task {
+            defer {
+                installingEngine = false
+                refreshEngineState()
+            }
+            do {
+                let (version, manifest) = try await Task.detached(priority: .userInitiated) {
+                    try ThemedEngineInstaller.installHollowArchive(url, into: root)
+                }.value
+                model.banner = Banner(
+                    level: .success,
+                    text: "Installed and pinned Hollow Engine \(version) (schema v\(manifest.specSchema))."
+                )
+            } catch {
+                model.banner = Banner(level: .failure, text: error.localizedDescription)
+            }
+        }
     }
 
     private func pinLocalEngine(_ local: (bundle: URL, version: String)) {

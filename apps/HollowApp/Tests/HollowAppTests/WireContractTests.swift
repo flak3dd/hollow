@@ -587,64 +587,6 @@ struct WireContractTests {
         }
     }
 
-    @Test("Browser Use Cloud V4 run response decodes cleanly without date errors")
-    func browserUseV4RunDecoding() throws {
-        let createResponseJSON = """
-        {
-          "id": "3c90c3cc-0d44-4b50-8888-8dd25736052a",
-          "status": "queued",
-          "sessionId": "ses_998877",
-          "model": "gpt-5.6-luna",
-          "workspaceId": "ws_1234"
-        }
-        """
-        let run = try JSONDecoder().decode(BrowserUseRun.self, from: Data(createResponseJSON.utf8))
-        #expect(run.id == "3c90c3cc-0d44-4b50-8888-8dd25736052a")
-        #expect(run.status == "queued")
-        #expect(run.isRunning)
-        #expect(!run.isCompleted)
-        #expect(!run.isFailed)
-        #expect(run.sessionId == "ses_998877")
-
-        let getRunJSON = """
-        {
-          "id": "run_completed_123",
-          "task": "Find top Hacker News story",
-          "status": "completed",
-          "result": "Top story is about Swift 6",
-          "createdAt": "2026-02-23T15:00:00Z"
-        }
-        """
-        let completed = try JSONDecoder().decode(BrowserUseRun.self, from: Data(getRunJSON.utf8))
-        #expect(completed.id == "run_completed_123")
-        #expect(completed.isCompleted)
-        #expect(!completed.isRunning)
-        #expect(completed.result == "Top story is about Swift 6")
-        #expect(completed.createdAt == "2026-02-23T15:00:00Z")
-    }
-
-    @Test("Browser Use Config migrates legacy bu-ultra model without error")
-    func browserUseConfigMigration() throws {
-        let legacyJSON = """
-        {
-          "apiKey": "bu_test_secret_key_123",
-          "selectedModel": "bu-ultra",
-          "customCdpUrl": ""
-        }
-        """
-        let config = try JSONDecoder().decode(BrowserUseConfig.self, from: Data(legacyJSON.utf8))
-        #expect(config.apiKey == "bu_test_secret_key_123")
-        #expect(config.selectedModel == .auto)
-    }
-
-    @Test("Browser Use API key validator accepts standard keys")
-    func browserUseKeyValidation() {
-        #expect(APIKeyValidator.validateBrowserUseKey("bu_1234567890abcdef").isValid)
-        #expect(APIKeyValidator.validateBrowserUseKey("custom_key_for_bu").isValid)
-        #expect(!APIKeyValidator.validateBrowserUseKey("").isValid)
-        #expect(!APIKeyValidator.validateBrowserUseKey("short").isValid)
-    }
-
 
     // MARK: - Identity / Archives (U0–U2 API parity)
 
@@ -1927,67 +1869,6 @@ struct WireContractTests {
         #expect(mirror.focusReticle?.cursorX == 500.0)
         #expect(mirror.recalledMemoryLabels.count == 1)
         #expect(mirror.memoryAccountId == "acct-alpha-01")
-
-        let bankJSON = """
-        {
-          "env": {
-            "account_id": "acct-alpha-01",
-            "provider": "encrypted_cloud_folder",
-            "endpoint_url": "https://memory.hollowbrowser.com",
-            "effective_folder_path": "/tmp/hollow-mem/acct-alpha-01",
-            "env_override_active": false,
-            "auto_recall": true,
-            "auto_learn": true,
-            "auto_cloud_sync": true,
-            "encryption_armed": true,
-            "has_api_token": false,
-            "last_synced_at": "2026-11-29T01:00:00Z",
-            "last_revision": 3,
-            "last_encrypted_bytes": 1240,
-            "last_error": null,
-            "env_vars_template": "HOLLOW_MEMORY_ACCOUNT_ID=acct-alpha-01"
-          },
-          "stats": {
-            "account_id": "acct-alpha-01",
-            "total_memories": 4,
-            "distinct_origins": 2,
-            "fast_paths_count": 2,
-            "pitfalls_count": 1,
-            "total_recalls": 14,
-            "total_successes": 12,
-            "avg_confidence": 0.91,
-            "avg_steps_learned": 3.5,
-            "estimated_speedup_pct": 48.0
-          },
-          "memories": [
-            {
-              "id": "mem-1",
-              "account_id": "acct-alpha-01",
-              "profile_id": "cbf061a8-5f42-45db-8b28-f29cbf343a86",
-              "origin": "https://whoer.net",
-              "kind": "fast_path",
-              "trigger_keywords": "whoer anonymity disguise",
-              "title": "Inspect anonymity score",
-              "content": "Navigate to https://whoer.net/ and read main score card directly (2 steps).",
-              "confidence": 0.95,
-              "recall_count": 9,
-              "success_count": 8,
-              "fail_count": 0,
-              "avg_steps_to_complete": 2.0,
-              "source_task_id": "22222222-3333-4444-5555-666666666666",
-              "created_at": "2026-11-29T00:50:00Z",
-              "updated_at": "2026-11-29T01:00:00Z",
-              "last_recalled_at": "2026-11-29T01:00:00Z"
-            }
-          ]
-        }
-        """
-        let bank = try decoder.decode(AgentMemoryBankModel.self, from: Data(bankJSON.utf8))
-        #expect(bank.env.accountId == "acct-alpha-01")
-        #expect(bank.stats.totalMemories == 4)
-        #expect(bank.stats.estimatedSpeedupPct == 48.0)
-        #expect(bank.memories.first?.kind == .fastPath)
-        #expect(bank.memories.first?.recallCount == 9)
     }
 
     @Test("LocalEndpointInput and AgentConfigInput encode cost_per_1m_* snake_case keys")
@@ -2147,51 +2028,6 @@ struct WireContractTests {
         #expect(cleared.settings?.screenHeight == nil)
     }
 
-    @Test("TaskRecipeCatalog enforces 8×5 hard caps, verb+noun search, and TaskSpec prelude mapping")
-    @MainActor
-    func taskRecipeCatalogEnforcesHardCapsSearchAndTaskSpecMapping() throws {
-        // Hard caps: <= 9 families (8 verbs), <= 5 recipes per family (40 total), single-line blurb.
-        #expect(TaskRecipeFamily.allCases.count == 8)
-        #expect(TaskRecipeCatalog.all.count == 40)
-        #expect(Set(TaskRecipeCatalog.all.map(\.id)).count == 40)
-
-        for family in TaskRecipeFamily.allCases {
-            let items = TaskRecipeCatalog.recipes(in: family)
-            #expect(items.count == 5, "family \(family.verb) must hold exactly 5 recipes")
-            for recipe in items {
-                #expect(!recipe.name.isEmpty)
-                #expect(!recipe.blurb.isEmpty && !recipe.blurb.contains("\n"))
-                #expect(!recipe.prompt.isEmpty)
-                #expect(["auto", "skim", "human_gate"].contains(recipe.suggests.closureTier))
-                #expect(["profile_default", "natural_seeded", "instant"].contains(recipe.suggests.inputRealism))
-                #expect(recipe.suggests.parsedProofs.count == recipe.suggests.proofs.count)
-            }
-        }
-
-        // Verb + noun search
-        #expect(TaskRecipeCatalog.search("watch price").contains { $0.id == "watch-price-stock" })
-        #expect(TaskRecipeCatalog.search("fill form").contains { $0.id == "fill-web-form" })
-        #expect(TaskRecipeCatalog.search("buy checkout").contains { $0.id == "buy-cart-checkout" })
-
-        // Applying a recipe maps cleanly onto AgentMissionOptions (TaskSpec prelude)
-        let checkout = try #require(TaskRecipeCatalog.all.first { $0.id == "buy-cart-checkout" })
-        #expect(checkout.needsHumanConfirm)
-        let options = AgentMissionOptions()
-        checkout.applySettings(to: options)
-        #expect(options.closureTierSelection == "human_gate")
-        #expect(options.inputRealismSelection == "natural_seeded")
-        #expect(options.proofEntries.count == 1)
-        #expect(options.proofEntries.first?.type == "url_matches")
-        #expect(options.proofEntries.first?.pattern == "*order-confirmed*")
-
-        // Placeholder extraction finds single-brace tokens and ignores double-brace vault handles.
-        let mixed = "On {site}, buy {items} using {{secret:payment.card}} and verify {site} receipt."
-        #expect(TaskRecipeCatalog.extractPlaceholders(from: mixed) == ["site", "items"])
-        let substituted = TaskRecipeCatalog.replacePlaceholder("site", in: mixed, with: "store.test")
-        #expect(substituted == "On store.test, buy {items} using {{secret:payment.card}} and verify store.test receipt.")
-        #expect(TaskRecipeCatalog.extractPlaceholders(from: substituted) == ["items"])
-    }
-
     @Test("ServerController raises RLIMIT_NOFILE well above macOS Finder 256-FD default")
     func serverControllerRaisesOpenFileLimit() {
         let current = ServerController.raiseOpenFileLimit()
@@ -2345,12 +2181,6 @@ struct WireContractTests {
         let exportedTSV = AgentRunView.exportText(for: task, json: false)
         #expect(exportedTSV.contains("480"))
 
-        let recipe = try decoder.decode(
-            AgentRecipe.self,
-            from: Data(#"{"id":"rec-1","name":"Daily check","prompt":"Open dashboard"}"#.utf8)
-        )
-        #expect(recipe.id == "rec-1" && recipe.name == "Daily check")
-
         let win = try decoder.decode(
             OpenWindowView.self,
             from: Data(#"{"mode":"headed","headless":false,"pid":12345}"#.utf8)
@@ -2358,132 +2188,24 @@ struct WireContractTests {
         #expect(!win.headless && win.pid == 12345)
     }
 
-    @Test("decodes full Multi-Agent OrchestrationDetail, blackboard, worker messages, watchers, and schedule runs")
-    func decodesProcessReviewContracts() throws {
-        let orchJSON = """
-        {
-          "run": {
-            "id": "orch-1",
-            "profile_id": "prof-1",
-            "goal": "Compare tiers",
-            "done_criteria": "Verified JSON",
-            "state": "done",
-            "max_iterations": 3,
-            "iterations_used": 1,
-            "max_tokens": 24000,
-            "tokens_used": 640,
-            "plan_dag": [
-              {
-                "id": "subtask_research",
-                "title": "Research pricing",
-                "depends_on": [],
-                "status": "done",
-                "assigned_role": "researcher",
-                "attempts": 1,
-                "evidence": "Found 2 tiers"
-              }
-            ],
-            "artifacts": [
-              {
-                "role": "operator",
-                "subtask_id": "subtask_operate",
-                "status": "dispatched_browser_task",
-                "summary": "Dispatched live browser task task-99",
-                "claims": [{"key": "browser_task_id", "value": "task-99"}],
-                "proposed_actions": [],
-                "evidence_urls": ["https://example.com/pricing"],
-                "confidence": 0.88,
-                "blockers": []
-              }
-            ],
-            "arbiter_notes": [
-              {
-                "key": "tier_count",
-                "contending_roles": ["researcher", "critic"],
-                "chosen_value": {"count": 3},
-                "rationale": "Verified on live pricing table",
-                "resolved_at": "2026-12-04T04:00:00Z"
-              }
-            ],
-            "final_result": "Converged=true",
-            "error": null,
-            "created_at": "2026-12-04T03:59:00Z",
-            "updated_at": "2026-12-04T04:00:01Z"
-          },
-          "blackboard": [
-            {
-              "run_id": "orch-1",
-              "key": "tier_count",
-              "value": {"count": 3},
-              "author_role": "arbiter",
-              "confidence": 0.95,
-              "fencing_token": 2,
-              "updated_at": "2026-12-04T04:00:00Z"
-            }
-          ],
-          "messages": [
-            {
-              "id": "msg-1",
-              "run_id": "orch-1",
-              "seq": 1,
-              "from_role": "operator",
-              "to_role": "coordinator",
-              "subtask_id": "subtask_operate",
-              "artifact": {
-                "role": "operator",
-                "subtask_id": "subtask_operate",
-                "status": "dispatched_browser_task",
-                "summary": "Dispatched live browser task task-99",
-                "claims": [{"key": "browser_task_id", "value": "task-99"}],
-                "confidence": 0.88
-              },
-              "created_at": "2026-12-04T03:59:30Z"
-            }
-          ]
-        }
-        """
-        let detail = try decoder.decode(OrchestrationDetailModel.self, from: Data(orchJSON.utf8))
-        #expect(detail.run.id == "orch-1")
-        #expect(detail.run.planDag.count == 1)
-        #expect(detail.blackboard.first?.fencingToken == 2)
-        #expect(detail.messages.first?.artifact.dispatchedBrowserTaskId == "task-99")
-        #expect(detail.run.arbiterNotes.first?.chosenValue?.compactText == "{ count: 3 }")
-
-        let trigJSON = """
-        {
-          "id": "trg-1",
-          "name": "Watch CSV",
-          "profile_id": "prof-1",
-          "kind": "file_changed",
-          "condition": {"path": "/tmp/watch.csv"},
-          "goal_template": "Inspect CSV",
-          "enabled": true,
-          "cooldown_secs": 300,
-          "last_observed_hash": "abc123def456",
-          "last_fired_at": "2026-12-04T04:00:00Z",
-          "fire_count": 2
-        }
-        """
-        let trig = try decoder.decode(ProactiveTriggerModel.self, from: Data(trigJSON.utf8))
-        #expect(trig.conditionSummary == "path: /tmp/watch.csv")
-        #expect(trig.lastObservedHash == "abc123def456")
-
+    @Test("decodes activity log, schedule runs, and 4-tier harness status & plan steps")
+    func decodesHarnessAndScheduleContracts() throws {
         let actJSON = """
         [
           {
             "id": "act-1",
-            "source": "orchestrator",
+            "source": "schedule",
             "profile_id": "prof-1",
             "task_id": "task-99",
-            "action": "orchestration_browser_dispatched",
+            "action": "schedule_fired",
             "page": "https://example.com",
-            "detail": "[orch-1] Dispatched task",
+            "detail": "Dispatched task",
             "created_at": "2026-12-04T03:59:30Z"
           }
         ]
         """
         let act = try decoder.decode([AgentActivityLogEntryModel].self, from: Data(actJSON.utf8))
-        #expect(act.first?.source == "orchestrator")
+        #expect(act.first?.source == "schedule")
         #expect(act.first?.taskId == "task-99")
 
         let schJSON = """
@@ -2500,78 +2222,9 @@ struct WireContractTests {
         let sch = try decoder.decode([ScheduleRunEntryModel].self, from: Data(schJSON.utf8))
         #expect(sch.first?.taskId == "task-12" && sch.first?.state == "started")
 
-        // Team run studio request encoding + topology inference + multi-profile browser task extraction
-        let req = OrchestrateRequestModel(
-            profileId: "p-1",
-            profileIds: ["p-1", "p-2"],
-            topology: OrchestrationTopologyChoice.parallelProfiles.rawValue,
-            goal: "Compare pricing across US and EU profiles",
-            url: "https://example.com",
-            doneCriteria: "Disjoint partitions synthesized",
-            maxIterations: 2,
-            maxSteps: 24,
-            maxTokens: 48000,
-            executeBrowser: true,
-            awaitBrowser: true,
-            background: true
-        )
+        // Headless agent task encoding + AgentTaskView & AgentConfigView decoding
         let enc = JSONEncoder()
         enc.keyEncodingStrategy = .convertToSnakeCase
-        let reqData = try enc.encode(req)
-        let reqObj = try #require(try JSONSerialization.jsonObject(with: reqData) as? [String: Any])
-        #expect(reqObj["topology"] as? String == "parallel_profiles")
-        #expect((reqObj["profile_ids"] as? [String])?.count == 2)
-        #expect(reqObj["await_browser"] as? Bool == true)
-
-        let steerReq = SteerOrchestrationRequestModel(note: "Focus on annual billing")
-        let steerData = try enc.encode(steerReq)
-        let steerObj = try #require(try JSONSerialization.jsonObject(with: steerData) as? [String: Any])
-        #expect(steerObj["note"] as? String == "Focus on annual billing")
-
-        let parallelRunJSON = """
-        {
-          "id": "orch-par",
-          "profile_id": "p-1",
-          "goal": "Compare regional pricing",
-          "done_criteria": "Matrix ready",
-          "state": "done",
-          "max_iterations": 2,
-          "iterations_used": 1,
-          "max_tokens": 48000,
-          "tokens_used": 1400,
-          "plan_dag": [
-            {"id": "subtask_research", "title": "Scope", "status": "done", "assigned_role": "researcher"},
-            {"id": "subtask_operate_p1", "title": "P1", "status": "done", "assigned_role": "operator"},
-            {"id": "subtask_arbiter_matrix", "title": "Matrix", "status": "done", "assigned_role": "arbiter"}
-          ],
-          "artifacts": [
-            {
-              "role": "operator",
-              "subtask_id": "subtask_operate_p1",
-              "status": "completed",
-              "summary": "Captured p-1 price",
-              "claims": [
-                {"key": "profile_observation:p-1", "value": {"browser_task_id": "bt-1", "profile_id": "p-1"}}
-              ],
-              "proposed_actions": [],
-              "evidence_urls": [],
-              "confidence": 0.91,
-              "blockers": []
-            }
-          ],
-          "arbiter_notes": [],
-          "final_result": "Matrix synthesized",
-          "error": null,
-          "created_at": "2026-12-04T06:00:00Z",
-          "updated_at": "2026-12-04T06:01:00Z"
-        }
-        """
-        let parallelRun = try decoder.decode(OrchestrationRunModel.self, from: Data(parallelRunJSON.utf8))
-        #expect(parallelRun.inferredTopology == .parallelProfiles)
-        #expect(parallelRun.allDispatchedBrowserTasks.first?.taskId == "bt-1")
-        #expect(parallelRun.allDispatchedBrowserTasks.first?.profileId == "p-1")
-
-        // Headless agent task encoding + AgentTaskView & AgentConfigView decoding
         let headlessSpec = AgentTaskSpec(
             task: "Verify status in background",
             url: "https://example.com",
@@ -2587,32 +2240,50 @@ struct WireContractTests {
         {
           "id": "t-headless",
           "profile_id": "p-1",
-          "state": "running",
+          "state": "awaiting_human",
           "task": "Verify status in background",
           "steps": [],
           "result": null,
           "error": null,
-          "human_gate": null,
+          "human_gate": {
+            "kind": "plan_review",
+            "reason": "Review proposed plan",
+            "observed_url": "https://example.com",
+            "triggered_at": "2026-12-05T00:00:00Z",
+            "lease_expires_at": "2026-12-05T00:15:00Z",
+            "timeout_policy": "detach_keep_browser"
+          },
           "proof_results": [],
           "headless": true,
+          "active_harness_tier": "tier1_grok_build",
+          "plan_steps": [
+            { "index": 1, "title": "Navigate to pricing table", "status": "proposed" }
+          ],
           "created_at": "2026-12-04T08:00:00Z",
           "updated_at": "2026-12-04T08:00:01Z"
         }
         """
         let headlessTask = try decoder.decode(AgentTaskView.self, from: Data(headlessTaskJSON.utf8))
         #expect(headlessTask.isHeadless)
+        #expect(headlessTask.isAwaitingPlanReview)
+        #expect(headlessTask.harnessTierBadgeLabel == "Grok Build")
+        #expect(headlessTask.planSteps?.first?.title == "Navigate to pricing table")
 
         let cfgJSON = """
         {
-          "base_url": "http://127.0.0.1:11434/v1",
-          "model": "qwen2.5-vl:7b",
-          "has_api_key": false,
+          "base_url": "https://api.x.ai/v1",
+          "model": "grok-4-latest",
+          "has_api_key": true,
           "endpoints": [],
-          "default_headless": true
+          "default_headless": true,
+          "default_harness": "vendored",
+          "external_acp_preset": "codex"
         }
         """
         let cfg = try decoder.decode(AgentConfigView.self, from: Data(cfgJSON.utf8))
         #expect(cfg.defaultHeadless == true)
+        #expect(cfg.defaultHarness == .vendored)
+        #expect(cfg.externalAcpPreset == .codex)
     }
 
     @MainActor
@@ -2628,9 +2299,6 @@ struct WireContractTests {
         #expect(options.posture == .coPilot)
         #expect(options.headless == false)
         #expect(options.autoApprove == false)
-
-        options.applyPosture(.deepTeam)
-        #expect(options.posture == .deepTeam)
 
         options.reset()
         #expect(options.posture == .coPilot)
@@ -2653,12 +2321,6 @@ struct WireContractTests {
             #expect(cronish == "0 9 * * 1-5")
         } else {
             Issue.record("Expected weekday schedule suggestion")
-        }
-
-        if case .watcher? = NaturalCadenceDetector.detect(in: "Watch this pricing page and alert me when discounted")?.kind {
-            // ok
-        } else {
-            Issue.record("Expected standing watcher suggestion")
         }
 
         #expect(NaturalCadenceDetector.detect(in: "Fill out this form once") == nil)

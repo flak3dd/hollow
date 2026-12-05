@@ -14,34 +14,34 @@
   <style>
     :root {
       /* Canonical Hollow Dark tokens (design/tokens.json) */
-      --bg-deep: #0B0E19;
-      --bg-deep-raised: #0E1320;
-      --bg-base: #171C28;
-      --bg-inset: #1A202D;
-      --bg-surface: #1E2534;
-      --bg-raised: #273042;
-      --bg-elevated: #313C52;
+      --bg-deep: #181D2C;
+      --bg-deep-raised: #1F2638;
+      --bg-base: #21283A;
+      --bg-inset: #191F2E;
+      --bg-surface: #283147;
+      --bg-raised: #323D57;
+      --bg-elevated: #3F4D6D;
 
-      --text-primary: #F6F8FC;
-      --text-secondary: #C3CFE1;
-      --text-tertiary: #AAB6C9;
+      --text-primary: #F8FAFF;
+      --text-secondary: #D2DCF0;
+      --text-tertiary: #BAC7DE;
 
-      --accent: #7496FF;
-      --accent-ink: #8EA9FF;
+      --accent: #82A2FF;
+      --accent-ink: #A3BDFF;
       --on-accent: #0B0E19;
       --status-live: #33DD9D;
       --status-starting: #FDC437;
       --status-failed: #FC6F6F;
-      --status-stopped: #AAB6C9;
+      --status-stopped: #BAC7DE;
 
       --live-ink: #33DD9D;
       --warn-ink: #FDC437;
-      --fail-ink: #FC6F6F;
+      --fail-ink: #FFA8A8;
       --launch-bg: #33DD9D;
       --launch-fg: #051F14;
 
-      --stroke: #FFFFFF1C;
-      --stroke-strong: #FFFFFF33;
+      --stroke: #FFFFFF24;
+      --stroke-strong: #FFFFFF3D;
 
       /* Legacy token aliases for server skin compatibility */
       --bg: var(--bg-base);
@@ -125,27 +125,27 @@
 
     html[data-theme="dark"] {
       color-scheme: dark;
-      --bg-deep: #0B0E19;
-      --bg-deep-raised: #0E1320;
-      --bg-base: #171C28;
-      --bg-inset: #1A202D;
-      --bg-surface: #1E2534;
-      --bg-raised: #273042;
-      --bg-elevated: #313C52;
-      --text-primary: #F6F8FC;
-      --text-secondary: #C3CFE1;
-      --text-tertiary: #AAB6C9;
+      --bg-deep: #181D2C;
+      --bg-deep-raised: #1F2638;
+      --bg-base: #21283A;
+      --bg-inset: #191F2E;
+      --bg-surface: #283147;
+      --bg-raised: #323D57;
+      --bg-elevated: #3F4D6D;
+      --text-primary: #F8FAFF;
+      --text-secondary: #D2DCF0;
+      --text-tertiary: #BAC7DE;
       --status-live: #33DD9D;
       --status-starting: #FDC437;
       --status-failed: #FC6F6F;
-      --status-stopped: #AAB6C9;
+      --status-stopped: #BAC7DE;
       --live-ink: #33DD9D;
       --warn-ink: #FDC437;
-      --fail-ink: #FC6F6F;
+      --fail-ink: #FFA8A8;
       --launch-bg: #33DD9D;
       --launch-fg: #051F14;
-      --stroke: #FFFFFF1C;
-      --stroke-strong: #FFFFFF33;
+      --stroke: #FFFFFF24;
+      --stroke-strong: #FFFFFF3D;
       --bg: var(--bg-base);
       --surface: var(--bg-surface);
       --text: var(--text-primary);
@@ -158,34 +158,34 @@
     }
 
     html[data-theme="dark"]:not([data-custom-accent="true"]) {
-      --accent: #7496FF;
-      --accent-ink: #8EA9FF;
+      --accent: #82A2FF;
+      --accent-ink: #A3BDFF;
       --on-accent: #0B0E19;
     }
 
     html[data-theme="light"] {
       color-scheme: light;
-      --bg-deep: #E2E8F0;
-      --bg-deep-raised: #EAEFF5;
-      --bg-base: #F1F5F9;
-      --bg-inset: #F4F7FB;
-      --bg-surface: #E7ECF4;
-      --bg-raised: #FFFFFF;
-      --bg-elevated: #EEF2F9;
+      --bg-deep: #DFE5EF;
+      --bg-deep-raised: #E8EDF5;
+      --bg-base: #F1F4F9;
+      --bg-inset: #DAE0EC;
+      --bg-surface: #E6EBF3;
+      --bg-raised: #FBFCFE;
+      --bg-elevated: #D2DAE9;
       --text-primary: #141A27;
       --text-secondary: #46556C;
-      --text-tertiary: #55647B;
+      --text-tertiary: #4A5668;
       --status-live: #10A26D;
       --status-starting: #D5880A;
       --status-failed: #D83737;
-      --status-stopped: #55647B;
-      --live-ink: #086F48;
-      --warn-ink: #8A5200;
-      --fail-ink: #B42323;
+      --status-stopped: #4A5668;
+      --live-ink: #066A45;
+      --warn-ink: #854D00;
+      --fail-ink: #AE1E1E;
       --launch-bg: #0B7A52;
       --launch-fg: #FFFFFF;
-      --stroke: #141F331C;
-      --stroke-strong: #141F3333;
+      --stroke: #121C3326;
+      --stroke-strong: #121C3340;
       --bg: var(--bg-base);
       --surface: var(--bg-surface);
       --text: var(--text-primary);
@@ -198,8 +198,8 @@
     }
 
     html[data-theme="light"]:not([data-custom-accent="true"]) {
-      --accent: #335DCC;
-      --accent-ink: #294EB3;
+      --accent: #3866E3;
+      --accent-ink: #1E429F;
       --on-accent: #FFFFFF;
     }
 
@@ -2961,6 +2961,14 @@
       gap: 6px;
       align-items: center;
     }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
+        scroll-behavior: auto !important;
+      }
+    }
   </style>
 </head>
 
@@ -3431,7 +3439,7 @@
 
         <div class="hub-tabs" role="tablist" aria-label="Agent sections">
           <button type="button" class="hub-tab active" role="tab" aria-selected="true" data-hub="models">Models &amp; Playbooks</button>
-          <button type="button" class="hub-tab" role="tab" aria-selected="false" data-hub="memory">Memory Cloud</button>
+          <button type="button" class="hub-tab" role="tab" aria-selected="false" data-hub="harness">Automation Harness</button>
           <button type="button" class="hub-tab" role="tab" aria-selected="false" data-hub="vault">Cloud Vault</button>
         </div>
 
@@ -3488,20 +3496,22 @@
           </div>
         </div>
 
-        <!-- Memory Cloud -->
-        <div class="hub-section" id="hub-memory">
+        <!-- Automation Harness -->
+        <div class="hub-section" id="hub-harness">
           <div class="status-gap">
-            <p class="status" id="memory-bank-status" role="status" aria-live="polite"></p>
+            <p class="status" id="harness-status-msg" role="status" aria-live="polite"></p>
           </div>
           <div class="calm-card">
             <div class="calm-card-head">
-              <h2>Agent Memory Cloud</h2>
+              <h2>Grok Build &amp; 4-Tier Fallback</h2>
               <div style="display:flex;align-items:center;gap:8px">
-                <span class="list-row-tag ok" id="memory-bank-badge">0 memories</span>
-                <button type="button" class="ghost sm" id="memory-sync-btn">Sync</button>
+                <span class="list-row-tag ok" id="harness-status-badge">Checking&hellip;</span>
+                <button type="button" class="sm" id="grok-login-btn">Sign in with Grok</button>
+                <button type="button" class="ghost sm is-hidden" id="grok-logout-btn">Sign Out</button>
+                <button type="button" class="ghost sm" id="harness-install-btn">Install / Update</button>
               </div>
             </div>
-            <div id="memory-bank-summary"><p class="empty">Loading memory bank&hellip;</p></div>
+            <div id="harness-status-summary"><p class="empty">Inspecting harness status&hellip;</p></div>
           </div>
         </div>
 
@@ -3898,10 +3908,10 @@
 
         <div class="field">
           <div style="display:flex;align-items:center;justify-content:space-between">
-            <span style="font-size:12.5px;font-weight:500;color:var(--text-secondary)">Memory Cloud</span>
+            <span style="font-size:12.5px;font-weight:500;color:var(--text-secondary)">Automation Harness</span>
             <button type="button" class="subtle xs" id="open-cloud-view-btn">Open &rarr;</button>
           </div>
-          <div class="note-box" id="stage3-memory-preview">Encrypted fast-path memory ready.</div>
+          <div class="note-box" id="stage3-memory-preview">Grok Build + 4-tier fallback ready.</div>
         </div>
 
         <div class="field">
@@ -4318,14 +4328,13 @@
         { alias: "secops-totp-seed", primary_origin: "https://id.internal.ch" },
         { alias: "qa-staging-card", primary_origin: "https://checkout.stripe.com" },
       ],
-      memoryBank: {
-        stats: { total_memories: 42, estimated_speedup_pct: 38, total_recalls: 318, fast_paths_count: 19 },
-        env: { account_id: "acct-secops-zurich", provider: "hollow_cloud_e2ee", last_revision: 27 },
-        memories: [
-          { title: "amiunique.org · Fingerprint Table", kind: "FAST-PATH", origin: "amiunique.org", recall_count: 64, content: "Direct selector #fp-webgl-renderer skips full DOM scan." },
-          { title: "Cloudflare Turnstile Interstitial", kind: "GUARDRAIL", origin: "challenges.cloudflare.com", recall_count: 29, content: "Pauses for human input when challenge iframe appears." },
-          { title: "Stripe 3DS2 Challenge Frame", kind: "HEALED", origin: "checkout.stripe.com", recall_count: 51, content: "Stable aria-label locator after iframe class rotation." },
-        ],
+      harnessStatus: {
+        installed: true,
+        verified: true,
+        source: "bundled",
+        version: "1.0.100",
+        external_acp_available: ["claude", "codex", "opencode"],
+        active_tier: "tier1_grok_build",
       },
       cloudVault: {
         configured: true,
@@ -4663,10 +4672,20 @@
       }
       if (method === "POST" && path.includes("/playbooks/") && path.endsWith("/run")) return { passed: true };
       if (method === "GET" && path === "/vault/secrets") return DEMO_STATE.secrets;
-      if (method === "GET" && path === "/agent/memory") return DEMO_STATE.memoryBank;
-      if (method === "POST" && path === "/agent/memory/sync") {
-        DEMO_STATE.memoryBank.env.last_revision += 1;
-        return { revision: DEMO_STATE.memoryBank.env.last_revision, total_memories: 42 };
+      if (method === "GET" && path === "/harnesses/status") return DEMO_STATE.harnessStatus;
+      if (method === "GET" && path === "/harnesses/grok/auth") return DEMO_STATE.harnessStatus.grok_auth || { signed_in: false, state: "signed_out" };
+      if (method === "POST" && path === "/harnesses/grok/login") {
+        DEMO_STATE.harnessStatus.grok_auth = { signed_in: true, state: "signed_in", account_label: "a***@x.ai" };
+        return DEMO_STATE.harnessStatus.grok_auth;
+      }
+      if (method === "POST" && path === "/harnesses/grok/logout") {
+        DEMO_STATE.harnessStatus.grok_auth = { signed_in: false, state: "signed_out" };
+        return DEMO_STATE.harnessStatus.grok_auth;
+      }
+      if (method === "POST" && path === "/harnesses/install") {
+        DEMO_STATE.harnessStatus.installed = true;
+        DEMO_STATE.harnessStatus.verified = true;
+        return DEMO_STATE.harnessStatus;
       }
       if (method === "GET" && path === "/cloud-sync/status") return DEMO_STATE.cloudVault;
       if (method === "POST" && path === "/cloud-sync/push") {
@@ -6653,34 +6672,55 @@
       }
     }
 
-    function renderMemoryBank(bank) {
-      cachedMemoryBank = bank;
-      const badge = document.getElementById("memory-bank-badge");
+    function renderHarnessStatus(hs) {
+      cachedMemoryBank = hs;
+      const badge = document.getElementById("harness-status-badge");
       const preview = document.getElementById("stage3-memory-preview");
-      const host = document.getElementById("memory-bank-summary");
+      const host = document.getElementById("harness-status-summary");
       host.textContent = "";
-      if (!bank || !bank.stats) {
-        badge.textContent = "0 memories";
-        preview.textContent = "Memory bank unavailable.";
-        host.append(el("p", { class: "empty" }, ["Memory bank unavailable."]));
+      if (!hs) {
+        badge.className = "list-row-tag";
+        badge.textContent = "Tier 3 Fallback";
+        preview.textContent = "Built-in fallback active.";
+        host.append(el("p", { class: "empty" }, ["Harness status unavailable."]));
         return;
       }
-      const st = bank.stats;
-      const env = bank.env || {};
-      badge.textContent = st.total_memories + " memories · +" + Math.round(st.estimated_speedup_pct || 0) + "%";
-      preview.textContent = st.total_memories + " memories · " + st.fast_paths_count + " fast-paths (Rev #" + (env.last_revision || 0) + ")";
-
-      for (const m of (bank.memories || []).slice(0, 5)) {
-        host.append(el("div", { class: "list-row" }, [
-          el("div", { class: "list-row-main" }, [
-            el("div", { class: "list-row-title" }, [
-              m.title,
-              el("span", { class: "list-row-tag ok" }, [m.recall_count + "×"]),
-            ]),
-            el("div", { class: "list-row-meta" }, [m.content]),
-          ]),
-        ]));
+      const ver = hs.version ? ("v" + hs.version) : "";
+      if (hs.installed && hs.verified) {
+        badge.className = "list-row-tag ok";
+        badge.textContent = ("Grok Build " + ver + " Verified").trim();
+        preview.textContent = ("Grok Build " + ver + " (" + (hs.source || "pinned") + ") · Seatbelt & lease-fenced").trim();
+      } else {
+        badge.className = "list-row-tag warn";
+        badge.textContent = hs.active_tier === "tier2_external_acp" ? "Tier 2 External ACP" : "Tier 3 Built-in Fallback";
+        preview.textContent = hs.diagnostic || "Grok Build not installed — running fallback tier.";
       }
+      const extList = (hs.external_acp_available || []).length ? hs.external_acp_available.join(", ") : "none";
+      const ga = hs.grok_auth || { signed_in: false, state: "signed_out" };
+      const loginBtn = document.getElementById("grok-login-btn");
+      const logoutBtn = document.getElementById("grok-logout-btn");
+      if (loginBtn && logoutBtn) {
+        loginBtn.classList.toggle("is-hidden", Boolean(ga.signed_in));
+        logoutBtn.classList.toggle("is-hidden", !ga.signed_in);
+        loginBtn.textContent = ga.state === "awaiting_browser" ? "Waiting for xAI…" : "Sign in with Grok";
+      }
+      const authMeta = ga.signed_in
+        ? ("Signed in with Grok (" + (ga.account_label || "xAI Account") + ")")
+        : (ga.state === "awaiting_browser"
+            ? ("Waiting for browser sign-in" + (ga.user_code ? (" · Code: " + ga.user_code) : ""))
+            : "xAI OAuth: signed out");
+      host.append(el("div", { class: "list-row" }, [
+        el("div", { class: "list-row-main" }, [
+          el("div", { class: "list-row-title" }, [
+            "Active tier: " + (hs.active_tier || "tier1_grok_build"),
+            el("span", { class: "list-row-tag" }, [hs.source || "fallback"]),
+            el("span", { class: "list-row-tag " + (ga.signed_in ? "ok" : "") }, [authMeta]),
+          ]),
+          el("div", { class: "list-row-meta" }, [
+            "External ACP CLIs detected: " + extList + " · Tier 3 MinimalBuiltin always armed.",
+          ]),
+        ]),
+      ]));
     }
 
     function renderCloudVault(st) {
@@ -6912,7 +6952,7 @@
 
     async function refresh() {
       for (const id of ["profiles", "proxies"]) document.getElementById(id).setAttribute("aria-busy", "true");
-      const [profilesRes, proxiesRes, runningList, agentCfg, tasks, playbooks, secrets, cloudSt, memoryBank] = await Promise.all([
+      const [profilesRes, proxiesRes, runningList, agentCfg, tasks, playbooks, secrets, cloudSt, harnessStatus] = await Promise.all([
         api("GET", "/profiles").then((v) => ({ ok: true, v }), (e) => ({ ok: false, e })),
         api("GET", "/proxies").then((v) => ({ ok: true, v }), (e) => ({ ok: false, e })),
         api("GET", "/running").catch(() => ({})),
@@ -6921,7 +6961,7 @@
         api("GET", "/playbooks").catch(() => []),
         api("GET", "/vault/secrets").catch(() => []),
         api("GET", "/cloud-sync/status").catch(() => null),
-        api("GET", "/agent/memory").catch(() => null),
+        api("GET", "/harnesses/status").catch(() => null),
       ]);
       for (const id of ["profiles", "proxies"]) document.getElementById(id).removeAttribute("aria-busy");
 
@@ -6958,7 +6998,7 @@
       if (agentCfg) renderAgentConfig(agentCfg);
       renderTasks(tasks || []);
       renderPlaybooksAndVault(playbooks || [], secrets || []);
-      renderMemoryBank(memoryBank);
+      renderHarnessStatus(harnessStatus);
       renderCloudVault(cloudSt);
       await refreshMirrorViewport();
 
@@ -7262,7 +7302,7 @@
     });
     document.getElementById("open-cloud-view-btn").addEventListener("click", () => {
       switchView("agents");
-      selectAgentsHub("memory");
+      selectAgentsHub("harness");
     });
 
     document.getElementById("reset-trust-btn").addEventListener("click", async () => {
@@ -7664,13 +7704,59 @@
       }
     });
 
-    document.getElementById("memory-sync-btn").addEventListener("click", async () => {
-      const st = document.getElementById("memory-bank-status");
+    document.getElementById("grok-login-btn").addEventListener("click", async () => {
+      const btn = document.getElementById("grok-login-btn");
+      const st = document.getElementById("harness-status-msg");
+      btn.disabled = true;
       try {
-        const res = await api("POST", "/agent/memory/sync");
-        say(st, "Synced rev #" + res.revision + ".", false, true);
+        const res = await api("POST", "/harnesses/grok/login", { mode: "oauth" });
+        if (res.auth_url) window.open(res.auth_url, "_blank", "noopener,noreferrer");
+        say(st, "Complete Grok xAI sign-in in the opened browser tab…", false, true);
+        for (let i = 0; i < 120; i++) {
+          await new Promise((r) => setTimeout(r, 1500));
+          const cur = await api("GET", "/harnesses/grok/auth");
+          if (cur.signed_in) {
+            say(st, "Signed in with Grok (" + (cur.account_label || "xAI Account") + ").", false, true);
+            await refresh();
+            break;
+          }
+          if (cur.state !== "awaiting_browser") {
+            if (cur.error) say(st, cur.error, true);
+            await refresh();
+            break;
+          }
+        }
+      } catch (e) {
+        say(st, e.message, true);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    document.getElementById("grok-logout-btn").addEventListener("click", async () => {
+      const st = document.getElementById("harness-status-msg");
+      try {
+        await api("POST", "/harnesses/grok/logout", {});
+        say(st, "Signed out of Grok xAI account.", false, true);
         await refresh();
-      } catch (e) { say(st, e.message, true); }
+      } catch (e) {
+        say(st, e.message, true);
+      }
+    });
+
+    document.getElementById("harness-install-btn").addEventListener("click", async () => {
+      const btn = document.getElementById("harness-install-btn");
+      const st = document.getElementById("harness-status-msg");
+      btn.disabled = true;
+      try {
+        const res = await api("POST", "/harnesses/install", {});
+        say(st, "Installed Grok Build " + (res.version || "") + ".", false, true);
+        await refresh();
+      } catch (e) {
+        say(st, e.message, true);
+      } finally {
+        btn.disabled = false;
+      }
     });
 
     document.getElementById("cloud-push-btn").addEventListener("click", async () => {

@@ -16,7 +16,8 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, Mutex, Semaphore};
 use uuid::Uuid;
 
-use crate::agent::{AgentRunner, TaskSpec, TaskState};
+use crate::agent::{TaskSpec, TaskState};
+use crate::harness::HarnessCoordinator;
 use crate::launch::Launcher;
 use crate::playbooks::{execute_playbook, RunPlaybookRequest};
 use crate::proofs::ClosureTier;
@@ -144,7 +145,7 @@ impl BatchCoordinator {
 
     pub async fn start(
         self: &Arc<Self>,
-        agents: Arc<AgentRunner>,
+        harness: Arc<HarnessCoordinator>,
         spec: BatchSpec,
     ) -> Result<BatchView, ApiError> {
         let name = spec.name.trim().to_string();
@@ -185,6 +186,12 @@ impl BatchCoordinator {
 
         for pid in &spec.profile_ids {
             let profile = self.service.get_profile(pid).await?;
+            crate::fingerprint::enforce_prelaunch_coherence_gate(
+                &self.service,
+                &self.launcher,
+                &profile,
+            )
+            .await?;
             let proxy = self.service.profile_proxy(pid).await?;
             if profile.proxy_required && proxy.is_none() {
                 return Err(ApiError::Conflict {
@@ -266,7 +273,7 @@ impl BatchCoordinator {
                     spec,
                     partitions,
                     concurrency,
-                    agents,
+                    harness,
                     cancelled,
                     tx,
                 )
@@ -339,7 +346,7 @@ impl BatchCoordinator {
         spec: BatchSpec,
         initial_partitions: Vec<BatchPartitionView>,
         concurrency: usize,
-        agents: Arc<AgentRunner>,
+        harness: Arc<HarnessCoordinator>,
         cancelled: Arc<AtomicBool>,
         events: broadcast::Sender<BatchEvent>,
     ) {
@@ -377,7 +384,7 @@ impl BatchCoordinator {
             let parts_ref = shared_parts.clone();
             let cancel_ref = cancelled.clone();
             let ev_ref = events.clone();
-            let agents_ref = agents.clone();
+            let harness_ref = harness.clone();
 
             join_handles.push(tokio::spawn(async move {
                 let _permit = permit;
@@ -411,7 +418,7 @@ impl BatchCoordinator {
                         let res = execute_playbook(
                             &coord.service,
                             &coord.launcher,
-                            &agents_ref,
+                            &harness_ref,
                             pid,
                             &playbook_id,
                             RunPlaybookRequest {
@@ -474,10 +481,7 @@ impl BatchCoordinator {
                     BatchWorkload::Task { mut spec } => {
                         spec.idempotency_key = Some(format!("{b_id}:{pid}"));
                         spec.closure_tier = tier;
-                        match agents_ref
-                            .start_for_batch(pid, spec, Some(b_id.clone()))
-                            .await
-                        {
+                        match harness_ref.start(pid, spec).await {
                             Ok(mut view) => {
                                 coord
                                     .update_partition(&b_id, idx, &parts_ref, |p| {
@@ -487,11 +491,11 @@ impl BatchCoordinator {
                                 let deadline = std::time::Instant::now() + Duration::from_secs(600);
                                 while view.state.is_live() && std::time::Instant::now() < deadline {
                                     if cancel_ref.load(Ordering::SeqCst) {
-                                        let _ = agents_ref.cancel(&view.id).await;
+                                        let _ = harness_ref.cancel(&view.id).await;
                                         break;
                                     }
                                     tokio::time::sleep(Duration::from_millis(300)).await;
-                                    if let Ok(next) = agents_ref.get(&view.id).await {
+                                    if let Ok(next) = harness_ref.get(&view.id).await {
                                         if next.state == TaskState::AwaitingHuman {
                                             coord
                                                 .update_partition(&b_id, idx, &parts_ref, |p| {

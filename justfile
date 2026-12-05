@@ -65,6 +65,11 @@ fetch-engine version="":
 fetch-hollow-engine target="":
     HOLLOW_DATA_DIR="$HOLLOW_DATA_DIR" ./scripts/fetch-engine.sh --hollow {{target}}
 
+# Fetch and pin an official xAI Grok Build (`grok`) binary into HOLLOW_DATA_DIR/harnesses.
+# Example: `just fetch-grok-build` or `just fetch-grok-build 1.0.100`
+fetch-grok-build target="":
+    HOLLOW_DATA_DIR="$HOLLOW_DATA_DIR" ./scripts/fetch-harness.sh {{target}}
+
 # Delete build artefacts.
 clean:
     cargo clean

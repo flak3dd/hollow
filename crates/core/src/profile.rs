@@ -168,18 +168,25 @@ impl ProfileLifecycleState {
 
 /// Per-profile browser engine preference.
 ///
-/// Defaults to [`Self::Vendored`] so existing profiles keep their exact
-/// injected-override path until a user opts a profile into Hollow's native
-/// fingerprinting Chromium fork (`hollow`).
+/// - [`Self::Vendored`] (default, `"vendored"`): auto-prefers an installed Hollow
+///   engine fork (`hollow-engine.json`) for native C++ fingerprinting, falling
+///   back seamlessly to Chrome for Testing / system browser with CDP overrides
+///   until the fork is installed.
+/// - [`Self::Hollow`] (`"hollow"`): strict native fork lock; refuses to launch
+///   if no Hollow fork is installed rather than degrading to JS injection.
+/// - [`Self::Stock`] (`"stock"`): explicit per-profile stock Chrome / CDP
+///   fallback even when a Hollow fork is installed and pinned globally.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ProfileEngine {
-    /// Standard pinned Chromium / Chrome for Testing (or system browser fallback)
-    /// using CDP/JS overrides.
+    /// Auto-selects installed Hollow fork (native C++), falling back to
+    /// standard pinned Chrome for Testing or system browser.
     #[default]
     Vendored,
     /// Hollow's native fingerprinting Chromium fork (`--hollow-fingerprint`).
     Hollow,
+    /// Explicit stock Chrome for Testing / system browser with CDP/JS overrides.
+    Stock,
 }
 
 impl ProfileEngine {
@@ -187,13 +194,98 @@ impl ProfileEngine {
         match self {
             Self::Vendored => "vendored",
             Self::Hollow => "hollow",
+            Self::Stock => "stock",
         }
     }
 
     pub fn from_str_lossy(raw: &str) -> Self {
         match raw.trim().to_ascii_lowercase().as_str() {
             "hollow" => Self::Hollow,
+            "stock" => Self::Stock,
             _ => Self::Vendored,
+        }
+    }
+}
+
+/// Per-profile automation harness policy across the 4-tier fallback ladder.
+///
+/// - [`Self::Vendored`] (default, `"vendored"`): auto-selects bundled or pinned
+///   Grok Build (`grok agent stdio`), degrading down the fallback ladder
+///   (`ExternalAcp` -> `MinimalBuiltin`) if unavailable or on recoverable exit.
+/// - [`Self::GrokStrict`] (`"grok_strict"`): fails closed when a verified Grok
+///   Build binary is unavailable rather than falling back to another harness.
+/// - [`Self::ExternalAcp`] (`"external_acp"`): prefers the configured external
+///   ACP stdio CLI (`claude`, `codex`, `opencode`, or custom), falling back to
+///   [`Self::MinimalBuiltin`].
+/// - [`Self::MinimalBuiltin`] (`"minimal_builtin"`): runs the built-in
+///   zero-binary tool-calling micro-loop directly.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ProfileHarness {
+    #[default]
+    Vendored,
+    GrokStrict,
+    ExternalAcp,
+    MinimalBuiltin,
+}
+
+impl ProfileHarness {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Vendored => "vendored",
+            Self::GrokStrict => "grok_strict",
+            Self::ExternalAcp => "external_acp",
+            Self::MinimalBuiltin => "minimal_builtin",
+        }
+    }
+
+    pub fn from_str_lossy(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "grok_strict" | "strict" => Self::GrokStrict,
+            "external_acp" | "external" => Self::ExternalAcp,
+            "minimal_builtin" | "builtin" | "minimal" => Self::MinimalBuiltin,
+            _ => Self::Vendored,
+        }
+    }
+}
+
+/// 1-click external ACP CLI presets for Tier 2 harness routing.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ExternalAcpPreset {
+    #[default]
+    Claude,
+    Codex,
+    OpenCode,
+    Custom,
+}
+
+impl ExternalAcpPreset {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+            Self::Codex => "codex",
+            Self::OpenCode => "opencode",
+            Self::Custom => "custom",
+        }
+    }
+
+    pub fn from_str_lossy(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "codex" => Self::Codex,
+            "opencode" | "open_code" => Self::OpenCode,
+            "custom" => Self::Custom,
+            _ => Self::Claude,
+        }
+    }
+
+    /// Default executable name for known presets; `None` for [`Self::Custom`].
+    pub fn default_command(self) -> Option<&'static str> {
+        match self {
+            Self::Claude => Some("claude"),
+            Self::Codex => Some("codex"),
+            Self::OpenCode => Some("opencode"),
+            Self::Custom => None,
         }
     }
 }
@@ -368,6 +460,11 @@ impl Profile {
 
     pub fn touch(&mut self) {
         self.updated_at = OffsetDateTime::now_utc();
+    }
+
+    /// Returns this profile's configured automation harness policy.
+    pub fn harness(&self) -> ProfileHarness {
+        self.settings.harness
     }
 }
 

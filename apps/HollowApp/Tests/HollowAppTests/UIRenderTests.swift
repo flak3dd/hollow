@@ -774,37 +774,13 @@ struct UIRenderTests {
                 memoryAccountId: "berlin-ops",
                 capturedAtMs: 1_764_400_050
             )
-            let demoBank = AgentMemoryBankModel(
-                env: AgentMemoryEnvModel(
-                    accountId: "berlin-ops",
-                    provider: .encryptedCloudFolder,
-                    endpointUrl: "https://memory.hollowbrowser.com",
-                    effectiveFolderPath: "/tmp/berlin-ops",
-                    envOverrideActive: false,
-                    autoRecall: true,
-                    autoLearn: true,
-                    autoCloudSync: true,
-                    encryptionArmed: true,
-                    hasApiToken: false,
-                    lastSyncedAt: "2026-11-29T04:10:00Z",
-                    lastRevision: 5,
-                    lastEncryptedBytes: 2048,
-                    lastError: nil,
-                    envVarsTemplate: "HOLLOW_MEMORY_ACCOUNT_ID=berlin-ops"
-                ),
-                stats: AgentMemoryStatsModel(
-                    accountId: "berlin-ops",
-                    totalMemories: 6,
-                    distinctOrigins: 3,
-                    fastPathsCount: 4,
-                    pitfallsCount: 1,
-                    totalRecalls: 19,
-                    totalSuccesses: 18,
-                    avgConfidence: 0.94,
-                    avgStepsLearned: 2.5,
-                    estimatedSpeedupPct: 54.0
-                ),
-                memories: []
+            let demoHarness = HarnessStatusViewModel(
+                installed: true,
+                verified: true,
+                source: "bundled",
+                version: "1.0.100",
+                externalAcpAvailable: ["claude", "codex"],
+                activeTier: "tier1_grok_build"
             )
             model.seedPreviewState(
                 profiles: profiles,
@@ -815,7 +791,7 @@ struct UIRenderTests {
                 agentTasks: tasks,
                 fingerprints: [:],
                 agentMirrorFrames: ["prof-berlin-01": demoMirror],
-                agentMemoryBank: demoBank
+                harnessStatus: demoHarness
             )
             let image = try capture(
                 ProfileDetailView(model: model, profileId: "prof-berlin-01", initialTab: .agent)
@@ -1984,7 +1960,6 @@ struct UIRenderTests {
                 ProofResultModel(passed: true, detail: "WebGL RTX 3060 parity confirmed"),
             ],
             usage: TaskUsageViewModel(promptTokens: 1180, completionTokens: 214, totalTokens: 1394, estimatedCostUsd: 0.0),
-            recalledMemories: ["FAST PATH: Read WebGL & TZ cards directly (3 steps)"],
             createdAt: "2026-11-29T04:12:00Z",
             updatedAt: "2026-11-29T04:12:14Z"
         )
@@ -2043,37 +2018,13 @@ struct UIRenderTests {
             capturedAtMs: 1_764_400_150
         )
 
-        let memoryBank = AgentMemoryBankModel(
-            env: AgentMemoryEnvModel(
-                accountId: "berlin-ops",
-                provider: .encryptedCloudFolder,
-                endpointUrl: "https://memory.hollowbrowser.com",
-                effectiveFolderPath: "/Users/operator/Hollow/memory-cloud",
-                envOverrideActive: false,
-                autoRecall: true,
-                autoLearn: true,
-                autoCloudSync: true,
-                encryptionArmed: true,
-                hasApiToken: false,
-                lastSyncedAt: "2026-11-29T04:10:00Z",
-                lastRevision: 12,
-                lastEncryptedBytes: 4096,
-                lastError: nil,
-                envVarsTemplate: "HOLLOW_MEMORY_ACCOUNT_ID=berlin-ops"
-            ),
-            stats: AgentMemoryStatsModel(
-                accountId: "berlin-ops",
-                totalMemories: 8,
-                distinctOrigins: 4,
-                fastPathsCount: 5,
-                pitfallsCount: 2,
-                totalRecalls: 34,
-                totalSuccesses: 33,
-                avgConfidence: 0.96,
-                avgStepsLearned: 2.8,
-                estimatedSpeedupPct: 58.0
-            ),
-            memories: []
+        let demoHarness = HarnessStatusViewModel(
+            installed: true,
+            verified: true,
+            source: "bundled",
+            version: "1.0.100",
+            externalAcpAvailable: ["claude", "codex", "opencode"],
+            activeTier: "tier1_grok_build"
         )
 
         let fpSnapshot = FingerprintReport(
@@ -2136,7 +2087,7 @@ struct UIRenderTests {
                 "prof-berlin-01": berlinMirror,
                 "prof-tokyo-01": tokyoMirror,
             ],
-            agentMemoryBank: memoryBank,
+            harnessStatus: demoHarness,
             simulateRunningServer: true,
             inspectorOpen: true,
             activeInspectorLens: .route,
@@ -2573,7 +2524,6 @@ struct UIRenderTests {
             humanGate: nil,
             proofResults: [ProofResultModel(passed: true, detail: "URL matched amiunique.org/fingerprint")],
             usage: TaskUsageViewModel(promptTokens: 890, completionTokens: 142, totalTokens: 1032, estimatedCostUsd: 0.0),
-            recalledMemories: nil,
             createdAt: "2026-11-29T04:12:00Z",
             updatedAt: "2026-11-29T04:12:14Z"
         )
@@ -3235,22 +3185,6 @@ struct UIRenderTests {
         #expect(try sampledColorCount(lightImage) >= 8)
     }
 
-    @Test("TaskRecipePopover renders all three progressive-disclosure levels cleanly")
-    func taskRecipePopoverRendersAllThreeProgressiveDisclosureLevels() throws {
-        let checkout = try #require(TaskRecipeCatalog.all.first { $0.id == "buy-cart-checkout" })
-        let levels: [AnyView] = [
-            AnyView(TaskRecipePopover(onApply: { _ in }, onDismiss: {})),
-            AnyView(TaskRecipePopover(initialFamily: .buy, onApply: { _ in }, onDismiss: {})),
-            AnyView(TaskRecipePopover(initialFamily: .buy, initialRecipe: checkout, onApply: { _ in }, onDismiss: {})),
-        ]
-        for view in levels {
-            let dark = try capture(view.environment(\.colorScheme, .dark), width: 396, height: 424, appearance: .darkAqua)
-            #expect(try sampledColorCount(dark) >= 5)
-            let light = try capture(view.environment(\.colorScheme, .light), width: 396, height: 424, appearance: .aqua)
-            #expect(try sampledColorCount(light) >= 5)
-        }
-    }
-
     @Test("Sidebar folders, WorkspaceOverview tags, TrialStrip, LicenseLoginView sheet, and AgentRunView render cleanly")
     func foldersTrialAndRunViewsRender() async throws {
         let root = FileManager.default.temporaryDirectory
@@ -3397,90 +3331,7 @@ struct UIRenderTests {
         )
         #expect(try sampledColorCount(agentsHubImg) > 30)
 
-        // Verify v17 Cognitive, Skill Library, Proactive Watchers & Multi-Agent Team Runs render cleanly across all 3 Agents tabs
-        model.cognitiveOverview = CognitiveOverviewModel(
-            memoryTiers: ThreeTierMemoryStatsModel(
-                episodicRaw: 14,
-                episodicUnconsolidated: 2,
-                semanticFacts: 9,
-                proceduralRecipes: 6,
-                skillsActive: 3,
-                lastConsolidatedAt: "2026-12-03T01:30:00Z"
-            ),
-            initiativeBudget: InitiativeBudgetSnapshotModel(
-                dateUtc: "2026-12-03",
-                actionsUsed: 3,
-                dailyCap: 15,
-                remaining: 12,
-                blockedCount: 0,
-                updatedAt: "2026-12-03T01:30:00Z"
-            ),
-            activeTriggersCount: 1,
-            resumableCheckpointsCount: 1,
-            recentOrchestrationsCount: 1
-        )
-        model.learnedSkills = [
-            AgentSkillModel(
-                id: "sk-1",
-                name: "stark_price_lookup",
-                version: 2,
-                description: "Extract configurator pricing cleanly",
-                useWhen: "configurator pricing",
-                dontUseWhen: "checkout payment",
-                originPattern: "https://starkfuture.com",
-                parameters: [],
-                recipeSteps: ["open configurator", "read summary"],
-                guidancePrompt: "Read summary card before done.",
-                sourceTaskId: nil,
-                successCount: 5,
-                failCount: 0,
-                decayScore: 0.0,
-                lastUsedAt: nil,
-                createdAt: "2026-12-03T01:00:00Z",
-                updatedAt: "2026-12-03T01:00:00Z"
-            ),
-        ]
-        model.proactiveTriggers = [
-            ProactiveTriggerModel(
-                id: "tr-1",
-                name: "Price Drop Monitor",
-                profileId: "p-1",
-                kind: "standing_goal",
-                goalTemplate: "Check if Stark Varg EX drops below $12,500",
-                enabled: true,
-                cooldownSecs: 900,
-                lastFiredAt: nil,
-                fireCount: 2
-            ),
-        ]
-        model.orchestrationRuns = [
-            OrchestrationRunModel(
-                id: "orch-1",
-                profileId: "p-1",
-                goal: "Compare Pro vs Enterprise tiers and verify refund policy",
-                doneCriteria: "Verified pricing and refund window",
-                state: "done",
-                maxIterations: 3,
-                iterationsUsed: 1,
-                maxTokens: 24000,
-                tokensUsed: 640,
-                planDag: [],
-                artifacts: [],
-                arbiterNotes: [
-                    OrchestrationArbiterNoteModel(
-                        key: "shipping_fee",
-                        contendingRoles: ["researcher", "operator"],
-                        rationale: "Operator verified active promo",
-                        resolvedAt: "2026-12-03T01:20:00Z"
-                    ),
-                ],
-                finalResult: "Converged in 1 wave.",
-                error: nil,
-                createdAt: "2026-12-03T01:19:00Z",
-                updatedAt: "2026-12-03T01:20:00Z"
-            ),
-        ]
-
+        // Verify Grok Build + 4-Tier Fallback AgentsView tabs, PlanApprovalCard, UnifiedRunInspectorDrawer, Headless Ticker, and Capsule render cleanly
         for tab in AgentsStudioTab.allCases {
             let tabImg = try capture(
                 AgentsView(model: model, initialStudioTab: tab)
@@ -3488,49 +3339,21 @@ struct UIRenderTests {
                     .environment(\.colorScheme, .dark),
                 width: 1080, height: 860
             )
-            #expect(try sampledColorCount(tabImg) > 25)
+            #expect(try sampledColorCount(tabImg) > 20)
         }
 
-        let launcherImg = try capture(
-            TeamRunLauncherSheet(
-                model: model,
-                initialSeed: TeamRunStarterTemplate.presets.first?.seed,
-                onLaunched: { _, _ in },
-                onDismiss: {}
-            )
-            .environment(\.colorScheme, .dark),
-            width: 680, height: 640
-        )
-        #expect(try sampledColorCount(launcherImg) > 25)
-
-        let workbenchImg = try capture(
-            TeamRunProcessReviewView(
-                model: model,
-                initialRun: model.orchestrationRuns[0],
-                loadingTaskId: nil,
-                onInspectBrowserTask: { _, _ in },
-                onDismiss: {}
-            )
-            .background(Palette.panel)
-            .environment(\.colorScheme, .dark),
-            width: 820, height: 680
-        )
-        #expect(try sampledColorCount(workbenchImg) > 25)
-
-        // Render Unified Run Inspector Drawer, Headless Ticker Strip, and Global Floating Capsule
         let drawerImg = try capture(
             UnifiedRunInspectorDrawer(
                 model: model,
-                item: .teamRun(model.orchestrationRuns[0]),
+                item: .task(gateTask),
                 onSelectItem: { _ in },
-                onOpenFullReview: { _ in },
                 onClose: {}
             )
             .background(Palette.panel)
             .environment(\.colorScheme, .dark),
             width: 420, height: 680
         )
-        #expect(try sampledColorCount(drawerImg) > 25)
+        #expect(try sampledColorCount(drawerImg) > 20)
 
         let decoder = HollowWireCoding.makeDecoder()
         let liveHeadlessTask = try decoder.decode(
@@ -3666,6 +3489,77 @@ struct UIRenderTests {
         let image = NSImage(size: rect.size)
         image.addRepresentation(bitmap)
         return image
+    }
+
+    @Test
+    func wcagContrastAndSemanticInkFloorsHoldInDarkAndLight() throws {
+        func linearize(_ c: CGFloat) -> CGFloat {
+            c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
+        }
+        func relativeLuminance(_ rgba: (r: CGFloat, g: CGFloat, b: CGFloat, a: CGFloat)) -> CGFloat {
+            0.2126 * linearize(rgba.r) + 0.7152 * linearize(rgba.g) + 0.0722 * linearize(rgba.b)
+        }
+        func resolve(_ color: Color, in appearance: NSAppearance) throws -> (r: CGFloat, g: CGFloat, b: CGFloat, a: CGFloat) {
+            var resolved: NSColor?
+            appearance.performAsCurrentDrawingAppearance {
+                resolved = NSColor(color).usingColorSpace(.sRGB)
+            }
+            let rgb = try #require(resolved)
+            return (rgb.redComponent, rgb.greenComponent, rgb.blueComponent, rgb.alphaComponent)
+        }
+        func composite(fg: (r: CGFloat, g: CGFloat, b: CGFloat, a: CGFloat), over bg: (r: CGFloat, g: CGFloat, b: CGFloat, a: CGFloat)) -> (r: CGFloat, g: CGFloat, b: CGFloat, a: CGFloat) {
+            let a = fg.a
+            return (fg.r * a + bg.r * (1 - a), fg.g * a + bg.g * (1 - a), fg.b * a + bg.b * (1 - a), 1.0)
+        }
+        func contrastRatio(_ a: (r: CGFloat, g: CGFloat, b: CGFloat, a: CGFloat), _ b: (r: CGFloat, g: CGFloat, b: CGFloat, a: CGFloat)) -> CGFloat {
+            let l1 = relativeLuminance(a)
+            let l2 = relativeLuminance(b)
+            return (max(l1, l2) + 0.05) / (min(l1, l2) + 0.05)
+        }
+
+        let fgPairs: [(String, Color)] = [
+            ("text", Palette.text),
+            ("textDim", Palette.textDim),
+            ("textFaint", Palette.textFaint),
+            ("accentInk", Palette.accentInk),
+            ("liveInk", Palette.liveInk),
+            ("startingInk", Palette.startingInk),
+            ("failedInk", Palette.failedInk),
+        ]
+
+        for (scheme, appName) in [(ColorScheme.dark, NSAppearance.Name.darkAqua), (ColorScheme.light, NSAppearance.Name.aqua)] {
+            let appearance = try #require(NSAppearance(named: appName))
+            let base = try resolve(Palette.base, in: appearance)
+            let surfaceNames: [(String, Color)] = [
+                ("base", Palette.base),
+                ("surface", Palette.surface),
+                ("raised", Palette.raised),
+                ("elevated", Palette.elevated),
+                ("inset", Palette.inset),
+                ("deep", Palette.deep),
+            ]
+            for (sName, sColor) in surfaceNames {
+                let rawBg = try resolve(sColor, in: appearance)
+                let bg = rawBg.a < 1.0 ? composite(fg: rawBg, over: base) : rawBg
+                for (fName, fColor) in fgPairs {
+                    let fg = try resolve(fColor, in: appearance)
+                    let ratio = contrastRatio(fg, bg)
+                    #expect(ratio >= 4.5, "WCAG AA failed for \(fName) on \(sName) (\(scheme)): \(ratio)")
+                }
+            }
+
+            if scheme == .light {
+                for (dotName, dotBase) in [("live", Palette.live), ("starting", Palette.starting), ("failed", Palette.failed)] {
+                    let dot = try resolve(Palette.dotFill(for: dotBase, scheme: .light), in: appearance)
+                    for (rName, rColor) in [("deep", Palette.deep), ("inset", Palette.inset), ("surface", Palette.surface)] {
+                        let rawBg = try resolve(rColor, in: appearance)
+                        let bg = rawBg.a < 1.0 ? composite(fg: rawBg, over: base) : rawBg
+                        let ratio = contrastRatio(dot, bg)
+                        #expect(ratio >= 3.0, "Non-text 3:1 dot contrast failed for \(dotName) on \(rName): \(ratio)")
+                    }
+                }
+            }
+        }
     }
 
     private func sampledColorCount(_ image: NSImage) throws -> Int {

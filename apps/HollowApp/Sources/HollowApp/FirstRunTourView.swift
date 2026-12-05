@@ -35,9 +35,9 @@ struct FirstRunTourView: View {
         ),
         (
             "brain.head.profile",
-            "AI AGENTS & 63 MCP TOOLS",
+            "AI AGENTS & 70 MCP TOOLS",
             "Automate visually or connect Claude, Cursor & Codex",
-            "Use the built-in Profile Agent with Ollama, vLLM, LM Studio, or hosted OpenAI-compatible models (with one-click endpoint health probes), or wire hollow-mcp over stdio for 63 native MCP browser tools."
+            "Use the built-in Profile Agent with Ollama, vLLM, LM Studio, or hosted OpenAI-compatible models (with one-click endpoint health probes), or wire hollow-mcp over stdio for 70 native MCP browser tools."
         ),
     ]
 
@@ -58,7 +58,7 @@ struct FirstRunTourView: View {
                                 .frame(width: 6, height: 6)
                             Text(serverRunning ? "Local server online" : "Starting local server…")
                                 .font(Typo.small)
-                                .foregroundStyle(serverRunning ? Palette.live : Palette.starting)
+                                .foregroundStyle(serverRunning ? Palette.liveInk : Palette.startingInk)
                         }
                     }
                 }
@@ -78,7 +78,7 @@ struct FirstRunTourView: View {
                     HStack(spacing: 12) {
                         Image(systemName: current.icon)
                             .font(.system(size: 22, weight: .medium))
-                            .foregroundStyle(Palette.accent)
+                            .foregroundStyle(Palette.accentInk)
                             .frame(width: 44, height: 44)
                             .background(Palette.inset)
                             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
@@ -88,7 +88,7 @@ struct FirstRunTourView: View {
                             .padding(.horizontal, 8)
                             .padding(.vertical, 4)
                             .background(Palette.accent.opacity(0.14), in: Capsule())
-                            .foregroundStyle(Palette.accent)
+                            .foregroundStyle(Palette.accentInk)
                     }
                     Text(current.title)
                         .font(.system(size: 19, weight: .semibold))

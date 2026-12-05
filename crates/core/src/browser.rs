@@ -289,6 +289,11 @@ pub struct BrowserSettings {
     #[serde(default)]
     pub agent_presence: AgentPresenceMode,
 
+    /// Per-profile automation harness policy (`vendored` default, `grok_strict`,
+    /// `external_acp`, `minimal_builtin`).
+    #[serde(default)]
+    pub harness: crate::profile::ProfileHarness,
+
     /// Fail-closed pre-launch coherence gate: when `true`, launch is refused
     /// unless the profile's Coherence Audit scores in the `ready` band (`>= 75.0`).
     #[serde(default)]
@@ -354,6 +359,7 @@ impl Default for BrowserSettings {
             auto_purge_waf_on_egress_change: false,
             humanize_input: false,
             agent_presence: AgentPresenceMode::Whisper,
+            harness: crate::profile::ProfileHarness::Vendored,
             require_coherence_ready: false,
             default_max_steps: None,
             extra_args: Vec::new(),
@@ -1192,6 +1198,7 @@ mod tests {
             auto_purge_waf_on_egress_change: true,
             humanize_input: true,
             agent_presence: AgentPresenceMode::CoPilot,
+            harness: crate::profile::ProfileHarness::GrokStrict,
             require_coherence_ready: true,
             default_max_steps: Some(40),
             hardware_concurrency: Some(8),

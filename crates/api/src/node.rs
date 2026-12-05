@@ -456,10 +456,7 @@ pub fn build_wol_magic_packet(mac: &[u8; 6]) -> [u8; 102] {
 }
 
 /// Broadcasts a 102-byte Wake-on-LAN magic packet over UDP to ports 9 and 7 (`§2.6`).
-pub fn send_wol_magic_packet(
-    mac_str: &str,
-    broadcast: Option<&str>,
-) -> Result<[u8; 102], String> {
+pub fn send_wol_magic_packet(mac_str: &str, broadcast: Option<&str>) -> Result<[u8; 102], String> {
     let mac = parse_mac_bytes(mac_str)?;
     let packet = build_wol_magic_packet(&mac);
     let bcast_ip: std::net::Ipv4Addr = broadcast
@@ -556,26 +553,206 @@ struct QrVersionSpec {
 }
 
 const QR_LEVEL_L_SPECS: &[QrVersionSpec] = &[
-    QrVersionSpec { version: 1, total_data_cw: 19, ec_cw_per_block: 7, g1_blocks: 1, g1_data_cw: 19, g2_blocks: 0, g2_data_cw: 0, align_centers: &[] },
-    QrVersionSpec { version: 2, total_data_cw: 34, ec_cw_per_block: 10, g1_blocks: 1, g1_data_cw: 34, g2_blocks: 0, g2_data_cw: 0, align_centers: &[6, 18] },
-    QrVersionSpec { version: 3, total_data_cw: 55, ec_cw_per_block: 15, g1_blocks: 1, g1_data_cw: 55, g2_blocks: 0, g2_data_cw: 0, align_centers: &[6, 22] },
-    QrVersionSpec { version: 4, total_data_cw: 80, ec_cw_per_block: 20, g1_blocks: 1, g1_data_cw: 80, g2_blocks: 0, g2_data_cw: 0, align_centers: &[6, 26] },
-    QrVersionSpec { version: 5, total_data_cw: 108, ec_cw_per_block: 26, g1_blocks: 1, g1_data_cw: 108, g2_blocks: 0, g2_data_cw: 0, align_centers: &[6, 30] },
-    QrVersionSpec { version: 6, total_data_cw: 136, ec_cw_per_block: 18, g1_blocks: 2, g1_data_cw: 68, g2_blocks: 0, g2_data_cw: 0, align_centers: &[6, 34] },
-    QrVersionSpec { version: 7, total_data_cw: 156, ec_cw_per_block: 20, g1_blocks: 2, g1_data_cw: 78, g2_blocks: 0, g2_data_cw: 0, align_centers: &[6, 22, 38] },
-    QrVersionSpec { version: 8, total_data_cw: 194, ec_cw_per_block: 24, g1_blocks: 2, g1_data_cw: 97, g2_blocks: 0, g2_data_cw: 0, align_centers: &[6, 24, 42] },
-    QrVersionSpec { version: 9, total_data_cw: 232, ec_cw_per_block: 30, g1_blocks: 2, g1_data_cw: 116, g2_blocks: 0, g2_data_cw: 0, align_centers: &[6, 26, 46] },
-    QrVersionSpec { version: 10, total_data_cw: 274, ec_cw_per_block: 18, g1_blocks: 2, g1_data_cw: 68, g2_blocks: 2, g2_data_cw: 69, align_centers: &[6, 28, 50] },
-    QrVersionSpec { version: 11, total_data_cw: 324, ec_cw_per_block: 20, g1_blocks: 4, g1_data_cw: 81, g2_blocks: 0, g2_data_cw: 0, align_centers: &[6, 30, 54] },
-    QrVersionSpec { version: 12, total_data_cw: 370, ec_cw_per_block: 24, g1_blocks: 2, g1_data_cw: 92, g2_blocks: 2, g2_data_cw: 93, align_centers: &[6, 32, 58] },
-    QrVersionSpec { version: 13, total_data_cw: 428, ec_cw_per_block: 26, g1_blocks: 4, g1_data_cw: 107, g2_blocks: 0, g2_data_cw: 0, align_centers: &[6, 34, 62] },
-    QrVersionSpec { version: 14, total_data_cw: 461, ec_cw_per_block: 30, g1_blocks: 3, g1_data_cw: 115, g2_blocks: 1, g2_data_cw: 116, align_centers: &[6, 26, 46, 66] },
-    QrVersionSpec { version: 15, total_data_cw: 523, ec_cw_per_block: 22, g1_blocks: 5, g1_data_cw: 87, g2_blocks: 1, g2_data_cw: 88, align_centers: &[6, 26, 48, 70] },
-    QrVersionSpec { version: 16, total_data_cw: 589, ec_cw_per_block: 24, g1_blocks: 5, g1_data_cw: 98, g2_blocks: 1, g2_data_cw: 99, align_centers: &[6, 26, 50, 74] },
-    QrVersionSpec { version: 17, total_data_cw: 647, ec_cw_per_block: 28, g1_blocks: 1, g1_data_cw: 107, g2_blocks: 5, g2_data_cw: 108, align_centers: &[6, 30, 54, 78] },
-    QrVersionSpec { version: 18, total_data_cw: 721, ec_cw_per_block: 30, g1_blocks: 5, g1_data_cw: 120, g2_blocks: 1, g2_data_cw: 121, align_centers: &[6, 30, 56, 82] },
-    QrVersionSpec { version: 19, total_data_cw: 795, ec_cw_per_block: 28, g1_blocks: 3, g1_data_cw: 113, g2_blocks: 4, g2_data_cw: 114, align_centers: &[6, 30, 58, 86] },
-    QrVersionSpec { version: 20, total_data_cw: 861, ec_cw_per_block: 28, g1_blocks: 3, g1_data_cw: 107, g2_blocks: 5, g2_data_cw: 108, align_centers: &[6, 34, 62, 90] },
+    QrVersionSpec {
+        version: 1,
+        total_data_cw: 19,
+        ec_cw_per_block: 7,
+        g1_blocks: 1,
+        g1_data_cw: 19,
+        g2_blocks: 0,
+        g2_data_cw: 0,
+        align_centers: &[],
+    },
+    QrVersionSpec {
+        version: 2,
+        total_data_cw: 34,
+        ec_cw_per_block: 10,
+        g1_blocks: 1,
+        g1_data_cw: 34,
+        g2_blocks: 0,
+        g2_data_cw: 0,
+        align_centers: &[6, 18],
+    },
+    QrVersionSpec {
+        version: 3,
+        total_data_cw: 55,
+        ec_cw_per_block: 15,
+        g1_blocks: 1,
+        g1_data_cw: 55,
+        g2_blocks: 0,
+        g2_data_cw: 0,
+        align_centers: &[6, 22],
+    },
+    QrVersionSpec {
+        version: 4,
+        total_data_cw: 80,
+        ec_cw_per_block: 20,
+        g1_blocks: 1,
+        g1_data_cw: 80,
+        g2_blocks: 0,
+        g2_data_cw: 0,
+        align_centers: &[6, 26],
+    },
+    QrVersionSpec {
+        version: 5,
+        total_data_cw: 108,
+        ec_cw_per_block: 26,
+        g1_blocks: 1,
+        g1_data_cw: 108,
+        g2_blocks: 0,
+        g2_data_cw: 0,
+        align_centers: &[6, 30],
+    },
+    QrVersionSpec {
+        version: 6,
+        total_data_cw: 136,
+        ec_cw_per_block: 18,
+        g1_blocks: 2,
+        g1_data_cw: 68,
+        g2_blocks: 0,
+        g2_data_cw: 0,
+        align_centers: &[6, 34],
+    },
+    QrVersionSpec {
+        version: 7,
+        total_data_cw: 156,
+        ec_cw_per_block: 20,
+        g1_blocks: 2,
+        g1_data_cw: 78,
+        g2_blocks: 0,
+        g2_data_cw: 0,
+        align_centers: &[6, 22, 38],
+    },
+    QrVersionSpec {
+        version: 8,
+        total_data_cw: 194,
+        ec_cw_per_block: 24,
+        g1_blocks: 2,
+        g1_data_cw: 97,
+        g2_blocks: 0,
+        g2_data_cw: 0,
+        align_centers: &[6, 24, 42],
+    },
+    QrVersionSpec {
+        version: 9,
+        total_data_cw: 232,
+        ec_cw_per_block: 30,
+        g1_blocks: 2,
+        g1_data_cw: 116,
+        g2_blocks: 0,
+        g2_data_cw: 0,
+        align_centers: &[6, 26, 46],
+    },
+    QrVersionSpec {
+        version: 10,
+        total_data_cw: 274,
+        ec_cw_per_block: 18,
+        g1_blocks: 2,
+        g1_data_cw: 68,
+        g2_blocks: 2,
+        g2_data_cw: 69,
+        align_centers: &[6, 28, 50],
+    },
+    QrVersionSpec {
+        version: 11,
+        total_data_cw: 324,
+        ec_cw_per_block: 20,
+        g1_blocks: 4,
+        g1_data_cw: 81,
+        g2_blocks: 0,
+        g2_data_cw: 0,
+        align_centers: &[6, 30, 54],
+    },
+    QrVersionSpec {
+        version: 12,
+        total_data_cw: 370,
+        ec_cw_per_block: 24,
+        g1_blocks: 2,
+        g1_data_cw: 92,
+        g2_blocks: 2,
+        g2_data_cw: 93,
+        align_centers: &[6, 32, 58],
+    },
+    QrVersionSpec {
+        version: 13,
+        total_data_cw: 428,
+        ec_cw_per_block: 26,
+        g1_blocks: 4,
+        g1_data_cw: 107,
+        g2_blocks: 0,
+        g2_data_cw: 0,
+        align_centers: &[6, 34, 62],
+    },
+    QrVersionSpec {
+        version: 14,
+        total_data_cw: 461,
+        ec_cw_per_block: 30,
+        g1_blocks: 3,
+        g1_data_cw: 115,
+        g2_blocks: 1,
+        g2_data_cw: 116,
+        align_centers: &[6, 26, 46, 66],
+    },
+    QrVersionSpec {
+        version: 15,
+        total_data_cw: 523,
+        ec_cw_per_block: 22,
+        g1_blocks: 5,
+        g1_data_cw: 87,
+        g2_blocks: 1,
+        g2_data_cw: 88,
+        align_centers: &[6, 26, 48, 70],
+    },
+    QrVersionSpec {
+        version: 16,
+        total_data_cw: 589,
+        ec_cw_per_block: 24,
+        g1_blocks: 5,
+        g1_data_cw: 98,
+        g2_blocks: 1,
+        g2_data_cw: 99,
+        align_centers: &[6, 26, 50, 74],
+    },
+    QrVersionSpec {
+        version: 17,
+        total_data_cw: 647,
+        ec_cw_per_block: 28,
+        g1_blocks: 1,
+        g1_data_cw: 107,
+        g2_blocks: 5,
+        g2_data_cw: 108,
+        align_centers: &[6, 30, 54, 78],
+    },
+    QrVersionSpec {
+        version: 18,
+        total_data_cw: 721,
+        ec_cw_per_block: 30,
+        g1_blocks: 5,
+        g1_data_cw: 120,
+        g2_blocks: 1,
+        g2_data_cw: 121,
+        align_centers: &[6, 30, 56, 82],
+    },
+    QrVersionSpec {
+        version: 19,
+        total_data_cw: 795,
+        ec_cw_per_block: 28,
+        g1_blocks: 3,
+        g1_data_cw: 113,
+        g2_blocks: 4,
+        g2_data_cw: 114,
+        align_centers: &[6, 30, 58, 86],
+    },
+    QrVersionSpec {
+        version: 20,
+        total_data_cw: 861,
+        ec_cw_per_block: 28,
+        g1_blocks: 3,
+        g1_data_cw: 107,
+        g2_blocks: 5,
+        g2_data_cw: 108,
+        align_centers: &[6, 34, 62, 90],
+    },
 ];
 
 /// Renders `text` into a scannable terminal QR code using compact Unicode
@@ -807,23 +984,22 @@ fn place_function_patterns(
         }
 
         // 3 Finder patterns + white separators
-        let draw_finder = |top_r: isize,
-                           left_c: isize,
-                           modules: &mut [Vec<bool>],
-                           is_func: &mut [Vec<bool>]| {
-            for dy in -1..=7isize {
-                for dx in -1..=7isize {
-                    let r = top_r + dy;
-                    let c = left_c + dx;
-                    if r >= 0 && c >= 0 && (r as usize) < size && (c as usize) < size {
-                        let dist = (dx - 3).abs().max((dy - 3).abs());
-                        let dark = (0..=6).contains(&dx) && (0..=6).contains(&dy) && (dist != 2);
-                        modules[r as usize][c as usize] = dark;
-                        is_func[r as usize][c as usize] = true;
+        let draw_finder =
+            |top_r: isize, left_c: isize, modules: &mut [Vec<bool>], is_func: &mut [Vec<bool>]| {
+                for dy in -1..=7isize {
+                    for dx in -1..=7isize {
+                        let r = top_r + dy;
+                        let c = left_c + dx;
+                        if r >= 0 && c >= 0 && (r as usize) < size && (c as usize) < size {
+                            let dist = (dx - 3).abs().max((dy - 3).abs());
+                            let dark =
+                                (0..=6).contains(&dx) && (0..=6).contains(&dy) && (dist != 2);
+                            modules[r as usize][c as usize] = dark;
+                            is_func[r as usize][c as usize] = true;
+                        }
                     }
                 }
-            }
-        };
+            };
         draw_finder(0, 0, modules, is_func);
         draw_finder(0, (size - 7) as isize, modules, is_func);
         draw_finder((size - 7) as isize, 0, modules, is_func);
@@ -1083,6 +1259,9 @@ mod tests {
         assert!(!tasks_only.manage_profiles && !tasks_only.manage_proxies);
 
         let ro = parse_companion_scopes(Some(&["readonly".into()]));
-        assert_eq!(capabilities_to_scope_list(&ro), vec!["observe", "fingerprint"]);
+        assert_eq!(
+            capabilities_to_scope_list(&ro),
+            vec!["observe", "fingerprint"]
+        );
     }
 }

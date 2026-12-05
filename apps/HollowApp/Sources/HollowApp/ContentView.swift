@@ -171,142 +171,115 @@ struct ContentView: View {
         return model.profiles.first(where: { $0.id == id })
     }
 
-    private var workspaceShell: some View {
-        ZStack {
-            HStack(spacing: 0) {
-                CalmProfileSidebar(
-                    model: model,
-                    nav: nav,
-                    onSelectProfile: { id in
+    private var mainWorkspaceColumns: some View {
+        HStack(spacing: 0) {
+            CalmProfileSidebar(
+                model: model,
+                nav: nav,
+                onSelectProfile: { id in
+                    userChoseNonProfileNav = false
+                    requestNav(.profile(id))
+                },
+                onSelectNav: { item in
+                    if case .profile = item {
                         userChoseNonProfileNav = false
-                        requestNav(.profile(id))
-                    },
-                    onSelectNav: { item in
-                        if case .profile = item {
-                            userChoseNonProfileNav = false
-                        } else {
-                            userChoseNonProfileNav = true
-                        }
-                        requestNav(item)
-                    },
-                    onOpenCommandPalette: {
-                        model.presentCommandPalette = true
+                    } else {
+                        userChoseNonProfileNav = true
                     }
-                )
-                .frame(width: 220)
+                    requestNav(item)
+                },
+                onOpenCommandPalette: {
+                    model.presentCommandPalette = true
+                }
+            )
+            .frame(width: 220)
 
-                HairlineDivider(axis: .vertical)
+            HairlineDivider(axis: .vertical)
 
-                VStack(spacing: 0) {
-                    if !model.isLicensed, case let .active(expiresAt) = model.trialState {
-                        TrialStrip(expiresAt: expiresAt, now: model.now) {
-                            showActivateSheet = true
-                        }
+            VStack(spacing: 0) {
+                if !model.isLicensed, case let .active(expiresAt) = model.trialState {
+                    TrialStrip(expiresAt: expiresAt, now: model.now) {
+                        showActivateSheet = true
                     }
+                }
 
-                    if let banner = model.banner, showBanner {
-                        InlineBannerStrip(
-                            banner: banner,
-                            dismiss: { showBanner = false },
-                            onAction: { action in
-                                if let dest = model.handleBannerAction(action) {
-                                    switch dest {
-                                    case .proxies:
-                                        userChoseNonProfileNav = true
-                                        requestNav(.proxies)
-                                    case .preferences:
-                                        userChoseNonProfileNav = true
-                                        requestNav(.preferences)
-                                    case .help:
-                                        userChoseNonProfileNav = true
-                                        requestNav(.help)
-                                    }
+                if let banner = model.banner, showBanner {
+                    InlineBannerStrip(
+                        banner: banner,
+                        dismiss: { showBanner = false },
+                        onAction: { action in
+                            if let dest = model.handleBannerAction(action) {
+                                switch dest {
+                                case .proxies:
+                                    userChoseNonProfileNav = true
+                                    requestNav(.proxies)
+                                case .preferences:
+                                    userChoseNonProfileNav = true
+                                    requestNav(.preferences)
+                                case .help:
+                                    userChoseNonProfileNav = true
+                                    requestNav(.help)
                                 }
                             }
+                        }
+                    )
+                }
+
+                detail
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Palette.base.allowsHitTesting(false))
+                    .overlay(alignment: .top) {
+                        LinearGradient(
+                            colors: [
+                                Palette.accent.opacity(resolvedColorScheme == .dark ? 0.06 : 0.055),
+                                Palette.accent.opacity(resolvedColorScheme == .dark ? 0.015 : 0.012),
+                                Color.clear,
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
                         )
+                        .frame(height: 200)
+                        .allowsHitTesting(false)
                     }
-
-                    detail
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .background(Palette.base.allowsHitTesting(false))
-                        .overlay(alignment: .top) {
-                            LinearGradient(
-                                colors: [
-                                    Palette.accent.opacity(resolvedColorScheme == .dark ? 0.06 : 0.055),
-                                    Palette.accent.opacity(resolvedColorScheme == .dark ? 0.015 : 0.012),
-                                    Color.clear,
-                                ],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            )
-                            .frame(height: 200)
-                            .allowsHitTesting(false)
-                        }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
 
-            // Hidden keyboard shortcuts so ⌘K / ⌘I / ⌘0 / ⌘1–⌘5 always respond regardless of focus
-            HStack(spacing: 0) {
-                Button("") { model.toggleCommandPalette() }
-                    .keyboardShortcut("k", modifiers: .command)
-                Button("") {
-                    if activeProfileId == nil, let target = Self.preferredOpeningProfile(in: model) {
+    @ViewBuilder
+    private var commandPaletteOverlay: some View {
+        if model.presentCommandPalette {
+            CommandPaletteView(
+                model: model,
+                currentNav: nav,
+                onSelectNav: { dest in
+                    if case .profile = dest {
                         userChoseNonProfileNav = false
-                        model.inspectorOpen = true
-                        requestNav(.profile(target.id))
                     } else {
-                        model.toggleInspector()
+                        userChoseNonProfileNav = true
                     }
+                    requestNav(dest)
+                },
+                onSelectProfileTab: { profileId, targetTab in
+                    userChoseNonProfileNav = false
+                    model.openProfileStage(profileId: profileId, tab: targetTab)
+                    requestNav(.profile(profileId))
+                },
+                onRequestStopAll: {
+                    showStopAllConfirm = true
+                },
+                onDismiss: {
+                    model.presentCommandPalette = false
                 }
-                .keyboardShortcut("i", modifiers: .command)
-                Button("") {
-                    userChoseNonProfileNav = true
-                    requestNav(.overview)
-                }
-                .keyboardShortcut("0", modifiers: .command)
-                Button("") { jumpToInspectorLens(.route) }
-                    .keyboardShortcut("1", modifiers: .command)
-                Button("") { jumpToInspectorLens(.hardware) }
-                    .keyboardShortcut("2", modifiers: .command)
-                Button("") { jumpToInspectorLens(.coherence) }
-                    .keyboardShortcut("3", modifiers: .command)
-                Button("") { jumpToInspectorLens(.cookies) }
-                    .keyboardShortcut("4", modifiers: .command)
-                Button("") { jumpToInspectorLens(.agentMemory) }
-                    .keyboardShortcut("5", modifiers: .command)
-            }
-            .frame(width: 0, height: 0)
-            .opacity(0)
-            .accessibilityHidden(true)
+            )
+            .zIndex(20)
+        }
+    }
 
-            if model.presentCommandPalette {
-                CommandPaletteView(
-                    model: model,
-                    currentNav: nav,
-                    onSelectNav: { dest in
-                        if case .profile = dest {
-                            userChoseNonProfileNav = false
-                        } else {
-                            userChoseNonProfileNav = true
-                        }
-                        requestNav(dest)
-                    },
-                    onSelectProfileTab: { profileId, targetTab in
-                        userChoseNonProfileNav = false
-                        model.openProfileStage(profileId: profileId, tab: targetTab)
-                        requestNav(.profile(profileId))
-                    },
-                    onRequestStopAll: {
-                        showStopAllConfirm = true
-                    },
-                    onDismiss: {
-                        model.presentCommandPalette = false
-                    }
-                )
-                .zIndex(20)
-            }
-
+    private var workspaceStage: some View {
+        ZStack {
+            mainWorkspaceColumns
+            commandPaletteOverlay
             AgentLiveCapsuleOverlay(
                 model: model,
                 currentNav: nav,
@@ -321,49 +294,98 @@ struct ContentView: View {
             )
             .zIndex(15)
         }
-        .onChange(of: model.profiles) { _, profiles in
-            if case let .profile(id) = nav, !profiles.contains(where: { $0.id == id }) {
-                applyNav(Self.preferredOpeningProfile(in: model).map { .profile($0.id) } ?? .overview)
-            } else if nav == .overview, !userChoseNonProfileNav, let first = Self.preferredOpeningProfile(in: model) {
-                applyNav(.profile(first.id))
-            }
-        }
-        .onChange(of: model.selectedProfileId) { oldId, id in
-            if oldId == nil, nav == .overview, userChoseNonProfileNav,
-               !model.presentCreateProfile, model.pendingProfileDetailTab == nil, model.pendingOpenProfileAgent == nil {
-                return
-            }
-            if let id, model.profiles.contains(where: { $0.id == id }) {
-                if !userChoseNonProfileNav || model.pendingProfileDetailTab != nil || model.pendingOpenProfileAgent != nil {
-                    requestNav(.profile(id))
+    }
+
+    private var workspaceObservedNav: some View {
+        workspaceStage
+            .onChange(of: model.profiles) { _, profiles in
+                if case let .profile(id) = nav, !profiles.contains(where: { $0.id == id }) {
+                    applyNav(Self.preferredOpeningProfile(in: model).map { .profile($0.id) } ?? .overview)
+                } else if nav == .overview, !userChoseNonProfileNav, let first = Self.preferredOpeningProfile(in: model) {
+                    applyNav(.profile(first.id))
                 }
             }
-        }
-        .onChange(of: model.pendingOpenAgentsHub) { _, pending in
-            guard pending else { return }
-            model.pendingOpenAgentsHub = false
-            userChoseNonProfileNav = true
-            requestNav(.agents)
-        }
-        .onChange(of: model.pendingOpenPreferences) { _, pending in
-            guard pending else { return }
-            model.pendingOpenPreferences = false
-            userChoseNonProfileNav = true
-            requestNav(.preferences)
-        }
-        .onChange(of: model.pendingOpenVaultTab) { _, pending in
-            guard let pending else { return }
-            model.pendingOpenVaultTab = nil
-            userChoseNonProfileNav = true
-            requestNav(pending)
-        }
-        .onChange(of: model.pendingOpenFleetGrid) { _, pending in
-            guard pending else { return }
-            model.pendingOpenFleetGrid = false
-            userChoseNonProfileNav = true
-            requestNav(.overview)
-        }
-        .confirmationDialog(
+            .onChange(of: model.selectedProfileId) { oldId, id in
+                if oldId == nil, nav == .overview, userChoseNonProfileNav,
+                   !model.presentCreateProfile, model.pendingProfileDetailTab == nil, model.pendingOpenProfileAgent == nil {
+                    return
+                }
+                if let id, model.profiles.contains(where: { $0.id == id }) {
+                    if !userChoseNonProfileNav || model.pendingProfileDetailTab != nil || model.pendingOpenProfileAgent != nil {
+                        requestNav(.profile(id))
+                    }
+                }
+            }
+            .onChange(of: model.pendingOpenAgentsHub) { _, pending in
+                guard pending else { return }
+                model.pendingOpenAgentsHub = false
+                userChoseNonProfileNav = true
+                requestNav(.agents)
+            }
+            .onChange(of: model.pendingOpenPreferences) { _, pending in
+                guard pending else { return }
+                model.pendingOpenPreferences = false
+                userChoseNonProfileNav = true
+                requestNav(.preferences)
+            }
+            .onChange(of: model.pendingOpenVaultTab) { _, pending in
+                guard let pending else { return }
+                model.pendingOpenVaultTab = nil
+                userChoseNonProfileNav = true
+                requestNav(pending)
+            }
+    }
+
+    private var workspaceObservedCommands: some View {
+        workspaceObservedNav
+            .onChange(of: model.pendingOpenFleetGrid) { _, pending in
+                guard pending else { return }
+                model.pendingOpenFleetGrid = false
+                userChoseNonProfileNav = true
+                requestNav(.overview)
+            }
+            .onChange(of: model.pendingOpenHelp) { _, pending in
+                guard pending else { return }
+                model.pendingOpenHelp = false
+                userChoseNonProfileNav = true
+                requestNav(.help)
+            }
+            .onChange(of: model.pendingToggleInspectorSequence) { _, _ in
+                if activeProfileId == nil, let target = Self.preferredOpeningProfile(in: model) {
+                    userChoseNonProfileNav = false
+                    model.inspectorOpen = true
+                    requestNav(.profile(target.id))
+                } else {
+                    model.toggleInspector()
+                }
+            }
+            .onChange(of: model.pendingInspectorLensJump) { _, lens in
+                guard let lens else { return }
+                model.pendingInspectorLensJump = nil
+                jumpToInspectorLens(lens)
+            }
+            .onChange(of: model.banner?.id) { _, _ in
+                showBanner = true
+            }
+            .onAppear {
+                if !hasSeenFirstRunTour {
+                    model.presentFirstRunTour = true
+                }
+            }
+            .task {
+                while !Task.isCancelled {
+                    await model.enforceTrial()
+                    try? await Task.sleep(for: .seconds(60))
+                }
+            }
+            .onChange(of: model.isLicensed) { _, licensed in
+                if licensed { showActivateSheet = false }
+            }
+    }
+
+    private var workspaceShell: some View {
+        workspaceObservedCommands
+            .confirmationDialog(
             "Unsaved changes",
             isPresented: $showDiscardConfirm,
             titleVisibility: .visible
@@ -456,15 +478,6 @@ struct ContentView: View {
             LicenseLoginView(model: model, presentedAsSheet: true)
                 .frame(width: 560, height: min(700, maxSheetH))
         }
-        .task {
-            while !Task.isCancelled {
-                await model.enforceTrial()
-                try? await Task.sleep(for: .seconds(60))
-            }
-        }
-        .onChange(of: model.isLicensed) { _, licensed in
-            if licensed { showActivateSheet = false }
-        }
         .sheet(
             isPresented: Binding(
                 get: { model.presentFirstRunTour },
@@ -487,14 +500,6 @@ struct ContentView: View {
                 hasSeenFirstRunTour = true
                 model.presentFirstRunTour = false
             }
-        }
-        .onAppear {
-            if !hasSeenFirstRunTour {
-                model.presentFirstRunTour = true
-            }
-        }
-        .onChange(of: model.banner?.id) { _, _ in
-            showBanner = true
         }
     }
 
@@ -678,10 +683,12 @@ struct CalmProfileSidebar: View {
     @AppStorage(HollowPrefs.defaultLaunchThemed) private var defaultLaunchThemed = false
     /// Collapsed sidebar folders, newline-separated (folder names may hold commas).
     @AppStorage("hollow.sidebar.collapsedFolders") private var collapsedFoldersRaw = ""
+    @State private var sidebarSearch = ""
     @State private var newFolderFor: Set<String>?
     @State private var newFolderName = ""
     @State private var newTagFor: Set<String>?
     @State private var newTagName = ""
+    @FocusState private var focusedSidebarProfileId: String?
     @Environment(\.colorScheme) private var colorScheme
 
     private var activeProfileId: String? {
@@ -699,8 +706,47 @@ struct CalmProfileSidebar: View {
         collapsedFoldersRaw = set.sorted().joined(separator: "\n")
     }
 
+    private var filteredProfiles: [Profile] {
+        let q = sidebarSearch.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return model.profiles }
+        return model.profiles.filter { profile in
+            profile.name.localizedCaseInsensitiveContains(q)
+                || (profile.folder?.localizedCaseInsensitiveContains(q) == true)
+                || profile.tags.contains { $0.localizedCaseInsensitiveContains(q) }
+        }
+    }
+
     private var profileGroups: [ProfileOrganisation.Group] {
-        ProfileOrganisation.grouped(model.profiles)
+        ProfileOrganisation.grouped(filteredProfiles)
+    }
+
+    private var visibleOrderedProfileIds: [String] {
+        profileGroups.flatMap { group -> [String] in
+            if sidebarSearch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && isCollapsed(group) {
+                return []
+            }
+            return group.profiles.map(\.id)
+        }
+    }
+
+    private func moveProfileSelection(_ direction: MoveCommandDirection) {
+        let ids = visibleOrderedProfileIds
+        guard !ids.isEmpty else { return }
+        let delta: Int
+        switch direction {
+        case .down: delta = 1
+        case .up: delta = -1
+        default: return
+        }
+        let targetId: String
+        if let cur = activeProfileId, let idx = ids.firstIndex(of: cur) {
+            let nextIdx = max(0, min(ids.count - 1, idx + delta))
+            targetId = ids[nextIdx]
+        } else {
+            targetId = delta > 0 ? ids[0] : ids[ids.count - 1]
+        }
+        focusedSidebarProfileId = targetId
+        onSelectProfile(targetId)
     }
 
     private func isCollapsed(_ group: ProfileOrganisation.Group) -> Bool {
@@ -716,7 +762,7 @@ struct CalmProfileSidebar: View {
         } label: {
             HStack(spacing: 5) {
                 Image(systemName: group.folder == nil ? "tray" : (collapsed ? "chevron.right" : "chevron.down"))
-                    .font(.system(size: 9, weight: .semibold))
+                    .font(.system(size: 10, weight: .semibold))
                     .frame(width: 10)
                 Text(group.title)
                     .font(Typo.small.weight(.semibold))
@@ -753,7 +799,7 @@ struct CalmProfileSidebar: View {
                     HStack(spacing: 7) {
                         Image(systemName: "circle.hexagongrid.fill")
                             .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(Palette.accent)
+                            .foregroundStyle(Palette.accentInk)
                         Text("Hollow")
                             .font(.system(size: 15, weight: .semibold))
                             .foregroundStyle(Palette.text)
@@ -795,6 +841,38 @@ struct CalmProfileSidebar: View {
             .padding(.horizontal, 16)
             .frame(height: 40)
 
+            // Sidebar live profile filter (Esc clears)
+            if !model.profiles.isEmpty {
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Palette.textFaint)
+                    TextField("Filter profiles…", text: $sidebarSearch)
+                        .textFieldStyle(.plain)
+                        .font(Typo.small)
+                        .foregroundStyle(Palette.text)
+                        .onExitCommand { sidebarSearch = "" }
+                        .accessibilityLabel("Filter sidebar profiles")
+                    if !sidebarSearch.isEmpty {
+                        Button {
+                            sidebarSearch = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 11))
+                                .foregroundStyle(Palette.textFaint)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Clear profile filter")
+                    }
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 6)
+                .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Palette.inset))
+                .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(Palette.stroke, lineWidth: 1))
+                .padding(.horizontal, 12)
+                .padding(.bottom, 6)
+            }
+
             // Calm Single-Line Profile List
             ScrollView(.vertical, showsIndicators: false) {
                 LazyVStack(alignment: .leading, spacing: 4) {
@@ -808,9 +886,21 @@ struct CalmProfileSidebar: View {
                                     model.requestCreateProfile()
                                 }
                                 .font(.system(size: 12.5, weight: .medium))
-                                .foregroundStyle(Palette.readableInk(for: Palette.accent, scheme: colorScheme))
+                                .foregroundStyle(Palette.accentInk)
                                 .buttonStyle(.plain)
                             }
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 12)
+                    } else if filteredProfiles.isEmpty {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("No matching profiles")
+                                .font(Typo.small.weight(.medium))
+                                .foregroundStyle(Palette.textFaint)
+                            Button("Clear filter") { sidebarSearch = "" }
+                                .font(Typo.small.weight(.medium))
+                                .foregroundStyle(Palette.accentInk)
+                                .buttonStyle(.plain)
                         }
                         .padding(.horizontal, 10)
                         .padding(.vertical, 12)
@@ -819,15 +909,17 @@ struct CalmProfileSidebar: View {
                         let showHeaders = groups.contains { $0.folder != nil }
                         let folders = ProfileOrganisation.folders(in: model.profiles)
                         let allTags = ProfileOrganisation.tags(in: model.profiles)
+                        let isFiltering = !sidebarSearch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                         ForEach(groups) { group in
                             if showHeaders {
                                 folderHeader(group)
                             }
-                            if !isCollapsed(group) {
+                            if isFiltering || !isCollapsed(group) {
                                 ForEach(group.profiles) { profile in
                                     CalmSidebarProfileRow(
                                         profile: profile,
                                         isSelected: activeProfileId == profile.id,
+                                        isFocused: focusedSidebarProfileId == profile.id,
                                         isRunning: model.running[profile.id] != nil,
                                         isBusy: model.busy.contains(profile.id),
                                         coherence: model.coherenceReports[profile.id],
@@ -870,6 +962,8 @@ struct CalmProfileSidebar: View {
                                             model.requestDeleteProfile(id: profile.id)
                                         }
                                     )
+                                    .focusable()
+                                    .focused($focusedSidebarProfileId, equals: profile.id)
                                 }
                             }
                         }
@@ -878,6 +972,9 @@ struct CalmProfileSidebar: View {
                 .padding(.horizontal, 12)
                 .padding(.top, 4)
                 .padding(.bottom, 12)
+            }
+            .onMoveCommand { direction in
+                moveProfileSelection(direction)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
@@ -896,6 +993,7 @@ struct CalmProfileSidebar: View {
                     title: "Proxies",
                     icon: "network",
                     isSelected: nav?.isNetworkHubItem == true,
+                    sublabel: nav == .identities ? "Identities" : (nav == .archives ? "Archives" : nil),
                     action: { onSelectNav(.proxies) }
                 )
 
@@ -919,6 +1017,7 @@ struct CalmProfileSidebar: View {
                     title: "Vault",
                     icon: "lock.shield",
                     isSelected: nav?.isVaultHubItem == true,
+                    sublabel: nav == .vaultCards ? "Cards" : (nav == .cloudVault ? "Backup" : nil),
                     badge: model.pendingFillApprovals.isEmpty ? nil : "\(model.pendingFillApprovals.count)",
                     badgeTint: Palette.starting,
                     action: {
@@ -926,11 +1025,23 @@ struct CalmProfileSidebar: View {
                     }
                 )
 
+                let settingsSublabel: String? = {
+                    switch nav {
+                    case .appearance: "Theme"
+                    case .server: "Server"
+                    case .log: "Logs"
+                    case .help: "Help"
+                    case .preferences: "Prefs"
+                    default: nil
+                    }
+                }()
+
                 HStack(spacing: 4) {
                     CalmSidebarFooterItem(
                         title: "Settings",
                         icon: "gearshape",
                         isSelected: nav?.isSystemItem == true,
+                        sublabel: settingsSublabel,
                         action: { onSelectNav(model.serverState.isRunning ? .preferences : .server) }
                     )
 
@@ -940,12 +1051,12 @@ struct CalmProfileSidebar: View {
                         ZStack(alignment: .topTrailing) {
                             Image(systemName: "iphone")
                                 .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(model.server.tunnelStatus?.active == true ? Palette.live : Palette.textFaint)
+                                .foregroundStyle(model.server.tunnelStatus?.active == true ? Palette.liveInk : Palette.textFaint)
                                 .frame(width: 26, height: 26)
                                 .contentShape(Rectangle())
                             if model.server.tunnelStatus?.active == true {
                                 Circle()
-                                    .fill(Palette.live)
+                                    .fill(Palette.dotFill(for: Palette.live, scheme: colorScheme))
                                     .frame(width: 5, height: 5)
                                     .offset(x: -4, y: 4)
                             }
@@ -1016,6 +1127,7 @@ struct CalmProfileSidebar: View {
 private struct CalmSidebarProfileRow: View {
     let profile: Profile
     let isSelected: Bool
+    var isFocused: Bool = false
     let isRunning: Bool
     let isBusy: Bool
     let coherence: CoherenceReport?
@@ -1045,11 +1157,14 @@ private struct CalmSidebarProfileRow: View {
     }
 
     private var statusWord: (text: String, color: Color)? {
+        if isBusy {
+            return ("Starting", Palette.startingInk)
+        }
         if isRunning {
-            return ("Live", Palette.readableInk(for: Palette.live, scheme: colorScheme))
+            return ("Live", Palette.liveInk)
         }
         if coherence?.band == .veto {
-            return ("Fix", Palette.readableInk(for: Palette.failed, scheme: colorScheme))
+            return ("Fix", Palette.failedInk)
         }
         return nil
     }
@@ -1078,7 +1193,7 @@ private struct CalmSidebarProfileRow: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("\(profile.name), \(isRunning ? "running" : (coherence?.band == .veto ? "needs fix" : "idle"))")
+            .accessibilityLabel("\(profile.name), \(isBusy ? "starting" : (isRunning ? "running" : (coherence?.band == .veto ? "needs fix" : "idle")))")
             .accessibilityAddTraits(isSelected ? [.isSelected] : [])
 
             if hovering && serverRunning && !isBusy {
@@ -1118,7 +1233,10 @@ private struct CalmSidebarProfileRow: View {
         )
         .overlay(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(isSelected ? Palette.strokeStrong : Color.clear, lineWidth: 1)
+                .strokeBorder(
+                    isFocused ? Palette.accent : (isSelected ? Palette.strokeStrong : Color.clear),
+                    lineWidth: isFocused ? 1.5 : 1
+                )
         )
         .onHover { hovering = $0 }
         .contextMenu {
@@ -1167,6 +1285,7 @@ private struct CalmSidebarFooterItem: View {
     let title: String
     let icon: String
     let isSelected: Bool
+    var sublabel: String? = nil
     var badge: String? = nil
     var badgeTint: Color = Palette.starting
     let action: () -> Void
@@ -1185,10 +1304,16 @@ private struct CalmSidebarFooterItem: View {
                     .font(.system(size: 13, weight: isSelected ? .medium : .regular))
                     .foregroundStyle(isSelected ? Palette.text : Palette.textDim)
                     .lineLimit(1)
+                if let sublabel, isSelected {
+                    Text("· \(sublabel)")
+                        .font(Typo.micro)
+                        .foregroundStyle(Palette.textFaint)
+                        .lineLimit(1)
+                }
                 Spacer(minLength: 0)
                 if let badge {
                     Text(badge)
-                        .font(.system(size: 10.5, weight: .semibold))
+                        .font(Typo.micro.weight(.semibold))
                         .foregroundStyle(Palette.readableInk(for: badgeTint, scheme: colorScheme))
                         .padding(.horizontal, 6)
                         .padding(.vertical, 1.5)
@@ -1240,9 +1365,16 @@ private struct CalmHubContainer<Content: View>: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 16) {
-                Text(title)
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(Palette.text)
+                HStack(spacing: 6) {
+                    Text(title)
+                        .font(Typo.pageTitle)
+                        .foregroundStyle(Palette.text)
+                    if let activeLabel = tabs.first(where: { $0.0 == selection })?.1 {
+                        Text("› \(activeLabel)")
+                            .font(Typo.small.weight(.medium))
+                            .foregroundStyle(Palette.textFaint)
+                    }
+                }
 
                 HStack(spacing: 2) {
                     ForEach(tabs, id: \.0) { item, label in
@@ -1276,6 +1408,8 @@ private struct CalmHubContainer<Content: View>: View {
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel("\(title): \(label)")
+                        .accessibilityAddTraits(selected ? [.isSelected] : [])
                     }
                 }
                 .padding(3)

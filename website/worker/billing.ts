@@ -44,16 +44,18 @@ export interface BillingEnv {
   HOLLOW_SALES_ENABLED?: string;
   /** Must be exactly "true" before a live-mode (sk_live_/rk_live_) key is used. */
   HOLLOW_STRIPE_LIVE_MODE?: string;
+  /** Checkout mode: "subscription" (default US$9.99/mo) or "payment" (one-time). */
+  HOLLOW_BILLING_MODE?: string;
 }
 
 export const HOLLOW_PRODUCT_KEY = "hollow-macos";
-/**
- * The retired US$9.99/month live price. Kept only so legacy subscription rows
- * and their lifecycle webhooks stay recognisable; checkout never falls back to
- * it. The one-off price must come from HOLLOW_STRIPE_PRICE_ID.
- */
-export const LEGACY_SUBSCRIPTION_PRICE_ID = "price_1UfRuaLsKXnQofxZAjwf2DKP";
-/** One-off licence price in cents. Tax-inclusive; Stripe Tax stays off. */
+/** Live US$9.99/month recurring subscription Stripe Price ID. */
+export const DEFAULT_SUBSCRIPTION_PRICE_ID = "price_1UfRuaLsKXnQofxZAjwf2DKP";
+export const LEGACY_SUBSCRIPTION_PRICE_ID = DEFAULT_SUBSCRIPTION_PRICE_ID;
+export const SUBSCRIPTION_UNIT_AMOUNT = 999;
+export const SUBSCRIPTION_CURRENCY = "usd";
+export const SUBSCRIPTION_INTERVAL = "month";
+/** One-off licence price in cents when HOLLOW_BILLING_MODE === "payment". */
 export const ONE_TIME_UNIT_AMOUNT = 1999;
 export const ONE_TIME_CURRENCY = "usd";
 export const TRIAL_DAYS = 2;
@@ -151,6 +153,7 @@ function buildAccessKeyEmail(opts: {
   customerName: string | null;
   accessKey: string;
   sessionId: string;
+  purchaseType?: "subscription" | "one_time";
 }): { subject: string; html: string; text: string } {
   const downloadUrl = `${opts.origin}/downloads/Hollow-macOS.dmg`;
   const ordersUrl = `${opts.origin}/orders?checkout=success&session_id=${encodeURIComponent(opts.sessionId)}`;
@@ -160,13 +163,16 @@ function buildAccessKeyEmail(opts: {
   const safeKey = escapeEmailHtml(opts.accessKey);
   const safeDownload = escapeEmailHtml(downloadUrl);
   const safeOrders = escapeEmailHtml(ordersUrl);
+  const isOneTime = opts.purchaseType === "one_time";
 
   const subject = "Your Hollow Browser Access Key";
 
   const text = [
     greeting,
     "",
-    "Thanks for buying Hollow Browser for macOS. Your one-off licence is paid for and your unique Access Key is ready below.",
+    isOneTime
+      ? "Thanks for buying Hollow Browser for macOS. Your one-off licence is paid for and your unique Access Key is ready below."
+      : "Thanks for subscribing to Hollow Browser for macOS. Your subscription is active and your unique Access Key is ready below.",
     "",
     `Billing Email: ${opts.customerEmail}`,
     `Access Key:    ${opts.accessKey}`,
@@ -177,7 +183,9 @@ function buildAccessKeyEmail(opts: {
     "3. Control-click Hollow.app and choose Open on first launch.",
     "4. Sign in inside Hollow with your billing email and Access Key above.",
     "",
-    `View your order: ${ordersUrl}`,
+    isOneTime
+      ? `View your order: ${ordersUrl}`
+      : `Manage your subscription & invoices: ${ordersUrl}`,
     "",
     "Keep this key private. Hollow stores only a one-way cryptographic hash of your Access Key.",
     "Need help? Reply to this email or write to support@hollowbrowser.com.",
@@ -185,20 +193,30 @@ function buildAccessKeyEmail(opts: {
     "— Hollow Browser",
   ].join("\n");
 
+  const badgeLabel = isOneTime
+    ? "HOLLOW BROWSER · LICENCE ACTIVE"
+    : "HOLLOW BROWSER · SUBSCRIPTION ACTIVE";
+  const leadCopy = isOneTime
+    ? "Thanks for buying Hollow Browser for macOS. Use your billing email and the Access Key below to sign in and activate Hollow after installing."
+    : "Thanks for subscribing to Hollow Browser for macOS. Use your billing email and the Access Key below to sign in and activate Hollow after installing.";
+  const ordersLabel = isOneTime
+    ? "View your order"
+    : "Manage your subscription &amp; invoices";
+
   const html = `<!doctype html>
 <html lang="en">
 <body style="margin:0;padding:24px;background:#0b0f1c;color:#e6eaf7;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
   <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:560px;margin:0 auto;background:#131827;border:1px solid #2c3450;border-radius:10px;overflow:hidden;">
     <tr>
       <td style="padding:28px 28px 20px;border-bottom:1px solid #262e46;">
-        <div style="font-size:12px;letter-spacing:0.12em;text-transform:uppercase;color:#8e99bf;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;">HOLLOW BROWSER · LICENCE ACTIVE</div>
+        <div style="font-size:12px;letter-spacing:0.12em;text-transform:uppercase;color:#8e99bf;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;">${badgeLabel}</div>
         <h1 style="margin:10px 0 0;font-size:24px;line-height:1.25;color:#ffffff;">Your Hollow Access Key</h1>
       </td>
     </tr>
     <tr>
       <td style="padding:24px 28px;font-size:14px;line-height:1.65;color:#c3cbe2;">
         <p style="margin:0 0 16px;">${safeGreeting}</p>
-        <p style="margin:0 0 18px;">Thanks for buying Hollow Browser for macOS. Use your billing email and the Access Key below to sign in and activate Hollow after installing.</p>
+        <p style="margin:0 0 18px;">${leadCopy}</p>
         <div style="background:#0b0f1c;border:1px solid #354066;border-radius:8px;padding:16px 18px;margin:0 0 20px;">
           <div style="font-size:11px;letter-spacing:0.08em;text-transform:uppercase;color:#8e99bf;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;margin-bottom:6px;">Billing Email</div>
           <div style="font-size:14px;color:#e6eaf7;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;margin-bottom:14px;">${safeEmail}</div>
@@ -214,7 +232,7 @@ function buildAccessKeyEmail(opts: {
           <li>Enter your billing email and Access Key above to activate Hollow.</li>
         </ol>
         <p style="margin:0 0 14px;font-size:13px;color:#9da7c4;">
-          <a href="${safeOrders}" style="color:#9eb0ff;">View your order</a>
+          <a href="${safeOrders}" style="color:#9eb0ff;">${ordersLabel}</a>
         </p>
         <p style="margin:18px 0 0;padding-top:16px;border-top:1px solid #262e46;font-size:12px;color:#828cab;">
           Save this email in a password manager. Hollow stores only a one-way cryptographic hash of your Access Key. Reply to this email if you need help.
@@ -279,6 +297,7 @@ async function sendAccessKeyEmailIfNeeded(
     customerEmail: string;
     customerName: string | null;
     accessKey: string;
+    purchaseType?: "subscription" | "one_time";
     force?: boolean;
   }
 ): Promise<{ sent: boolean; messageId: string | null; error?: string }> {
@@ -307,6 +326,7 @@ async function sendAccessKeyEmailIfNeeded(
     customerName: opts.customerName,
     accessKey: opts.accessKey,
     sessionId: opts.sessionId,
+    purchaseType: opts.purchaseType,
   });
 
   try {
@@ -370,8 +390,13 @@ export function getPortalConfigId(env: BillingEnv): string {
   return env.HOLLOW_STRIPE_PORTAL_CONFIG_ID?.trim() || DEFAULT_PORTAL_CONFIG_ID;
 }
 
+export function getBillingMode(env: BillingEnv): "subscription" | "payment" {
+  return env.HOLLOW_BILLING_MODE?.trim().toLowerCase() === "payment"
+    ? "payment"
+    : "subscription";
+}
+
 export function isAutomaticTaxEnabled(env: BillingEnv): boolean {
-  // Off unless explicitly switched on: the one-off price is tax-inclusive.
   return env.HOLLOW_AUTOMATIC_TAX?.trim().toLowerCase() === "true";
 }
 
@@ -796,6 +821,7 @@ async function provisionFromCheckoutSession(
       customerEmail,
       customerName,
       accessKey: key.plaintext,
+      purchaseType: oneTime ? "one_time" : "subscription",
     });
   } else if (existingKey.reveal_plaintext && !existingKey.email_sent_at) {
     await sendAccessKeyEmailIfNeeded(db, env, {
@@ -804,6 +830,7 @@ async function provisionFromCheckoutSession(
       customerEmail,
       customerName,
       accessKey: existingKey.reveal_plaintext,
+      purchaseType: oneTime ? "one_time" : "subscription",
     });
   }
 
@@ -1069,6 +1096,24 @@ async function syncChargeLifecycle(
 }
 
 export function handleBillingConfig(env: BillingEnv): Response {
+  const mode = getBillingMode(env);
+  if (mode === "payment") {
+    return jsonResponse({
+      enabled: isBillingConfigured(env),
+      webhookConfigured: isWebhookConfigured(env),
+      emailConfigured: Boolean(env.EMAIL),
+      salesEnabled: isSalesEnabled(env),
+      priceId: getStripePriceId(env) || null,
+      productKey: HOLLOW_PRODUCT_KEY,
+      mode: "payment",
+      currency: ONE_TIME_CURRENCY,
+      unitAmount: ONE_TIME_UNIT_AMOUNT,
+      interval: null,
+      taxInclusive: true,
+      automaticTax: isAutomaticTaxEnabled(env),
+      trialDays: TRIAL_DAYS,
+    });
+  }
   return jsonResponse({
     enabled: isBillingConfigured(env),
     webhookConfigured: isWebhookConfigured(env),
@@ -1076,12 +1121,13 @@ export function handleBillingConfig(env: BillingEnv): Response {
     salesEnabled: isSalesEnabled(env),
     priceId: getStripePriceId(env) || null,
     productKey: HOLLOW_PRODUCT_KEY,
-    mode: "payment",
-    currency: ONE_TIME_CURRENCY,
-    unitAmount: ONE_TIME_UNIT_AMOUNT,
-    interval: null,
-    taxInclusive: true,
+    mode: "subscription",
+    currency: SUBSCRIPTION_CURRENCY,
+    unitAmount: SUBSCRIPTION_UNIT_AMOUNT,
+    interval: SUBSCRIPTION_INTERVAL,
+    taxInclusive: false,
     automaticTax: isAutomaticTaxEnabled(env),
+    portalLoginUrl: env.HOLLOW_STRIPE_PORTAL_LOGIN_URL?.trim() || null,
     trialDays: TRIAL_DAYS,
   });
 }
@@ -1123,30 +1169,64 @@ export async function handleCreateCheckout(
 
   const origin = getPublicOrigin(env);
   const priceId = getStripePriceId(env);
-  // One-off payment: a lifetime licence, no subscription and no customer
-  // portal. The price is tax-inclusive, so Stripe Tax stays off unless
-  // HOLLOW_AUTOMATIC_TAX is explicitly "true".
-  const params: Record<string, string> = {
-    mode: "payment",
-    "line_items[0][price]": priceId,
-    "line_items[0][quantity]": "1",
-    billing_address_collection: "auto",
-    allow_promotion_codes: "true",
-    "automatic_tax[enabled]": isAutomaticTaxEnabled(env) ? "true" : "false",
-    customer_creation: "always",
-    "metadata[product_key]": HOLLOW_PRODUCT_KEY,
-    "metadata[app]": "hollow",
-    "metadata[price_id]": priceId,
-    "payment_intent_data[metadata][product_key]": HOLLOW_PRODUCT_KEY,
-    "payment_intent_data[metadata][app]": "hollow",
-    success_url: `${origin}/orders?checkout=success&session_id={CHECKOUT_SESSION_ID}`,
-    cancel_url: `${origin}/orders?checkout=cancelled`,
-  };
+  const mode = getBillingMode(env);
+  const autoTax = isAutomaticTaxEnabled(env);
+
+  const params: Record<string, string> =
+    mode === "payment"
+      ? {
+          mode: "payment",
+          "line_items[0][price]": priceId,
+          "line_items[0][quantity]": "1",
+          billing_address_collection: "auto",
+          allow_promotion_codes: "true",
+          "automatic_tax[enabled]": autoTax ? "true" : "false",
+          customer_creation: "always",
+          "metadata[product_key]": HOLLOW_PRODUCT_KEY,
+          "metadata[app]": "hollow",
+          "metadata[price_id]": priceId,
+          "payment_intent_data[metadata][product_key]": HOLLOW_PRODUCT_KEY,
+          "payment_intent_data[metadata][app]": "hollow",
+          success_url: `${origin}/orders?checkout=success&session_id={CHECKOUT_SESSION_ID}`,
+          cancel_url: `${origin}/orders?checkout=cancelled`,
+        }
+      : {
+          mode: "subscription",
+          "line_items[0][price]": priceId,
+          "line_items[0][quantity]": "1",
+          billing_address_collection: "auto",
+          ...(autoTax ? { "tax_id_collection[enabled]": "true" } : {}),
+          allow_promotion_codes: "true",
+          "automatic_tax[enabled]": autoTax ? "true" : "false",
+          "metadata[product_key]": HOLLOW_PRODUCT_KEY,
+          "metadata[app]": "hollow",
+          "metadata[price_id]": priceId,
+          "subscription_data[metadata][product_key]": HOLLOW_PRODUCT_KEY,
+          "subscription_data[metadata][app]": "hollow",
+          success_url: `${origin}/orders?checkout=success&session_id={CHECKOUT_SESSION_ID}`,
+          cancel_url: `${origin}/orders?checkout=cancelled`,
+        };
   if (customerEmail) {
     params.customer_email = customerEmail;
   }
 
-  const result = await stripeRequest(env, "POST", "/checkout/sessions", params);
+  let result = await stripeRequest(env, "POST", "/checkout/sessions", params);
+  if (!result.ok && autoTax) {
+    const firstErr = asString(asObject(result.data.error)?.message) || "";
+    if (/stripe tax|automatic_tax/i.test(firstErr)) {
+      const retryParams: Record<string, string> = {
+        ...params,
+        "automatic_tax[enabled]": "false",
+      };
+      delete retryParams["tax_id_collection[enabled]"];
+      result = await stripeRequest(
+        env,
+        "POST",
+        "/checkout/sessions",
+        retryParams
+      );
+    }
+  }
   if (!result.ok) {
     const stripeErr = asObject(result.data.error);
     const errMessage =
@@ -1406,13 +1486,14 @@ export async function handleResendKeyEmail(
   }
 
   const sub = await env.BILLING_DB.prepare(
-    "SELECT customer_email, customer_name, product_key FROM billing_subscriptions WHERE stripe_checkout_session_id = ?"
+    "SELECT customer_email, customer_name, product_key, stripe_subscription_id FROM billing_subscriptions WHERE stripe_checkout_session_id = ?"
   )
     .bind(sessionId)
     .first<{
       customer_email: string;
       customer_name: string | null;
       product_key: string;
+      stripe_subscription_id: string | null;
     }>();
 
   const keyRow = await env.BILLING_DB.prepare(
@@ -1446,6 +1527,7 @@ export async function handleResendKeyEmail(
     customerEmail: sub.customer_email,
     customerName: sub.customer_name,
     accessKey: keyRow.reveal_plaintext,
+    purchaseType: sub.stripe_subscription_id ? "subscription" : "one_time",
     force: true,
   });
 

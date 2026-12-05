@@ -280,11 +280,14 @@ struct StructuredAgentVerdictView: View {
     var isError: Bool = false
     var workspace: TaskWorkspaceModel? = nil
     var proofResults: [ProofResultModel]? = nil
+    var steps: [AgentStep] = []
+    var activeHarnessTier: String? = nil
     var compact: Bool = false
 
     @Environment(\.colorScheme) private var colorScheme
     @State private var copied: Bool = false
     @State private var showRawJson: Bool = true
+    @State private var showActionJournal: Bool = false
 
     private var parsedBlocks: [VerdictFormatter.Block] {
         VerdictFormatter.parseBlocks(from: rawText)
@@ -310,6 +313,10 @@ struct StructuredAgentVerdictView: View {
                 Text(title.uppercased())
                     .font(Typo.monoMicro.weight(.semibold))
                     .foregroundStyle(headerTint)
+
+                if let tierLabel = Self.tierDisplayName(activeHarnessTier) {
+                    PillBadge(text: tierLabel, tint: Palette.accent)
+                }
 
                 if let goal = promptGoal?.trimmingCharacters(in: .whitespacesAndNewlines),
                    !goal.isEmpty
@@ -392,6 +399,44 @@ struct StructuredAgentVerdictView: View {
                                 .fill((proof.passed ? Palette.live : Palette.failed).opacity(0.10))
                         )
                     }
+                }
+            }
+
+            if !steps.isEmpty {
+                DisclosureGroup(isExpanded: $showActionJournal) {
+                    VStack(alignment: .leading, spacing: 5) {
+                        ForEach(steps, id: \.index) { step in
+                            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                Text("#\(step.index)")
+                                    .font(Typo.monoMicro)
+                                    .foregroundStyle(Palette.textFaint)
+                                    .frame(width: 26, alignment: .leading)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(step.plainTitle)
+                                        .font(.system(size: 12, weight: .medium))
+                                        .foregroundStyle(Palette.text)
+                                    if !step.outcome.isEmpty {
+                                        Text(step.outcome)
+                                            .font(Typo.monoMicro)
+                                            .foregroundStyle(Palette.textDim)
+                                            .lineLimit(2)
+                                    }
+                                }
+                                Spacer(minLength: 4)
+                                if let ms = step.elapsedMs ?? step.durationMs {
+                                    Text("\(ms) ms")
+                                        .font(Typo.monoMicro)
+                                        .foregroundStyle(Palette.textFaint)
+                                }
+                            }
+                            .padding(.vertical, 2)
+                        }
+                    }
+                    .padding(.top, 6)
+                } label: {
+                    Text("ActionJournal & Proof Trail (\(steps.count) step\(steps.count == 1 ? "" : "s"))")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(accentInk)
                 }
             }
         }
@@ -519,5 +564,15 @@ struct StructuredAgentVerdictView: View {
             return Text(attr)
         }
         return Text(source)
+    }
+
+    private static func tierDisplayName(_ raw: String?) -> String? {
+        switch raw {
+        case "tier0_compiled_trace": "Tier 0 · Trace"
+        case "tier1_grok_build": "Grok Build"
+        case "tier2_external_acp": "External ACP"
+        case "tier3_minimal_builtin": "Built-in Fallback"
+        default: nil
+        }
     }
 }

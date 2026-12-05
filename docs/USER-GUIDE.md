@@ -27,24 +27,20 @@ Hollow lets you run **completely separate browser profiles** on your Mac — eac
 ### Left Sidebar (Workspace)
 | Section | What You Use It For |
 | --- | --- |
-| **Overview** | At-a-glance dashboard of running browsers, profiles, proxies, and active AI tasks |
-| **Profiles** | All your isolated browser profiles (`↑` / `↓` to move, `⌘N` to add) |
-| **Proxies** | Add, paste (`host:port:user:pass` or `socks5://...`), and test HTTP / SOCKS5 proxies |
-| **Identities** | Reusable location presets (country, city, timezone, language, GPS coordinates) |
-| **Archives** | Export or import profiles as portable `.zip` backups |
-| **Agents** | Configure your AI model (Ollama, LM Studio, OpenAI, OpenRouter) & run multi-profile tasks |
-| **Appearance** | Pick web-panel colors, browser themes, and pin `Chrome for Testing` for themed windows |
-| **Preferences** | Light/dark workspace toggle, default themed launch toggle, and onboarding tour |
-| **Server / Logs** | Local server status (`127.0.0.1`), data folder button, and live diagnostic logs |
+| **Profiles & Filter** | All your isolated browser profiles, live name/folder/tag filter (`Esc` clears), `↑` / `↓` keyboard switching, and `⌘N` to add |
+| **All Profiles (`⌘0`)** | At-a-glance grid of running browsers, profiles, coherence badges, and multi-profile batch actions |
+| **Proxies** | Unified hub for **Proxies** (`host:port:user:pass` / `socks5://`), **Identities** (timezone, locale, GPS), and **Archives** (portable `.zip` backups) |
+| **Agents** | Unified **Activity** feed (live Grok Build tasks, Plan Mode reviews & approvals), **Routines** (zero-token Hybrid Playbooks & Schedules), and **Setup** (Grok Build + 4-Tier Fallback, BYOM providers & 70 operator MCP tools) |
+| **Vault** | Encrypted local **Logins**, **Cards & Personal** presets (blind autofill), and **Cloud Backup** |
+| **Settings** | Consolidated hub for **Preferences**, **Appearance**, **Server**, **Logs**, and **Help** (`⌘?`) |
 
-### Inside Any Profile (5 Tabs)
-| Tab | What It Controls |
+### Inside Any Profile (`⌘I` Inspector Drawer · 5 Lenses)
+| Lens | What It Controls |
 | --- | --- |
-| **Overview** | Profile name, color badge, attached Proxy (`Require Proxy` lock), Geo Identity, and Launch / Stop controls |
-| **Agent** | Type a plain-English task (e.g., *"Sign in and check order status"*) for an AI agent to run inside this profile |
-| **Browser** | Device blueprint, User-Agent, screen size, WebGL GPU, CPU/RAM, noise toggles, and homepage |
-| **Cookies** | Import Netscape/JSON cookies (even while the browser is closed!), export cookies, or clear stale bot-check cookies |
-| **Fingerprint** | Run the 10-Gate Coherence Check, view your score, and click **Quick Fix Config** |
+| **Route (`⌘1`)** | Profile name, color badge, attached Proxy (`Require Proxy` lock), Geo Identity, and Launch / Stop controls |
+| **Device (`⌘2`)** | Hardware blueprint, User-Agent, screen size, WebGL GPU, CPU/RAM, noise toggles, and homepage |
+| **Health (`⌘3`)** | 10-Gate Coherence Check score, one-click **Quick Fix Config**, and live **Cookies** import/export/WAF purge (`⌘4`) |
+| **Custom AI (`⌘5`)** | Per-profile agent instructions, origin trust level, and saved task rules |
 
 ---
 
@@ -69,17 +65,16 @@ Regular Google Chrome (`137+`) ignores custom theme extensions. To launch themed
 3. Pick your **Theme** and **Accent** → click **Apply skin**.
 4. On any stopped profile, open the **Launch** menu and choose **Launch themed**.
 
-### D. Run a Built-In AI Agent
-1. Open **Agents** in the sidebar → choose your AI provider:
-   - **Local & free:** Ollama (`http://127.0.0.1:11434/v1`) or LM Studio (`http://127.0.0.1:1234/v1`)
-   - **Cloud:** OpenRouter or OpenAI (`https://api.openai.com/v1` + API key)
-2. Click **Test endpoint** to confirm the model responds.
-3. Go to any profile → **Agent** tab → type what you want done → click **Run**. You can pause, take over manually (e.g., for 2FA), and resume anytime.
+### D. Run Grok Build & the 4-Tier Fallback Automation Engine
+1. Open **Agents → Setup** (or **Preferences**) in the sidebar:
+   - **Automation Engine:** Hollow bundles and verifies **Grok Build** (`grok agent stdio`) inside a per-profile macOS Seatbelt sandbox with a lease-fenced 12-tool worker MCP server, backed by External ACP CLIs (`claude`, `codex`, `opencode`, or custom) and Hollow's zero-binary Built-in Micro-Loop.
+   - **Model Provider (BYOM):** Choose **xAI / Grok**, **OpenRouter**, **OpenAI**, or **Local Ollama** (`http://127.0.0.1:11434/v1`). API keys remain sealed in Keychain and are injected strictly in-memory (`HOLLOW_MODEL_API_KEY`).
+2. Go to any profile → type what you want done (using `@tab` or `@vault:<alias>` chips) → click **Run**. Review or edit proposed steps in **Grok Plan-Mode Review**, approve high-stakes commits or OOPIF autofill fills, and inspect the final structured verdict and `ActionJournal` trail.
 
-### E. Connect Claude Desktop, Claude Code, or Cursor (MCP)
-Hollow ships a native MCP server (`hollow-mcp`) so external coding agents can list profiles, launch browsers, click, type, and audit fingerprints:
-1. Open **Agents** in the sidebar and scroll to the **MCP configuration** card.
-2. Copy the pre-filled JSON snippet (it already points to your `hollow-mcp` binary and `HOLLOW_DATA_DIR`) into Claude Desktop, Claude Code, or Cursor's MCP settings.
+### E. Connect Claude Desktop, Claude Code, or Cursor (70 MCP Tools)
+Hollow ships a native MCP server (`hollow-mcp`) exposing **70 native browser & automation tools** so external coding agents can list profiles, launch browsers, click, type, and audit fingerprints:
+1. Open **Agents → Setup** in the sidebar.
+2. Click **Add to Claude Desktop** / **Add to Cursor**, or copy the manual JSON snippet.
 
 ### F. Back Up or Move a Profile to Another Mac
 1. Stop the profile first.
@@ -103,7 +98,11 @@ Hollow ships a native MCP server (`hollow-mcp`) so external coding agents can li
 ## 5. Keyboard Shortcuts
 
 - **`⌘N`** — Create a new profile
-- **`⌘S`** — Save changes to the current profile
+- **`⌘K`** — Open the **Quick Jump** Command Palette (`⌘K` inside a launched Chrome window summons Co-Pilot Spotlight)
+- **`⌘0`** — Switch to the **All Profiles** overview grid
+- **`⌘I`** — Toggle the right Profile Settings inspector drawer (`⌘1`–`⌘5` jump between Route, Device, Coherence, Cookies, and AI Rules)
+- **`⌘S`** — Save active Profile, Proxy, or Identity draft
 - **`⌘R`** — Refresh workspace state from the local server
+- **`⌘?`** — Open Help & Shortcuts
 - **`↑` / `↓`** — Switch between profiles in the sidebar
-- **`Esc`** — Clear the sidebar profile search filter
+- **`Esc`** — Clear the sidebar profile filter or dismiss open overlays

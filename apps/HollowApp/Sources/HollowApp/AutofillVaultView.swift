@@ -149,7 +149,7 @@ struct AutofillVaultSection: View {
                                 showAddForm.toggle()
                             }
                             .font(Typo.small)
-                            .foregroundStyle(Palette.accent)
+                            .foregroundStyle(Palette.accentInk)
                             .buttonStyle(.plain)
                         }
                     }
@@ -225,7 +225,7 @@ struct AutofillVaultSection: View {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(spacing: 8) {
                     Image(systemName: "hand.raised.fill")
-                        .foregroundStyle(Palette.starting)
+                        .foregroundStyle(Palette.startingInk)
                     Text("Pending Fill Approvals (\(model.pendingFillApprovals.count))")
                         .font(Typo.value)
                         .foregroundStyle(Palette.text)
@@ -364,7 +364,7 @@ struct AutofillVaultSection: View {
         HStack(alignment: .center, spacing: 10) {
             Image(systemName: iconForKind(preset.kind))
                 .font(.system(size: 14))
-                .foregroundStyle(Palette.accent)
+                .foregroundStyle(Palette.accentInk)
                 .frame(width: 22)
 
             VStack(alignment: .leading, spacing: 3) {
@@ -621,10 +621,10 @@ struct AutofillVaultSection: View {
                 HStack(spacing: 6) {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .font(.system(size: 11))
-                        .foregroundStyle(Palette.starting)
+                        .foregroundStyle(Palette.startingInk)
                     Text(hint)
                         .font(Typo.small)
-                        .foregroundStyle(Palette.starting)
+                        .foregroundStyle(Palette.startingInk)
                 }
             }
 

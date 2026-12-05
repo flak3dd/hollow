@@ -6,10 +6,13 @@ an environment consistency validator.
 Status: **Phases 0–8 complete as documented.** Profiles, persistence,
 archives, process supervision, CDP automation, per-profile proxying,
 encryption at rest (macOS keychain preferred when unlocked), validator CLI,
-threat ADR, cookie jar HTTP/MCP/Swift/e2e, identity                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             ssaaaaxz /archives API+UI,
-and five front ends over one service layer: loopback HTTP API, MCP stdio, HTML
-control panel, **HollowApp** (`apps/HollowApp`), and the thin `hollow` HTTP
-CLI. Coherent hardware, WebGL, and seeded noise overrides pair with the
+threat ADR, cookie jar HTTP/MCP/Swift/e2e, identity and archives API+UI,
+agentic automation with multi-agent team runs, and seven front ends over one
+service layer: loopback HTTP API, MCP stdio,
+HTML control panel, **HollowApp** (`apps/HollowApp`), **HollowWindows**
+(`apps/HollowWindows`), **HollowiOS** (`apps/HollowiOS`), and the thin
+`hollow` HTTP CLI — plus `hollow-node`, a headless always-on node with a
+Docker image. Coherent hardware, WebGL, and seeded noise overrides pair with the
 diagnostic consistency validator; adversarial anti-bot bypass guarantees remain
 out of scope. No App Store / TestFlight / notarization product path. See
 [Roadmap](#roadmap).
@@ -34,13 +37,21 @@ crates/
   supervisor/   process spawn, port allocation, locks, pid liveness
   cdp/          Chrome DevTools Protocol client and automation verbs
   proxy/        local SOCKS5 endpoint, upstream clients, geo resolution
-  api/          the shared service layer, the HTTP listener, the panel, the MCP server
+  api/          the shared service layer, the HTTP listener, the panel, the MCP
+                server; binaries: hollow-api, hollow-mcp, hollow, hollow-node
   gateway/      live session orchestration (CDP + proxy + supervisor ordering)
   validator/    environment consistency checks + hollow-validator CLI
   spark/        Browser Use Cloud config contract (see docs/adr/2026-09-30-hollow-spark.md)
   e2e/          tests that drive a real Chrome
 apps/
-  HollowApp/    native macOS shell (SwiftUI) over the same HTTP API
+  HollowApp/     native macOS shell (SwiftUI) over the same HTTP API
+  HollowWindows/ native Windows 10/11 client (WPF, .NET 10) over the same HTTP API
+  HollowiOS/     iPhone/iPad companion (SwiftUI); reaches a node over an HTTPS tunnel
+packages/
+  HollowKit/     Swift package HollowApp builds against: API client, models,
+                 security, theme
+tools/
+  stress/        live agent stress-test harness (stub/scripted model)
 ```
 
 ### HollowApp
@@ -59,6 +70,17 @@ open apps/HollowApp/build/Hollow.app
 
 The bundle is **local/ad-hoc only** (`codesign -`). Gatekeeper may still warn
 on first open. There is no App Store, TestFlight, or notarization product path.
+
+### HollowWindows, HollowiOS, HollowKit
+
+`apps/HollowWindows` is a native WPF (.NET 10) client for Windows 10/11, with
+its own build scripts, safety notes and release CI
+([apps/HollowWindows/README.md](apps/HollowWindows/README.md)). `apps/HollowiOS`
+is the iPhone/iPad companion: it pairs with a running node or desktop app using
+scoped `hlw_tok_` tokens (see [The API](#the-api)) and reaches it over an HTTPS
+tunnel while the root `api.token` stays loopback-only.
+`packages/HollowKit` is the Swift package HollowApp builds against — API
+client, models, security and theme code shared out of the app.
 
 ### On-disk layout
 
@@ -100,6 +122,8 @@ just bundle     # ad-hoc Hollow.app (release); `just bundle debug` for smoke
 just e2e        # drive a real Chrome
 just check-all  # both
 just test
+just serve-api  # run the HTTP API on loopback :8787
+just serve-mcp  # run the MCP stdio server
 ```
 
 `just check` deliberately does not include the browser tests. They are
@@ -130,6 +154,63 @@ HOLLOW_DATA_DIR=~/.local/share/hollow just hollow profiles launch <id> --themed
 
 Subcommands: `health`, `profiles list|launch|stop`, `cookies list`. The API must
 already be running (`just serve-api`). Exit status is non-zero on HTTP errors.
+## Headless node (`hollow-node`) & Docker
+
+`crates/api/src/bin/hollow-node.rs` is a standalone headless execution node
+for always-on deployments — a Mac mini, a Linux mini-PC, a NAS container, a
+Windows box or a VPS — implementing `docs/hollow-server-spec.md` §4. It runs
+the same service layer as `hollow-api` (loopback HTTP API, control panel, MCP)
+plus the always-on extras: the schedule ticker, proactive watchers, an Xvfb
+supervisor on Linux (`--display auto`), the HTTPS tunnel, and the
+encrypted-mailbox worker. Four subcommands:
+
+- `hollow-node run` — start the node daemon (the default subcommand).
+- `hollow-node pair` — mint a scoped `hlw_tok_` companion token against the
+  running node and print a scannable QR code and a `hollow://pair` URI.
+- `hollow-node status` — live health, tunnel URL, mailbox status, wake relay,
+  browser binary and display; `--quiet` exits 0/1 for a Docker `HEALTHCHECK`.
+- `hollow-node doctor` — preflight checks: data dir, master key, browser,
+  `/dev/shm`, user namespaces, tunnel binary, Hollow Cloud, UDP broadcast.
+
+Unlike `hollow-api` and `hollow-mcp`, which refuse to start without
+`HOLLOW_DATA_DIR`, the node falls back when it is unset: `--data-dir` wins,
+then `HOLLOW_DATA_DIR`, then per-OS defaults —
+`~/Library/Application Support/HollowNode` on macOS, `%APPDATA%\HollowNode` on
+Windows, `$XDG_DATA_HOME/hollow-node` or `~/.local/share/hollow-node` on Linux
+— with `./hollow-node-data` as the last resort. The Docker image pins
+`HOLLOW_DATA_DIR=/data`, so the container always uses the volume.
+
+### Docker packaging
+
+The repo-root `Dockerfile` builds the node as a two-stage image: a
+`rust:1.89-bookworm` builder compiles `hollow-node` and `hollow-mcp` in
+release mode, and a `debian:bookworm-slim` runtime ships them with Chromium,
+the Liberation and Noto Color Emoji fonts, `ca-certificates`, and `tini` as
+init. The container runs as a non-root `hollow` user (uid/gid 10001), keeps
+all state in the `/data` volume, serves the API on 8787, and declares:
+
+```dockerfile
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+    CMD ["hollow-node", "status", "--data-dir", "/data", "--json"]
+```
+
+`docker-compose.yml` wraps the same image with `restart: unless-stopped`,
+`shm_size: "2gb"` (Chromium renderer crashes without it), a named
+`hollow_node_data` volume, `HOLLOW_NODE_NAME` / `HOLLOW_TUNNEL*` /
+`HOLLOW_COMPANION_HOSTS` environment, and a loopback-only publish
+(`127.0.0.1:8787:8787`) — remote clients are meant to reach the node through
+the HTTPS tunnel with scoped `hlw_tok_` tokens, which is what `hollow-node
+pair` mints:
+
+```sh
+docker build -t hollow-node:latest .
+docker compose up -d
+docker exec -it hollow-node hollow-node pair --name "Alex's iPhone" --scopes full
+```
+
+Pairing prints the QR code + `hollow://pair` URI that HollowiOS scans; the
+phone then reaches the node over the tunnel while the root `api.token` stays
+loopback-only on the node.
 
 ## Engine
 
@@ -161,6 +242,28 @@ the validator reports whether an environment leaks contradictions between its
 claimed identity, OS/GPU, geo, or automation state rather than certifying
 stealth against proprietary anti-bot systems.
 
+Phases 0–8 are the numbered build-out. Work since then shipped without phase
+numbers: agentic automation at team scale (multi-agent team runs with steering,
+fleet batches, playbooks, schedules, budgets), the `hollow-node` headless mode
+with Docker packaging, the HTTPS tunnel and iOS companion pairing, scoped
+`hlw_tok_` tokens, the zero-knowledge Cloud Vault, and the Windows and iOS
+clients. On the HTTP surface these are the `/tasks` controls, `/harnesses`,
+`/agent/*` schedules and budgets, `/batches`, `/vault/*`, `/cloud-sync/*`,
+`/companion/*`, `/tunnel/*` and `/auth/tokens` route families — see
+[The API](#the-api).
+
+## Documentation
+
+| Doc | |
+|---|---|
+| [`docs/USER-GUIDE.md`](docs/USER-GUIDE.md) | using the app |
+| [`docs/CUSTOMER-GUIDE.md`](docs/CUSTOMER-GUIDE.md) | customer setup |
+| [`docs/hollow-server-spec.md`](docs/hollow-server-spec.md) | the node/server contract |
+| [`docs/adr/`](docs/adr/) | threat model and architecture decisions |
+| [`docs/agent-task-recipes.md`](docs/agent-task-recipes.md) | ready-made agent tasks |
+| [`docs/validator-checks.md`](docs/validator-checks.md) | validator check catalog |
+| [`apps/HollowWindows/README.md`](apps/HollowWindows/README.md) | the Windows client |
+
 ## The API
 
 Three front ends sit on one service layer (`crates/api/src/service.rs`). None
@@ -176,7 +279,7 @@ HOLLOW_DATA_DIR=~/.local/share/hollow cargo run -p hollow-api --bin hollow-api
 
 `HOLLOW_API_PORT` overrides the port, which defaults to 8787.
 
-The listener is loopback-only and the bind address is not caller-configurable.
+The listener is loopback-only and the bind address is not caller-configurable. The router registers 134 routes over 132 unique paths; the table below is the phase-5 core, and the family table at the end of this section covers everything added since.
 
 | Method | Path | Auth | |
 |---|---|---|---|
@@ -236,6 +339,41 @@ random 64 hex characters in `<data_root>/api.token`, mode `0600` (or an
 ephemeral in-memory panel session minted via `/panel/bootstrap` →
 `/panel/exchange`). `GET /` serves only the unauthenticated HTML shell and
 never embeds `api.token`; see [Control panel authentication](#control-panel-authentication).
+
+### Route families since phase 5
+
+The table above is the phase-5 core. The router has grown a lot since; grouped
+by family (134 `.route(` registrations over 132 unique paths in total, all
+bearer-authenticated like the rows above):
+
+| Family | Routes |
+|---|---|
+| Vault secrets | `GET POST /vault/secrets` · `GET PUT DELETE /vault/secrets/{id}` |
+| Scoped tokens | `GET POST /auth/tokens` · `DELETE /auth/tokens/{id}` — `hlw_tok_` companion tokens for iOS/tunnel clients |
+| HTTPS tunnel | `GET /tunnel/status` · `POST /tunnel/start` · `POST /tunnel/stop` |
+| Companion | `POST /companion/pair` · `GET /companion/snapshot` · `POST /companion/queue/drain` |
+| Cloud Vault sync | `GET PUT /cloud-sync/config` · `POST /cloud-sync/generate-key` · `POST /cloud-sync/push` · `POST /cloud-sync/pull` · `GET /cloud-sync/leases` · `DELETE /cloud-sync/leases/{profile_id}` |
+| Encrypted mailbox | `POST /cloud-sync/mailbox/enqueue` · `POST /cloud-sync/mailbox/drain` · `GET /cloud-sync/mailbox/receipts/{action_id}` |
+| Gateway sessions | `POST /profiles/{id}/sessions` · `GET /sessions` · `GET DELETE /sessions/{sid}` · `POST /sessions/{sid}/observe` · `POST /sessions/{sid}/act` · `GET /sessions/{sid}/tabs` · `POST /sessions/{sid}/network/watch` · `GET /sessions/{sid}/network/entries` · `POST /sessions/{sid}/record/start` · `POST /sessions/{sid}/record/stop` · `GET /sessions/{sid}/journal` · `POST /sessions/{sid}/rotate-lease` |
+| Playbooks | `GET POST /playbooks` · `GET PUT DELETE /playbooks/{id}` · `POST /playbooks/{id}/promote-heals` · `POST /playbooks/{id}/propose-heal` · `DELETE /playbooks/{id}/heals` · `POST /profiles/{id}/playbooks/record` · `POST /profiles/{id}/playbooks/{pid}/run` |
+| Task controls | all `POST`: `/tasks/{id}/pause` · `/resume` · `/approve` · `/auto-approve` · `/message` · `/nudge` · `/extend` · `/max-steps` · `/takeover` · `/handback` · `/yield` · `/skip` · `/continue` |
+| Task streams | `GET POST /tasks/{id}/events` · `GET POST /agent/events` · `GET /tasks/{id}/prompt` · `GET /tasks/{id}/artifacts/{name}` |
+| Mirrored runs | `POST /agent/overlay-run` · `GET /profiles/{id}/agent-mirror` |
+| Agent telemetry | `GET /agent/activity` · `GET /agent/budget` · `GET /agent/config/health` · `GET /agent/models` · `GET /agent/providers/detect` |
+| Schedules | `GET POST /agent/schedules` · `GET DELETE /agent/schedules/{id}` · `POST PUT /agent/schedules/{id}/active` · `GET /agent/schedules/{id}/runs` |
+| Fleet batches | `GET POST /batches` · `GET /batches/{id}` · `GET /batches/{id}/events` · `POST /batches/{id}/cancel` |
+| Agent harnesses | `POST /harnesses/install` · `GET /harnesses/status` · `GET /harnesses/grok/auth` · `POST /harnesses/grok/login` · `POST /harnesses/grok/logout` |
+| Autofill | `GET POST /autofill/presets` · `GET PUT DELETE /autofill/presets/{id}` · `GET /autofill/approvals` · `GET /autofill/receipts` · `POST /autofill/approvals/request` · `POST /autofill/approvals/{id}/approve` · `POST /autofill/approvals/{id}/reject` |
+| Node | `GET PUT /node/info` · `POST /node/wake` |
+| MCP introspection | `GET /mcp/tools` · `GET /mcp/clients` |
+| Diagnostics | `POST /diagnostics/coherence/evaluate` · `POST /diagnostics/proxy/probe` · `POST /proxies/test` · `POST /proxies/{id}/test` · `GET /proxies/probes` · `POST /cookies/inspect` |
+| Profile extensions | `GET POST /profiles/{id}/coherence` · `POST /profiles/{id}/coherence/fix` · `GET /profiles/{id}/coherence/history` · `POST /profiles/{id}/cookies/purge-waf` · `POST /profiles/{id}/lifecycle` · `POST /profiles/{id}/open-window` · `POST /profiles/{id}/sidepanel-presence` · `GET DELETE /profiles/{id}/trust` · `GET /profiles/{id}/tabs` · `GET /profiles/{id}/viewport/frame` · `POST /profiles/{id}/tasks` |
+
+Two naming notes, because both are easy to misname: there are no `/teams`
+routes — multi-agent coordination lives in the harness coordinator
+(`crates/api/src/harness/`) and reaches HTTP as the task controls, mirrored
+runs, schedules and batches above — and the vault surface is exactly
+`/vault/secrets` plus `/cloud-sync/*`.
 
 ### Control panel
 
@@ -411,7 +549,8 @@ Phase 6 remains diagnostic only — the CLI reports; it does not patch or spoof.
 HOLLOW_DATA_DIR=~/.local/share/hollow cargo run -p hollow-api --bin hollow-mcp
 ```
 
-68 tools, including `list_proxies`, `get_proxy`, `create_proxy`, `update_proxy`,
+82 tools across two servers. The operator server (`mcp/mod.rs`) registers 70,
+including `list_proxies`, `get_proxy`, `create_proxy`, `update_proxy`,
 `delete_proxy`, `list_identities`, `get_identity`, `create_identity`,
 `update_identity`, `delete_identity`, `list_profiles`,
 `get_profile`, `create_profile`, `update_profile`, `delete_profile`,
@@ -419,9 +558,21 @@ HOLLOW_DATA_DIR=~/.local/share/hollow cargo run -p hollow-api --bin hollow-mcp
 `list_running`, `fingerprint_profile`, `list_cookies`, `import_cookies`, `delete_cookie`,
 `clear_cookies`, `export_cookies`, `export_profile`, `inspect_archive`,
 `import_archive`, `run_task`, `list_tasks`, `get_task`, `cancel_task`,
-`get_agent_config`, `set_agent_config`, `test_proxy`, `coherence_profile`,
-`fix_coherence`, `fix_coherence_finding` and `purge_waf_tokens`, plus the vault,
-session, playbook and batch tools.
+`resume_task`, `get_agent_config`, `set_agent_config`, `test_proxy`,
+`profile_coherence_audit`, `profile_coherence_fix`,
+`profile_coherence_history`, `profile_purge_waf_cookies`, `inspect_cookies`
+and `set_profile_lifecycle` — the 43 names above plus 4 vault-secret, 11
+gateway-session, 8 playbook and 4 fleet-batch tools close out the 70 — and the
+tool surface is introspectable over HTTP at `GET /mcp/tools`.
+
+The worker server (`mcp/worker.rs`) is deliberately restricted to the 12 tools
+an unattended worker needs: `open_session`, `get_session`, `session_observe`,
+`session_act`, `session_tabs`, `session_watch_network`,
+`session_read_network`, `list_vault_secrets`, `request_autofill`,
+`replay_trace`, `propose_playbook_heal` and `profile_coherence_audit`. It is
+served with `hollow-mcp --mode=worker --profile-id … --session-id …
+--lease-id …`, scoped to the one profile, session and lease it was started
+for.
 
 ### Agentic automation
 
@@ -467,7 +618,18 @@ registry + background `tokio` task). They continue until the user Cancels/Stops,
 the model finishes or fails, or `hollow-api` itself exits. Closing Profile →
 Agent, switching sidebar tabs, or minimizing HollowApp does **not** cancel a
 run; the UI reattaches by listing `/tasks` and polling again. Tasks do **not**
-survive an API/app quit (no daemon persistence / no mid-run resume).
+survive an API/app quit (no daemon persistence). A task parked at the human
+gate by `pause` resumes with `POST /tasks/{id}/resume` or
+MCP `resume_task`, operator note attached; a quit mid-run is a stop, not a
+resume.
+
+While a run is live it is steerable rather than a black box:
+`message`, `nudge`, `extend` and `max-steps` shape it, `approve` /
+`auto-approve` answer its gate, and `takeover`, `handback`, `yield`, `skip`
+and `continue` move control between operator and model. Steps stream over
+SSE on `GET /tasks/{id}/events`, the full prompt is readable at
+`GET /tasks/{id}/prompt`, and artifacts download from
+`GET /tasks/{id}/artifacts/{name}`.
 
 ## Security notes
 
@@ -509,7 +671,7 @@ detail:
 
 | Source | For | Cost |
 |---|---|---|
-| macOS keychain (`KeychainKeySource`) | **default first** in `hollow-api` / `hollow-mcp` on macOS when the login keychain is unlocked; **seeded on first-run** alongside `master.key` | needs an unlocked login keychain; skipped when unavailable (headless / SSH); seed failure falls back to file-only |
+| macOS keychain (`KeychainKeySource`) | **default first** in `hollow-api` / `hollow-mcp` / `hollow-node` on macOS when the login keychain is unlocked; **seeded on first-run** alongside `master.key` | needs an unlocked login keychain; skipped when unavailable (headless / SSH); seed failure falls back to file-only |
 | `0600` key file | persist target for first-run generation; headless / portable fallback after keychain | weaker against anyone who can already read the data directory |
 | `HOLLOW_MASTER_KEY` | CI, scripted installs; consulted last | read-only; a shell profile outlives the process |
 

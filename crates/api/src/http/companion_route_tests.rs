@@ -539,12 +539,7 @@ async fn http_idempotency_key_replays_once_rejects_reuse_and_isolates_principals
     let body2 = res2.text().await.unwrap();
     assert_eq!(body1, body2);
 
-    let (_, list_body) = get(
-        addr,
-        &[("Authorization", comp_auth.as_str())],
-        "/profiles",
-    )
-    .await;
+    let (_, list_body) = get(addr, &[("Authorization", comp_auth.as_str())], "/profiles").await;
     let profiles: Vec<serde_json::Value> = serde_json::from_str(&list_body).unwrap();
     assert_eq!(profiles.len(), 1);
     assert_eq!(profiles[0]["id"].as_str().unwrap(), prof1_id);
@@ -598,12 +593,10 @@ fn spec_test_1_mailbox_key_derivation_and_golden_vectors() {
     let raw = include_str!("../../../../docs/mailbox-vectors.json");
     let vec: serde_json::Value = serde_json::from_str(raw).unwrap();
 
-    let master = hollow_store::MasterKey::from_hex(vec["master_key_hex"].as_str().unwrap()).unwrap();
+    let master =
+        hollow_store::MasterKey::from_hex(vec["master_key_hex"].as_str().unwrap()).unwrap();
     let mbx_key = hollow_store::derive_mailbox_key(&master);
-    assert_eq!(
-        mbx_key.to_hex(),
-        vec["mailbox_key_hex"].as_str().unwrap()
-    );
+    assert_eq!(mbx_key.to_hex(), vec["mailbox_key_hex"].as_str().unwrap());
 
     let box_ = hollow_store::SecretBox::new(&mbx_key);
 
@@ -611,14 +604,23 @@ fn spec_test_1_mailbox_key_derivation_and_golden_vectors() {
     let msg_ct = vec["message"]["ciphertext"].as_str().unwrap();
     let msg_pt = vec["message"]["plaintext"].as_str().unwrap();
     assert_eq!(box_.open(msg_aad, msg_ct).unwrap(), msg_pt);
-    assert!(box_.open("hollow-mailbox-v1|t_demo|node_mini|ph_7f3a|2", msg_ct).is_err());
-    assert!(box_.open("hollow-mailbox-v1|t_other|node_mini|ph_7f3a|1", msg_ct).is_err());
+    assert!(box_
+        .open("hollow-mailbox-v1|t_demo|node_mini|ph_7f3a|2", msg_ct)
+        .is_err());
+    assert!(box_
+        .open("hollow-mailbox-v1|t_other|node_mini|ph_7f3a|1", msg_ct)
+        .is_err());
 
     let rcpt_aad = vec["receipts"]["aad"].as_str().unwrap();
     let rcpt_ct = vec["receipts"]["ciphertext"].as_str().unwrap();
     let rcpt_pt = vec["receipts"]["plaintext"].as_str().unwrap();
     assert_eq!(box_.open(rcpt_aad, rcpt_ct).unwrap(), rcpt_pt);
-    assert!(box_.open("hollow-mailbox-v1|t_demo|phone|ph_7f3a|other_node|receipts", rcpt_ct).is_err());
+    assert!(box_
+        .open(
+            "hollow-mailbox-v1|t_demo|phone|ph_7f3a|other_node|receipts",
+            rcpt_ct
+        )
+        .is_err());
 }
 
 #[tokio::test]
@@ -731,7 +733,8 @@ async fn spec_test_2_pair_request_scopes_and_mailbox_uri() {
         "passphrase": "spec-test-passphrase-123",
     })
     .to_string();
-    let (st_cfg, cfg_resp) = put_json_req(addr, &root_hdrs, "/cloud-sync/config", &cfg_payload).await;
+    let (st_cfg, cfg_resp) =
+        put_json_req(addr, &root_hdrs, "/cloud-sync/config", &cfg_payload).await;
     assert_eq!(st_cfg, 200, "{cfg_resp}");
 
     let (st_mbx, mbx_body) = post_json(
@@ -756,7 +759,10 @@ async fn spec_test_2_pair_request_scopes_and_mailbox_uri() {
     assert_eq!(mbx_decoded["node"], mbx_json["node_id"]);
     assert_eq!(mbx_decoded["device"], mbx_json["device_id"]);
     assert_eq!(mbx_decoded["key"].as_str().unwrap().len(), 64);
-    assert!(mbx_decoded["endpoint"].as_str().unwrap().starts_with("https://"));
+    assert!(mbx_decoded["endpoint"]
+        .as_str()
+        .unwrap()
+        .starts_with("https://"));
 
     handle.shutdown().await;
 }
@@ -776,15 +782,20 @@ fn spec_test_3_node_json_created_once_adopts_cloud_device_id_and_survives_restar
     )
     .unwrap();
 
-    let meta1 = crate::node::NodeMetadata::load_or_init(dir.path(), crate::node::NodeRole::Headless);
+    let meta1 =
+        crate::node::NodeMetadata::load_or_init(dir.path(), crate::node::NodeRole::Headless);
     assert_eq!(meta1.v, 1);
     assert_eq!(meta1.node_id, "5b0d2c8e-0f6a-4c1e-9d55-3e2a7b1c9f00");
     assert!(meta1.always_on);
     assert!(!meta1.node_id.starts_with("n-"));
 
     // Restart with a completely different tunnel URL -> `node.json` `node_id` is unchanged!
-    std::env::set_var("HOLLOW_TUNNEL_URL", "https://new-quick-url.trycloudflare.com");
-    let meta2 = crate::node::NodeMetadata::load_or_init(dir.path(), crate::node::NodeRole::Headless);
+    std::env::set_var(
+        "HOLLOW_TUNNEL_URL",
+        "https://new-quick-url.trycloudflare.com",
+    );
+    let meta2 =
+        crate::node::NodeMetadata::load_or_init(dir.path(), crate::node::NodeRole::Headless);
     std::env::remove_var("HOLLOW_TUNNEL_URL");
     assert_eq!(meta2.node_id, meta1.node_id);
 }
@@ -803,8 +814,7 @@ fn spec_test_4_worker_start_cursor_matches_pairing_vectors() {
         let expected_start = c["start"].as_i64().unwrap();
         let reads_desc = c["reads"].as_str().unwrap();
 
-        let (start, needs_rewrite) =
-            crate::mailbox_worker::compute_worker_start_cursor(lc, ra);
+        let (start, needs_rewrite) = crate::mailbox_worker::compute_worker_start_cursor(lc, ra);
         assert_eq!(start, expected_start, "case `{label}` start mismatch");
         assert!(
             reads_desc.starts_with(&format!("seq {}", start + 1)),
@@ -851,10 +861,8 @@ impl MailboxTestHarness {
         let auth = Arc::new(crate::auth::Auth::new("test-root-token".into(), 8787));
         let router = super::router(service.clone(), auth, launcher, agents.clone());
 
-        let meta = crate::node::NodeMetadata::load_or_init(
-            dir.path(),
-            crate::node::NodeRole::Headless,
-        );
+        let meta =
+            crate::node::NodeMetadata::load_or_init(dir.path(), crate::node::NodeRole::Headless);
         let node_id = meta.node_id.clone();
 
         let cloud_sync = agents.cloud_sync().clone();
@@ -971,7 +979,8 @@ impl MailboxTestHarness {
             .unwrap()
             .expect("receipts object must exist");
         let env: crate::mailbox_worker::SpecMailboxEnvelope = serde_json::from_slice(&raw).unwrap();
-        let aad = crate::mailbox_worker::receipts_aad(&self.tenant_id, &self.device_id, &self.node_id);
+        let aad =
+            crate::mailbox_worker::receipts_aad(&self.tenant_id, &self.device_id, &self.node_id);
         let pt = self.mbx_box.open(&aad, &env.ciphertext).unwrap();
         serde_json::from_str(&pt).unwrap()
     }
@@ -1077,7 +1086,9 @@ async fn spec_test_6_replay_mapping_stored_2xx_is_duplicate_and_stored_422_is_fa
         .header("Authorization", format!("Bearer {}", h.token_str))
         .header("Content-Type", "application/json")
         .header("Idempotency-Key", "idem_pre_201")
-        .body(axum::body::Body::from(r#"{"name":"Already Created Online"}"#))
+        .body(axum::body::Body::from(
+            r#"{"name":"Already Created Online"}"#,
+        ))
         .unwrap();
     let resp_201 = h.router.clone().oneshot(req_201).await.unwrap();
     assert_eq!(resp_201.status().as_u16(), 201);
@@ -1133,7 +1144,8 @@ async fn spec_test_6_replay_mapping_stored_2xx_is_duplicate_and_stored_422_is_fa
 }
 
 #[tokio::test]
-async fn spec_test_7_manual_retry_same_action_id_with_new_idempotency_key_after_failed_runs_again() {
+async fn spec_test_7_manual_retry_same_action_id_with_new_idempotency_key_after_failed_runs_again()
+{
     let h = MailboxTestHarness::setup("mbx-manual-retry").await;
 
     // seq=1 fails (422 invalid JSON type) -> NOT recorded in `mailbox_done`.
@@ -1225,22 +1237,10 @@ async fn spec_test_8_node_wake_404_when_disabled_and_102_byte_magic_packet_when_
     assert_eq!(off_json["error"], "wake_relay_disabled");
 
     // 3. Enable `wake_relay` via `PUT /node/info` -> `/node/wake` validates MAC & returns 202 `{"sent":true}`!
-    let (st_put, _) = put_json_req(
-        addr,
-        &root_hdrs,
-        "/node/info",
-        r#"{"wake_relay":true}"#,
-    )
-    .await;
+    let (st_put, _) = put_json_req(addr, &root_hdrs, "/node/info", r#"{"wake_relay":true}"#).await;
     assert_eq!(st_put, 200);
 
-    let (st_bad, _) = post_json(
-        addr,
-        &comp_hdrs,
-        "/node/wake",
-        r#"{"mac":"not-a-mac"}"#,
-    )
-    .await;
+    let (st_bad, _) = post_json(addr, &comp_hdrs, "/node/wake", r#"{"mac":"not-a-mac"}"#).await;
     assert_eq!(st_bad, 400);
 
     let (st_ok, ok_body) = post_json(

@@ -129,9 +129,7 @@ pub fn primary_host_work_area() -> HostWorkArea {
             bottom: 0,
         };
         // SAFETY: `SPI_GETWORKAREA` writes four 32-bit integers into `rect`.
-        let ok = unsafe {
-            SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut rect as *mut WinRect, 0)
-        };
+        let ok = unsafe { SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut rect as *mut WinRect, 0) };
         if ok != 0 {
             if let Some(area) = HostWorkArea::new(rect.left, rect.top, rect.right, rect.bottom) {
                 return area;

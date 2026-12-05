@@ -7,7 +7,7 @@ import worker, {
 import { createSqliteD1, tableView } from "./testD1";
 import {
   DEFAULT_PORTAL_CONFIG_ID,
-  LEGACY_SUBSCRIPTION_PRICE_ID as DEFAULT_PRICE_ID,
+  DEFAULT_SUBSCRIPTION_PRICE_ID as DEFAULT_PRICE_ID,
   HOLLOW_PRODUCT_KEY,
   type EmailMessageBuilder,
   handleCheckoutStatus,
@@ -187,12 +187,13 @@ describe("Stripe billing worker integration", () => {
       salesEnabled: true,
       priceId: DEFAULT_PRICE_ID,
       productKey: HOLLOW_PRODUCT_KEY,
-      mode: "payment",
+      mode: "subscription",
       currency: "usd",
-      unitAmount: 1999,
-      interval: null,
-      taxInclusive: true,
+      unitAmount: 999,
+      interval: "month",
+      taxInclusive: false,
       automaticTax: false,
+      portalLoginUrl: null,
       trialDays: 2,
     });
     expect(JSON.stringify(json)).not.toContain("sk_test_");
@@ -207,6 +208,55 @@ describe("Stripe billing worker integration", () => {
       result?: { data?: { json?: { available?: boolean } } };
     };
     expect(trpcJson.result?.data?.json?.available).toBe(true);
+  });
+
+  it("creates a recurring US$9.99/mo subscription Checkout session and gracefully retries if Stripe Tax is inactive", async () => {
+    const { env } = createBillingEnv({ HOLLOW_AUTOMATIC_TAX: "true" });
+    const calls: URLSearchParams[] = [];
+    vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        Response.json(
+          {
+            error: {
+              message:
+                "Stripe Tax has not been activated on your account (automatic_tax[enabled]).",
+            },
+          },
+          { status: 400 }
+        )
+      )
+      .mockImplementationOnce(async (_input, init) => {
+        calls.push(new URLSearchParams(String(init?.body ?? "")));
+        return Response.json({
+          id: "cs_live_sub_active_1",
+          url: "https://checkout.stripe.com/c/pay/cs_live_sub_active_1",
+        });
+      });
+
+    const res = await worker.fetch(
+      new Request("https://hollowbrowser.com/api/billing/checkout", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ customerEmail: "Sub@Example.com" }),
+      }),
+      env,
+      dummyCtx
+    );
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({
+      url: "https://checkout.stripe.com/c/pay/cs_live_sub_active_1",
+      sessionId: "cs_live_sub_active_1",
+    });
+    expect(calls).toHaveLength(1);
+    const form = calls[0];
+    expect(form.get("mode")).toBe("subscription");
+    expect(form.get("line_items[0][price]")).toBe(DEFAULT_PRICE_ID);
+    expect(form.get("line_items[0][quantity]")).toBe("1");
+    expect(form.get("automatic_tax[enabled]")).toBe("false");
+    expect(form.get("customer_email")).toBe("sub@example.com");
+    expect(form.get("subscription_data[metadata][product_key]")).toBe(
+      HOLLOW_PRODUCT_KEY
+    );
   });
 
   it("returns 503 for checkout when STRIPE_SECRET_KEY is not set", async () => {

@@ -158,8 +158,8 @@ pub struct CloudVaultPayload {
     pub workspaces: Vec<StoredTaskWorkspaceRow>,
     pub origin_trust: Vec<ProfileOriginTrustRow>,
     pub schedules: Vec<StoredScheduleRow>,
-    #[serde(default)]
-    pub agent_memories: Vec<hollow_store::StoredAgentMemoryRow>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub agent_memories: Vec<serde_json::Value>,
     pub staged_cookies: Vec<SyncedCookieJar>,
 }
 
@@ -1145,7 +1145,10 @@ impl CloudSyncCoordinator {
             obj.insert("always_on".into(), serde_json::json!(true));
         }
         if let Some(ref wake) = meta.wake {
-            obj.insert("wake".into(), serde_json::to_value(wake).unwrap_or_default());
+            obj.insert(
+                "wake".into(),
+                serde_json::to_value(wake).unwrap_or_default(),
+            );
         }
         Ok(Some(serde_json::Value::Object(obj)))
     }
@@ -1331,9 +1334,8 @@ impl CloudSyncCoordinator {
                     let _ = self.delete_remote_object(&cfg, &msg_key).await;
                     continue;
                 }
-                let parsed = serde_json::from_str::<crate::companion_sync::QueuedActionEnvelope>(
-                    &plaintext,
-                );
+                let parsed =
+                    serde_json::from_str::<crate::companion_sync::QueuedActionEnvelope>(&plaintext);
                 plaintext.zeroize();
                 let Ok(action_env) = parsed else {
                     let _ = self.delete_remote_object(&cfg, &msg_key).await;
@@ -2277,7 +2279,7 @@ mod tests {
     #[tokio::test]
     async fn zero_knowledge_encrypted_mailbox_queues_while_node_asleep_and_drains_with_receipt() {
         let shared_vault =
-             std::env::temp_dir().join(format!("hollow-mbx-vault-{}", uuid::Uuid::new_v4()));
+            std::env::temp_dir().join(format!("hollow-mbx-vault-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&shared_vault).unwrap();
 
         let (svc_sender, root_sender) = make_service(0x33);
@@ -2374,7 +2376,10 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(drained.applied_count, 1);
-        assert!(!msg_file.exists(), "processed mailbox envelope must be deleted");
+        assert!(
+            !msg_file.exists(),
+            "processed mailbox envelope must be deleted"
+        );
 
         let profiles = svc_node.list_profiles().await.unwrap();
         assert_eq!(profiles.len(), 1);

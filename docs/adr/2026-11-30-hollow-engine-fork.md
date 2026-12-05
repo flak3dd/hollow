@@ -1,7 +1,7 @@
 # ADR: Hollow engine fork for engine-level fingerprinting
 
 **Date:** 2026-11-30
-**Status:** Accepted (Phases 0-3 implemented & gated; full Chromium binary soak & Phase 4 rollout pending)
+**Status:** Accepted & Shipped on macOS arm64 (Phases 0–4 complete; Chromium `146.0.7680.31-hollow.1` built, packaged, and E2E-verified)
 
 ## Context
 
@@ -137,4 +137,37 @@ and `just parity-gate`:
 | **Extra-args bypass guard** | `BrowserSettings::validate` and `settings_args` reject `--hollow-fingerprint`, `-hollow-fingerprint`, and uppercase variants via `RESERVED_ARGS`. | **PASS** |
 | **Schema version refusal** | Both Rust (`FingerprintSpec::from_json`, `Engine::vendored` manifest check) and C++ (`ParseFingerprintSpecJson`, `ChromeMainDelegate::BasicStartupComplete`) fail closed on missing or non-`1` `v` / `spec_schema`. | **PASS** |
 | **Missing fork handling** | `Engine::discover_hollow` and `Launcher` return `NoHollowEngine` (`501`) rather than silently launching unmasked on a stock engine. | **PASS** |
-| **Child-process propagation note** | Patch 1 passes only the profile-local file path (`--hollow-fingerprint=<path>`, readable solely by the owning UID before Seatbelt lockdown in `PreSandboxStartup`). Neither raw UA nor identity payload appears in child `argv`. Future hardening (Phase 4+): optionally swap path relay for a `base::ReadOnlySharedMemoryRegion` Mach port so child `argv` does not even carry the profile path. | **DOCUMENTED** |
+| **Child-process propagation** | Patch 1 opens `fingerprint.json` `O_RDONLY \| O_CLOEXEC` in the browser process and shares the read-only POSIX file descriptor (`kHollowFingerprintDescriptor` via `CreateDefaultPosixFilesToMap` + `pread` at offset `0`) to renderer, GPU, and utility helper processes so macOS Seatbelt children initialize `hollow_fingerprint` with zero filesystem syscalls. | **PASS** |
+
+---
+
+## Addendum (2026-12-05): Phase 4 Binary Soak, Seatbelt FD Propagation & Rollout
+
+### 1. macOS arm64 Fork Binary (`146.0.7680.31-hollow.1`) & Patch Series (`0001..0009`)
+
+The full 9-patch Chromium `146.0.7680.31` series in `../hollow-engine/patches/` is compiled, ad-hoc signed, packaged (`dist/146.0.7680.31-hollow.1/hollow-engine-mac-arm64.zip`), and installed under `<dataRoot>/engines/146.0.7680.31-hollow.1`:
+
+- **`0001-spec-load.patch`:** Browser-process `O_RDONLY | O_CLOEXEC` open + strict `v == 1` validation + POSIX `kHollowFingerprintDescriptor` inheritance (`pread` from offset `0`) across macOS Seatbelt helper processes (`chrome_exe_main_mac.cc` initializes Seatbelt before `BasicStartupComplete`).
+- **`0002-ua-and-client-hints.patch`:** Native `User-Agent`, `Sec-CH-UA*` Client Hints (`DeriveUserAgentMetadata` with GREASE brands and `HeadlessChrome` exclusion), and profile `Accept-Language`.
+- **`0003-navigator-hardware.patch`:** Native `NavigatorBase::platform` (covering Reduced-UA desktop, iframes, and workers) + `NavigatorID::platform`, `hardwareConcurrency`, `deviceMemory`, `maxTouchPoints`, `Screen` geometry/colorDepth, `devicePixelRatio`, and `NetworkInformation` (`4g` / RTT).
+- **`0004-locale-timezone-geolocation.patch`:** Native `navigator.languages`, ICU `TimeZoneController`, and `GeolocationProviderImpl`.
+- **`0005-webgl-gpu-info.patch`:** Native `gpu::GPUInfo`, `WEBGL_debug_renderer_info` (`UNMASKED_VENDOR_WEBGL` / `UNMASKED_RENDERER_WEBGL`), `MAX_TEXTURE_SIZE`, and WebGPU `GPUAdapterInfo`.
+- **`0006-seeded-noise-prng.patch` & `0008-canvas-blob-noise.patch`:** Seeded bit-exact noise across `getImageData`, `toDataURL`, `HTMLCanvasElement::toBlob`, `OffscreenCanvas::convertToBlob`, Web Audio `AudioBuffer`, `DOMRect` (`Element` / `Range`), and `MediaDevices::enumerateDevices`.
+- **`0007-gn-build-graph-fix.patch`:** Wires `//components/hollow_fingerprint` into `//chrome:dependencies`.
+- **`0009-fd-seatbelt-and-coherence.patch`:** Default network-context `accept_language` fallback, CSS `MediaValues::CalculateDeviceWidth/Height` alignment, `LocalFrame::DevicePixelRatio` parity, and `FontCache` cross-OS sentinel font isolation (`IsBlockedHostOsFont`).
+
+### 2. Phase 4 Engine Selection Policy
+
+`ProfileEngine` supports three explicit modes across `hollow-core`, `hollow-profile`, `hollow-api`, and `HollowApp`:
+
+- **`Vendored` (`"vendored"`, default):** Automatically prefers an installed `Hollow` engine under `<dataRoot>/engines/` (`OverrideMode::Native`, zero injected scripts) and falls back seamlessly to stock Chrome for Testing / system Chrome (`OverrideMode::Injected`) when Hollow Engine is not installed.
+- **`Hollow` (`"hollow"`):** Strict native lock — fails closed (`501 NoHollowEngine`) rather than launching on a stock engine if the fork is absent.
+- **`Stock` (`"stock"`):** Explicit stock Chrome for Testing / system browser fallback (`Engine::discover_stock`, `OverrideMode::Injected`) even when Hollow Engine is installed.
+
+### 3. Real-Browser Binary Soak (`HOLLOW_E2E_REQUIRE_HOLLOW=1`)
+
+All three real-browser E2E suites in `crates/e2e/tests/browser.rs` pass against the compiled `Hollow Chromium.app` binary:
+
+1. `hollow_engine_conformance_via_validator_with_gateway_idle` — passes `hollow_gateway::verify_native`, all 38 `hollow_validator` checks (`0` findings), and 10/10 coherence gates (`CoherenceBand::Ready`) with the gateway completely idle.
+2. `hollow_engine_vs_vendored_injected_canvas_audio_rects_byte_parity` — confirms byte-for-byte identical hashes across `getImageData`, `toDataURL`, `toBlob`, `OffscreenCanvas.convertToBlob`, Web Audio `AudioBuffer`, `DOMRect`, and `navigator.mediaDevices` between native `Hollow Chromium.app` and injected `Vendored` Chrome.
+3. `hollow_engine_rejects_corrupt_and_wrong_version_spec_at_startup` — confirms immediate non-zero exit with zero bound DevTools ports on corrupt JSON or unsupported `v` (`999`).

@@ -19,7 +19,7 @@ struct TrialStrip: View {
             HStack(spacing: 10) {
                 Image(systemName: "hourglass")
                     .font(.system(.subheadline))
-                    .foregroundStyle(Palette.accent)
+                    .foregroundStyle(Palette.accentInk)
                     .accessibilityHidden(true)
                 Text("Free trial · \(TrialPolicy.remainingLabel(until: expiresAt, now: now()))")
                     .font(Typo.small)

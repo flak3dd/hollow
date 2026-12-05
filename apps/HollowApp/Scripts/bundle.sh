@@ -60,6 +60,36 @@ fi
 install -m 0755 "$API_BIN" "$OUT/Contents/Resources/hollow-api"
 install -m 0755 "$MCP_BIN" "$OUT/Contents/Resources/hollow-mcp"
 install -m 0755 "$NODE_BIN" "$OUT/Contents/Resources/hollow-node"
+
+# Bundle verified Grok Build (`grok` + `hollow-harness.json`) into Contents/Resources
+# when available (or fetch on demand unless HOLLOW_SKIP_GROK_BUNDLE=1).
+DEFAULT_DATA_DIR="${HOLLOW_DATA_DIR:-$HOME/Library/Application Support/Hollow}"
+GROK_SRC="${HOLLOW_GROK_BIN:-}"
+GROK_MANIFEST_SRC=""
+if [[ -z "$GROK_SRC" && -f "$DEFAULT_DATA_DIR/harnesses/current" ]]; then
+	pinned_unit="$(tr -d '\r\n' < "$DEFAULT_DATA_DIR/harnesses/current")"
+	if [[ -n "$pinned_unit" && -x "$DEFAULT_DATA_DIR/harnesses/$pinned_unit/grok" ]]; then
+		GROK_SRC="$DEFAULT_DATA_DIR/harnesses/$pinned_unit/grok"
+		GROK_MANIFEST_SRC="$DEFAULT_DATA_DIR/harnesses/$pinned_unit/hollow-harness.json"
+	fi
+fi
+if [[ -z "$GROK_SRC" && "${HOLLOW_SKIP_GROK_BUNDLE:-0}" != "1" && -x "$ROOT/scripts/fetch-harness.sh" ]]; then
+	echo "==> Fetching pinned Grok Build harness for app bundle"
+	if HOLLOW_DATA_DIR="$DEFAULT_DATA_DIR" "$ROOT/scripts/fetch-harness.sh"; then
+		pinned_unit="$(tr -d '\r\n' < "$DEFAULT_DATA_DIR/harnesses/current")"
+		GROK_SRC="$DEFAULT_DATA_DIR/harnesses/$pinned_unit/grok"
+		GROK_MANIFEST_SRC="$DEFAULT_DATA_DIR/harnesses/$pinned_unit/hollow-harness.json"
+	fi
+fi
+BUNDLED_GROK=0
+if [[ -n "$GROK_SRC" && -x "$GROK_SRC" ]]; then
+	install -m 0755 "$GROK_SRC" "$OUT/Contents/Resources/grok"
+	if [[ -n "$GROK_MANIFEST_SRC" && -f "$GROK_MANIFEST_SRC" ]]; then
+		cp "$GROK_MANIFEST_SRC" "$OUT/Contents/Resources/hollow-harness.json"
+	fi
+	BUNDLED_GROK=1
+	echo "    bundled Grok Build harness ($GROK_SRC)"
+fi
 printf 'APPL????' > "$OUT/Contents/PkgInfo"
 
 # Entitlements are read from the source tree and deliberately *not* copied into
@@ -106,9 +136,30 @@ sign_launcher() {
 	fi
 }
 
+sign_bundled_grok() {
+	if (( BUNDLED_GROK == 1 )); then
+		sign_helper "dev.hollow.app.grok" "$OUT/Contents/Resources/grok"
+		if [[ -f "$OUT/Contents/Resources/hollow-harness.json" ]]; then
+			local grok_sha
+			grok_sha="$(shasum -a 256 "$OUT/Contents/Resources/grok" | awk '{print $1}')"
+			python3 - "$OUT/Contents/Resources/hollow-harness.json" "$grok_sha" <<'PY'
+import json, sys
+p, sha = sys.argv[1], sys.argv[2]
+with open(p, "r", encoding="utf-8") as f:
+    d = json.load(f)
+d["sha256"] = sha
+with open(p, "w", encoding="utf-8") as f:
+    json.dump(d, f, indent=2)
+    f.write("\n")
+PY
+		fi
+	fi
+}
+
 if ! (sign_helper "dev.hollow.app.api" "$OUT/Contents/Resources/hollow-api" 2>>"$SIGN_ERR" \
 	&& sign_helper "dev.hollow.app.mcp" "$OUT/Contents/Resources/hollow-mcp" 2>>"$SIGN_ERR" \
 	&& sign_helper "dev.hollow.app.node" "$OUT/Contents/Resources/hollow-node" 2>>"$SIGN_ERR" \
+	&& sign_bundled_grok 2>>"$SIGN_ERR" \
 	&& sign_launcher "$OUT/Contents/MacOS/Hollow" 2>>"$SIGN_ERR" \
 	&& sign_launcher "$OUT" 2>>"$SIGN_ERR"); then
 	echo "error: codesign failed for identity '${SIGN_IDENTITY}':" >&2

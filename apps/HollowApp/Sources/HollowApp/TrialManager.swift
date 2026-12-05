@@ -15,7 +15,6 @@
 import CryptoKit
 import Foundation
 import IOKit
-import Security
 
 struct TrialRecord: Codable, Equatable, Sendable {
     var startedAt: Date
@@ -164,56 +163,77 @@ enum DeviceIdentity {
     }
 }
 
-/// Trial copy in macOS Keychain. Not secret, but Keychain outlives the app's
-/// data folder, which is the point.
+/// Hardware-bound AES-256-GCM backup copy outside `<dataRoot>` (`~/Library/Preferences/dev.hollow.app.trial.sealed`).
+/// Outlives deleting the app's data folder without calling legacy macOS `SecItem`
+/// (`login.keychain-db`), so `securityd` never prompts on periodic refreshes or rebuilds.
 enum TrialKeychain {
-    private static let service = "dev.hollow.app.trial"
-    private static let recordAccount = "trial-record"
-    private static let deviceAccount = "fallback-device-id"
+    private static let hkdfSalt = Data("dev.hollow.app.trial.v2".utf8)
+
+    private static var storeDirectory: URL {
+        let lib = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first
+            ?? URL(filePath: NSHomeDirectory()).appending(path: "Library")
+        return lib.appending(path: "Preferences")
+    }
+
+    private static func fileURL(account: String) -> URL {
+        storeDirectory.appending(path: "dev.hollow.app.\(account).sealed")
+    }
+
+    private static func deriveKey(account: String) -> SymmetricKey {
+        let hw = DeviceIdentity.platformUUID() ?? "hollow-local-mac-fallback"
+        let ikm = SymmetricKey(data: Data("hollow-trial-ikm-v2:\(hw)".utf8))
+        return HKDF<SHA256>.deriveKey(
+            inputKeyMaterial: ikm,
+            salt: hkdfSalt,
+            info: Data(account.utf8),
+            outputByteCount: 32
+        )
+    }
 
     static func load() -> TrialRecord? {
-        guard let data = read(account: recordAccount) else { return nil }
+        guard let data = read(account: "trial-record") else { return nil }
         return TrialPersistence.decode(data)
     }
 
     static func save(_ record: TrialRecord) {
         guard let data = TrialPersistence.encode(record) else { return }
-        write(data, account: recordAccount)
+        write(data, account: "trial-record")
     }
 
     static func loadFallbackDeviceId() -> String? {
-        read(account: deviceAccount).flatMap { String(data: $0, encoding: .utf8) }
+        read(account: "fallback-device-id").flatMap { String(data: $0, encoding: .utf8) }
     }
 
     static func saveFallbackDeviceId(_ id: String) {
-        write(Data(id.utf8), account: deviceAccount)
+        write(Data(id.utf8), account: "fallback-device-id")
     }
 
     private static func read(account: String) -> Data? {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne,
-        ]
-        var result: AnyObject?
-        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess else { return nil }
-        return result as? Data
+        let url = fileURL(account: account)
+        guard let combined = try? Data(contentsOf: url), !combined.isEmpty,
+              let box = try? AES.GCM.SealedBox(combined: combined),
+              let plain = try? AES.GCM.open(
+                box,
+                using: deriveKey(account: account),
+                authenticating: Data(account.utf8)
+              ) else {
+            return nil
+        }
+        return plain
     }
 
     private static func write(_ data: Data, account: String) {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-        ]
-        let attributes: [String: Any] = [kSecValueData as String: data]
-        if SecItemUpdate(query as CFDictionary, attributes as CFDictionary) == errSecSuccess { return }
-        var add = query
-        add[kSecValueData as String] = data
-        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        SecItemAdd(add as CFDictionary, nil)
+        guard let box = try? AES.GCM.seal(
+            data,
+            using: deriveKey(account: account),
+            authenticating: Data(account.utf8)
+        ), let combined = box.combined else {
+            return
+        }
+        try? FileManager.default.createDirectory(at: storeDirectory, withIntermediateDirectories: true)
+        let url = fileURL(account: account)
+        try? combined.write(to: url, options: .atomic)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
     }
 }
 

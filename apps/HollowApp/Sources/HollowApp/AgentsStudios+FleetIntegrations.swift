@@ -95,7 +95,7 @@ extension AgentsView {
                             .foregroundStyle(Palette.text)
                         Text(MCPConnectionStatus.label(seen, now: now))
                             .font(Typo.small)
-                            .foregroundStyle(seen.connected ? Palette.live : Palette.textDim)
+                            .foregroundStyle(seen.connected ? Palette.liveInk : Palette.textDim)
                     }
                     .accessibilityElement(children: .combine)
                 }
@@ -170,7 +170,7 @@ extension AgentsView {
                             HStack {
                                 Label("Copy your new access key now — it is shown only once", systemImage: "key.horizontal.fill")
                                     .font(Typo.small.weight(.semibold))
-                                    .foregroundStyle(Palette.live)
+                                    .foregroundStyle(Palette.liveInk)
                                 Spacer()
                                 Button("Copy Key") {
                                     NSPasteboard.general.clearContents()
@@ -310,7 +310,7 @@ extension AgentsView {
                                 HStack(spacing: 6) {
                                     Text(tool)
                                         .font(Typo.monoSmall)
-                                        .foregroundStyle(Palette.accent)
+                                        .foregroundStyle(Palette.accentInk)
                                         .lineLimit(1)
                                     Text(desc)
                                         .font(Typo.monoSmall)

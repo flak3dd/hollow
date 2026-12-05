@@ -158,7 +158,7 @@ struct ArchivesView: View {
                             } else if inspectFailed {
                                 Text("Inspection failed. Check the error message and choose another file or try again.")
                                     .font(Typo.small)
-                                    .foregroundStyle(Palette.failed)
+                                    .foregroundStyle(Palette.failedInk)
                                     .fixedSize(horizontal: false, vertical: true)
                             } else if let inspectResult, let inspectPath {
                                 VStack(alignment: .leading, spacing: 8) {

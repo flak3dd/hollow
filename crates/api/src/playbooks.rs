@@ -19,7 +19,8 @@ use hollow_store::{now_rfc3339, PendingSelectorHeal, StoredPlaybookRow};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::agent::{AgentRunner, TaskSpec, TaskState};
+use crate::agent::{TaskSpec, TaskState};
+use crate::harness::{prepare_profile_workspace, HarnessCoordinator};
 use crate::launch::Launcher;
 use crate::proofs::{evaluate_proofs_live, ClosureTier, ProofResult, ProofSpec};
 use crate::service::{ApiError, Service};
@@ -424,7 +425,7 @@ pub fn compile_recorded_playbook(
 pub async fn execute_playbook(
     service: &Arc<Service>,
     launcher: &Arc<Launcher>,
-    agents: &Arc<AgentRunner>,
+    harness: &Arc<HarnessCoordinator>,
     profile_id: ProfileId,
     playbook_id: &str,
     req: RunPlaybookRequest,
@@ -433,6 +434,7 @@ pub async fn execute_playbook(
     let bound_params =
         bind_parameters(&playbook.parameters, &req.params).map_err(ApiError::BadRequest)?;
     let profile = service.get_profile(&profile_id).await?;
+    let _ = export_playbook_readonly_skill(harness.data_root(), profile_id, &playbook);
 
     let port = match launcher.debug_port(&profile_id).await {
         Some(p) => p,
@@ -454,7 +456,7 @@ pub async fn execute_playbook(
         }
     };
 
-    let target = crate::agent::attach_active_with_backoff(port)
+    let target = attach_playbook_page_with_backoff(port)
         .await
         .map_err(|e| ApiError::Internal(format!("attach failed: {e}")))?;
     let client = CdpClient::connect(&target.ws_url)
@@ -475,7 +477,7 @@ pub async fn execute_playbook(
         let step_res = execute_one_step(
             service,
             launcher,
-            Some(agents),
+            Some(harness),
             &client,
             profile_id,
             &playbook,
@@ -612,7 +614,7 @@ pub async fn execute_playbook_inline_on_client(
 async fn execute_one_step(
     service: &Arc<Service>,
     launcher: &Arc<Launcher>,
-    agents: Option<&Arc<AgentRunner>>,
+    harness: Option<&Arc<HarnessCoordinator>>,
     client: &CdpClient,
     profile_id: ProfileId,
     playbook: &PlaybookView,
@@ -856,16 +858,17 @@ async fn execute_one_step(
             max_steps,
             output_key,
         } => {
-            let Some(agents) = agents else {
+            let Some(harness) = harness else {
                 return Err((
                     "agent_step".into(),
                     "nested agent_step inside invoke_playbook is refused to prevent recursion"
                         .into(),
                 ));
             };
+            let _ = export_playbook_readonly_skill(harness.data_root(), profile_id, playbook);
             let interpolated_goal = interpolate_params(goal, params);
             let bounded_steps = max_steps.unwrap_or(5).clamp(1, 12);
-            let view = agents
+            let view = harness
                 .start(
                     profile_id,
                     TaskSpec {
@@ -883,7 +886,7 @@ async fn execute_one_step(
             let deadline = std::time::Instant::now() + Duration::from_secs(180);
             while latest.state.is_live() && std::time::Instant::now() < deadline {
                 tokio::time::sleep(Duration::from_millis(250)).await;
-                if let Ok(next) = agents.get(&latest.id).await {
+                if let Ok(next) = harness.get(&latest.id).await {
                     latest = next;
                 } else {
                     break;
@@ -1075,6 +1078,116 @@ pub fn pick_best_heal_candidate<'a>(
         .map(|(_, e)| e)
 }
 
+async fn attach_playbook_page_with_backoff(
+    port: u16,
+) -> Result<hollow_cdp::PageTarget, hollow_cdp::CdpError> {
+    let deadline = Duration::from_secs(20);
+    let started = std::time::Instant::now();
+    let mut delay = Duration::from_millis(250);
+    loop {
+        let remaining = deadline.saturating_sub(started.elapsed());
+        let attempt = remaining
+            .min(Duration::from_secs(10))
+            .max(Duration::from_secs(1));
+        match hollow_cdp::attach_first_page(port, attempt).await {
+            Ok(t) => return Ok(t),
+            Err(e) if started.elapsed() + delay < deadline => {
+                let _ = e;
+                tokio::time::sleep(delay).await;
+                delay = (delay * 2).min(Duration::from_secs(2));
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// Exports a playbook into a **read-only (`0444`)** `SKILL.md` file inside
+/// `profiles/<profile_id>/grok_workspace/skills/<slug>/SKILL.md` so Grok Build
+/// can read the playbook procedure while being unable to self-mutate `SKILL.md`
+/// on disk (all selector repairs flow into `pending_heals` via `propose_playbook_heal`).
+pub fn export_playbook_readonly_skill(
+    data_root: &std::path::Path,
+    profile_id: ProfileId,
+    playbook: &PlaybookView,
+) -> std::io::Result<std::path::PathBuf> {
+    let ws = prepare_profile_workspace(data_root, profile_id)
+        .map_err(|e| std::io::Error::other(e.to_string()))?;
+    let slug: String = playbook
+        .name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect::<String>()
+        .trim_matches('-')
+        .to_string();
+    let folder = if slug.is_empty() {
+        playbook.id.clone()
+    } else {
+        format!("{slug}-{}", &playbook.id[..playbook.id.len().min(8)])
+    };
+    let skill_dir = ws.skills_dir.join(folder);
+    std::fs::create_dir_all(&skill_dir)?;
+    let skill_md = skill_dir.join("SKILL.md");
+
+    // Temporarily unlink any prior 0444 copy owned by Hollow before writing fresh content.
+    if skill_md.exists() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&skill_md, std::fs::Permissions::from_mode(0o600));
+        }
+        let _ = std::fs::remove_file(&skill_md);
+    }
+
+    let step_lines = playbook
+        .steps
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            format!(
+                "{}. `{}`",
+                i + 1,
+                serde_json::to_string(s).unwrap_or_default()
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    let body = format!(
+        "---\n\
+         name: {}\n\
+         description: {}\n\
+         ---\n\n\
+         # Playbook `{}` (`{}`)\n\n\
+         > Read-only (`0444`) skill mounted by Hollow. Do NOT attempt to edit this file.\n\
+         > Submit any broken-selector repairs exclusively via the `propose_playbook_heal` MCP tool.\n\n\
+         ## Compiled Steps\n\
+         {}\n",
+        playbook.name.replace('\n', " "),
+        if playbook.description.trim().is_empty() {
+            "Compiled Hollow browser playbook".to_string()
+        } else {
+            playbook.description.replace('\n', " ")
+        },
+        playbook.name,
+        playbook.id,
+        step_lines,
+    );
+
+    std::fs::write(&skill_md, body)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&skill_md, std::fs::Permissions::from_mode(0o444))?;
+    }
+    Ok(skill_md)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1204,5 +1317,47 @@ mod tests {
                 value: "{{secret:site.password}}".into(),
             }
         );
+    }
+
+    #[test]
+    fn readonly_skill_export_writes_0444_skill_md_inside_profile_workspace() {
+        let dir = std::env::temp_dir().join(format!("hollow-pb-skill-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pid = ProfileId::new();
+        let pb = PlaybookView {
+            id: "pb_invoice_01".into(),
+            name: "Download Invoice".into(),
+            description: "Fetches monthly statement".into(),
+            version: 1,
+            parameters: Vec::new(),
+            steps: vec![PlaybookStep::Click {
+                locator: "button:Download PDF".into(),
+            }],
+            proofs: Vec::new(),
+            on_locator_miss: LocatorMissPolicy::QuarantineHeal,
+            pending_heals: Vec::new(),
+            created_at: "2026-12-05T00:00:00Z".into(),
+            updated_at: "2026-12-05T00:00:00Z".into(),
+        };
+
+        let skill_path = export_playbook_readonly_skill(&dir, pid, &pb).unwrap();
+        assert!(skill_path.is_file());
+        let text = std::fs::read_to_string(&skill_path).unwrap();
+        assert!(text.contains("propose_playbook_heal"));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&skill_path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o444, "SKILL.md must be mounted read-only (0444)");
+            assert!(
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .open(&skill_path)
+                    .is_err(),
+                "0444 SKILL.md must reject direct write attempts"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

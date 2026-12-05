@@ -158,7 +158,7 @@ struct QuickConnectModelSheet: View {
             HStack(spacing: 12) {
                 Image(systemName: "bolt.horizontal.circle.fill")
                     .font(.system(size: 20, weight: .semibold))
-                    .foregroundStyle(Palette.accent)
+                    .foregroundStyle(Palette.accentInk)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Connect a Model Endpoint")
                         .font(Typo.title)
@@ -184,7 +184,7 @@ struct QuickConnectModelSheet: View {
                                 HStack(spacing: 6) {
                                     Image(systemName: preset.icon)
                                         .font(.system(size: 11, weight: .semibold))
-                                        .foregroundStyle(selected ? Palette.accent : Palette.textDim)
+                                        .foregroundStyle(selected ? Palette.accentInk : Palette.textDim)
                                     Text(preset.title)
                                         .font(Typo.small.weight(.semibold))
                                         .foregroundStyle(Palette.text)
@@ -257,10 +257,10 @@ struct QuickConnectModelSheet: View {
             if let probeFeedback {
                 HStack(spacing: 8) {
                     Image(systemName: probeSucceeded ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                        .foregroundStyle(probeSucceeded ? Palette.live : Palette.starting)
+                        .foregroundStyle(probeSucceeded ? Palette.liveInk : Palette.startingInk)
                     Text(probeFeedback)
                         .font(Typo.monoSmall)
-                        .foregroundStyle(probeSucceeded ? Palette.live : Palette.text)
+                        .foregroundStyle(probeSucceeded ? Palette.liveInk : Palette.text)
                         .lineLimit(3)
                     Spacer()
                 }
@@ -402,7 +402,7 @@ struct TaskReplaySheet: View {
             HStack(alignment: .center, spacing: 12) {
                 Image(systemName: "play.rectangle.on.rectangle.fill")
                     .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(Palette.accent)
+                    .foregroundStyle(Palette.accentInk)
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 8) {
                         Text("Step Replay · \(profileName)")
@@ -523,7 +523,7 @@ struct TaskReplaySheet: View {
                                             .padding(.horizontal, 8)
                                             .padding(.vertical, 4)
                                             .background(selected ? Palette.accent.opacity(0.22) : Palette.inset)
-                                            .foregroundStyle(selected ? Palette.accent : Palette.textDim)
+                                            .foregroundStyle(selected ? Palette.accentInk : Palette.textDim)
                                             .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
                                     }
                                     .buttonStyle(.plain)
@@ -566,11 +566,11 @@ struct TaskReplaySheet: View {
                                     VStack(alignment: .leading, spacing: 4) {
                                         Text("STAGED GHOST-DIFF FIELDS")
                                             .font(Typo.monoSmall)
-                                            .foregroundStyle(Palette.live)
+                                            .foregroundStyle(Palette.liveInk)
                                         ForEach(Array(fields.enumerated()), id: \.offset) { _, f in
                                             Text("✦ \(f.label ?? f.reference) [\(f.reference)] ← “\(f.value)”")
                                                 .font(Typo.monoSmall)
-                                                .foregroundStyle(Palette.live)
+                                                .foregroundStyle(Palette.liveInk)
                                         }
                                     }
                                 }

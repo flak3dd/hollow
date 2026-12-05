@@ -17,24 +17,24 @@ nonisolated private func adaptive(_ dark: UIColor, _ light: UIColor) -> Color {
 }
 
 enum Palette {
-    static let base = adaptive(hex(0x171C28), hex(0xF1F5F9))
-    static let surface = adaptive(hex(0x1E2534), hex(0xE7ECF4))
-    static let raised = adaptive(hex(0x273042), hex(0xFFFFFF))
-    static let elevated = adaptive(hex(0x313C52), hex(0xEEF2F9))
-    static let inset = adaptive(hex(0x1A202D), hex(0xF4F7FB))
-    static let deep = adaptive(hex(0x0B0E19), hex(0xE2E8F0))
+    static let base = adaptive(hex(0x21283A), hex(0xF1F4F9))
+    static let surface = adaptive(hex(0x283147), hex(0xE6EBF3))
+    static let raised = adaptive(hex(0x323D57), hex(0xFBFCFE))
+    static let elevated = adaptive(hex(0x3F4D6D), hex(0xD2DAE9))
+    static let inset = adaptive(hex(0x191F2E), hex(0xDAE0EC))
+    static let deep = adaptive(hex(0x181D2C), hex(0xDFE5EF))
 
-    static let text = adaptive(hex(0xF6F8FC), hex(0x141A27))
-    static let textSecondary = adaptive(hex(0xC3CFE1), hex(0x46556C))
-    static let textTertiary = adaptive(hex(0xAAB6C9), hex(0x55647B))
+    static let text = adaptive(hex(0xF8FAFF), hex(0x141A27))
+    static let textSecondary = adaptive(hex(0xD2DCF0), hex(0x46556C))
+    static let textTertiary = adaptive(hex(0xBAC7DE), hex(0x4A5668))
 
-    static let accent = adaptive(hex(0x7496FF), hex(0x335DCC))
+    static let accent = adaptive(hex(0x82A2FF), hex(0x3866E3))
     static let live = adaptive(hex(0x33DD9D), hex(0x10A26D))
     static let starting = adaptive(hex(0xFDC437), hex(0xD5880A))
     static let failed = adaptive(hex(0xFC6F6F), hex(0xD83737))
 
-    static let stroke = adaptive(UIColor.white.withAlphaComponent(0.11), UIColor.black.withAlphaComponent(0.10))
-    static let strokeStrong = adaptive(UIColor.white.withAlphaComponent(0.20), UIColor.black.withAlphaComponent(0.18))
+    static let stroke = adaptive(UIColor.white.withAlphaComponent(0.14), UIColor(red: 0.07, green: 0.11, blue: 0.20, alpha: 0.15))
+    static let strokeStrong = adaptive(UIColor.white.withAlphaComponent(0.24), UIColor(red: 0.07, green: 0.11, blue: 0.20, alpha: 0.25))
 
     /// Ink that reads on top of a filled tint.
     static func ink(on scheme: ColorScheme) -> Color {

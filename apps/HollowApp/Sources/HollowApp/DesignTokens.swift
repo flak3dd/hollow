@@ -21,23 +21,23 @@ enum DesignTokens {
     }
 
     enum Color {
-        static let bgBase = Pair(dark: RGBA(0.090, 0.110, 0.157, 1.000), light: RGBA(0.945, 0.961, 0.976, 1.000))
-        static let bgSurface = Pair(dark: RGBA(0.118, 0.145, 0.204, 1.000), light: RGBA(0.906, 0.925, 0.957, 1.000))
-        static let bgRaised = Pair(dark: RGBA(0.153, 0.188, 0.259, 1.000), light: RGBA(1.000, 1.000, 1.000, 1.000))
-        static let bgElevated = Pair(dark: RGBA(0.192, 0.235, 0.322, 1.000), light: RGBA(0.933, 0.949, 0.976, 1.000))
-        static let bgInset = Pair(dark: RGBA(0.102, 0.125, 0.176, 1.000), light: RGBA(0.957, 0.969, 0.984, 1.000))
-        static let bgDeep = Pair(dark: RGBA(0.043, 0.055, 0.098, 1.000), light: RGBA(0.886, 0.910, 0.941, 1.000))
-        static let bgDeepRaised = Pair(dark: RGBA(0.055, 0.075, 0.125, 1.000), light: RGBA(0.918, 0.937, 0.961, 1.000))
-        static let textPrimary = Pair(dark: RGBA(0.965, 0.973, 0.988, 1.000), light: RGBA(0.078, 0.102, 0.153, 1.000))
-        static let textSecondary = Pair(dark: RGBA(0.765, 0.812, 0.882, 1.000), light: RGBA(0.275, 0.333, 0.424, 1.000))
-        static let textTertiary = Pair(dark: RGBA(0.667, 0.714, 0.788, 1.000), light: RGBA(0.333, 0.392, 0.482, 1.000))
-        static let accent = Pair(dark: RGBA(0.455, 0.588, 1.000, 1.000), light: RGBA(0.200, 0.365, 0.800, 1.000))
+        static let bgBase = Pair(dark: RGBA(0.129, 0.157, 0.227, 1.000), light: RGBA(0.945, 0.957, 0.976, 1.000))
+        static let bgSurface = Pair(dark: RGBA(0.157, 0.192, 0.278, 1.000), light: RGBA(0.902, 0.922, 0.953, 1.000))
+        static let bgRaised = Pair(dark: RGBA(0.196, 0.239, 0.341, 1.000), light: RGBA(0.984, 0.988, 0.996, 1.000))
+        static let bgElevated = Pair(dark: RGBA(0.247, 0.302, 0.427, 1.000), light: RGBA(0.824, 0.855, 0.914, 1.000))
+        static let bgInset = Pair(dark: RGBA(0.098, 0.122, 0.180, 1.000), light: RGBA(0.855, 0.878, 0.925, 1.000))
+        static let bgDeep = Pair(dark: RGBA(0.094, 0.114, 0.173, 1.000), light: RGBA(0.875, 0.898, 0.937, 1.000))
+        static let bgDeepRaised = Pair(dark: RGBA(0.122, 0.149, 0.220, 1.000), light: RGBA(0.910, 0.929, 0.961, 1.000))
+        static let textPrimary = Pair(dark: RGBA(0.973, 0.980, 1.000, 1.000), light: RGBA(0.078, 0.102, 0.153, 1.000))
+        static let textSecondary = Pair(dark: RGBA(0.824, 0.863, 0.941, 1.000), light: RGBA(0.275, 0.333, 0.424, 1.000))
+        static let textTertiary = Pair(dark: RGBA(0.729, 0.780, 0.871, 1.000), light: RGBA(0.290, 0.337, 0.408, 1.000))
+        static let accent = Pair(dark: RGBA(0.510, 0.635, 1.000, 1.000), light: RGBA(0.220, 0.400, 0.890, 1.000))
         static let statusLive = Pair(dark: RGBA(0.200, 0.867, 0.616, 1.000), light: RGBA(0.063, 0.635, 0.427, 1.000))
         static let statusStarting = Pair(dark: RGBA(0.992, 0.769, 0.216, 1.000), light: RGBA(0.835, 0.533, 0.039, 1.000))
         static let statusFailed = Pair(dark: RGBA(0.988, 0.435, 0.435, 1.000), light: RGBA(0.847, 0.216, 0.216, 1.000))
-        static let statusStopped = Pair(dark: RGBA(0.667, 0.714, 0.788, 1.000), light: RGBA(0.333, 0.392, 0.482, 1.000))
-        static let stroke = Pair(dark: RGBA(1.000, 1.000, 1.000, 0.110), light: RGBA(0.078, 0.122, 0.200, 0.110))
-        static let strokeStrong = Pair(dark: RGBA(1.000, 1.000, 1.000, 0.200), light: RGBA(0.078, 0.122, 0.200, 0.200))
+        static let statusStopped = Pair(dark: RGBA(0.729, 0.780, 0.871, 1.000), light: RGBA(0.290, 0.337, 0.408, 1.000))
+        static let stroke = Pair(dark: RGBA(1.000, 1.000, 1.000, 0.141), light: RGBA(0.071, 0.110, 0.200, 0.149))
+        static let strokeStrong = Pair(dark: RGBA(1.000, 1.000, 1.000, 0.239), light: RGBA(0.071, 0.110, 0.200, 0.251))
     }
 
     enum Space {

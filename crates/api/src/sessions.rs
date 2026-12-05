@@ -6,7 +6,7 @@
 //! multi-tab target switching, scoped network capture, and interactive playbook
 //! recording — without raw CDP port scraping or nested LLM overhead.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -31,6 +31,32 @@ pub const DEFAULT_SESSION_BUDGET: u32 = 250;
 pub const MAX_SESSION_BUDGET: u32 = 5_000;
 pub const DEFAULT_SESSION_LEASE_SECS: u64 = 900; // 15 minutes (Decision A3)
 pub const MAX_SESSION_LEASE_SECS: u64 = 14_400;
+pub const MAX_ACTION_JOURNAL_ENTRIES: usize = 100;
+const ATTACH_DEADLINE: Duration = Duration::from_secs(20);
+
+/// Risk tier recorded in a session's [`ActionJournalEntry`] to govern mid-flight failover.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema, Default,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionRiskClass {
+    #[default]
+    ReadSilent,
+    LocalReversible,
+    HighStakesCommit,
+}
+
+/// Append-only record of a completed imperative action inside a [`SessionHub`] session.
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct ActionJournalEntry {
+    pub step_seq: u64,
+    pub timestamp: String,
+    pub action: String,
+    pub summary: String,
+    pub risk_class: SessionRiskClass,
+    pub url_after: String,
+    pub secret_tainted: bool,
+}
 
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema,
@@ -105,6 +131,12 @@ pub struct SessionView {
     /// Which layer applied this session's fingerprint (`"engine"`, `"cdp"`, or `"none"`).
     #[serde(default)]
     pub fingerprint_applied_by: hollow_core::FingerprintAppliedBy,
+    /// Rotatable writer lease token; worker harnesses must present the current lease.
+    #[serde(default)]
+    pub lease_id: String,
+    /// Count of recorded entries in this session's [`ActionJournalEntry`] log.
+    #[serde(default)]
+    pub journal_entries: usize,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema)]
@@ -126,6 +158,10 @@ pub struct SessionObserveRequest {
     /// When set to a previous `snapshot_id`, also computes `added_or_changed_elements`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub diff_from: Option<String>,
+    /// When true and the active URL matches the previous observation in this session,
+    /// replaces unchanged elements/text with a compact delta to conserve MCP context tokens.
+    #[serde(default)]
+    pub compact_delta: bool,
 }
 
 fn default_true() -> bool {
@@ -308,6 +344,8 @@ pub enum SessionError {
     StaleSnapshot { expected: String, got: String },
     #[error("action budget exhausted ({0} total actions spent)")]
     BudgetExhausted(u32),
+    #[error("session lease {0:?} has been revoked or rotated")]
+    LeaseRevoked(String),
     #[error("policy violation: {0}")]
     PolicyViolation(String),
     #[error("browser failure: {0}")]
@@ -343,6 +381,9 @@ struct SessionState {
     recording: bool,
     recorded_steps: Vec<PlaybookStep>,
     recorded_params: Vec<PlaybookParameter>,
+    lease_id: String,
+    step_seq: u64,
+    journal: VecDeque<ActionJournalEntry>,
     last_touched: Instant,
 }
 
@@ -350,6 +391,8 @@ pub struct SessionHub {
     launcher: Arc<Launcher>,
     service: Arc<Service>,
     sessions: Mutex<HashMap<String, Arc<LiveSession>>>,
+    #[cfg(test)]
+    test_journals: Mutex<HashMap<String, (String, Vec<ActionJournalEntry>)>>,
 }
 
 impl SessionHub {
@@ -358,7 +401,31 @@ impl SessionHub {
             launcher,
             service,
             sessions: Mutex::new(HashMap::new()),
+            #[cfg(test)]
+            test_journals: Mutex::new(HashMap::new()),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn seed_test_session(
+        &self,
+        session_id: impl Into<String>,
+        lease_id: impl Into<String>,
+        entries: Vec<ActionJournalEntry>,
+    ) {
+        self.test_journals
+            .lock()
+            .await
+            .insert(session_id.into(), (lease_id.into(), entries));
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn current_test_lease(&self, session_id: &str) -> Option<String> {
+        self.test_journals
+            .lock()
+            .await
+            .get(session_id)
+            .map(|(l, _)| l.clone())
     }
 
     /// Reaps expired session leases according to each session's [`SessionExpirePolicy`].
@@ -457,7 +524,7 @@ impl SessionHub {
             }
         };
 
-        let target = crate::agent::attach_with_backoff(port)
+        let target = attach_page_with_backoff(port)
             .await
             .map_err(|e| SessionError::Browser(e.to_string()))?;
         let client = CdpClient::connect(&target.ws_url)
@@ -513,6 +580,9 @@ impl SessionHub {
                 recording: false,
                 recorded_steps: Vec::new(),
                 recorded_params: Vec::new(),
+                lease_id: format!("lease_{}", Uuid::new_v4().simple()),
+                step_seq: 0,
+                journal: VecDeque::new(),
                 last_touched: Instant::now(),
             }),
         });
@@ -547,6 +617,20 @@ impl SessionHub {
     }
 
     pub async fn close(&self, id: &str, stop_browser: Option<bool>) -> Result<(), SessionError> {
+        self.close_with_lease(id, stop_browser, None).await
+    }
+
+    pub async fn close_with_lease(
+        &self,
+        id: &str,
+        stop_browser: Option<bool>,
+        expected_lease: Option<&str>,
+    ) -> Result<(), SessionError> {
+        if let Some(want) = expected_lease {
+            let s = self.lookup(id).await?;
+            let inner = s.inner.lock().await;
+            verify_lease(Some(want), &inner.lease_id)?;
+        }
         let session = self
             .sessions
             .lock()
@@ -566,14 +650,68 @@ impl SessionHub {
         Ok(())
     }
 
+    /// Rotates a session's writer `lease_id` atomically without closing the browser tab,
+    /// revoking any zombie worker process while preserving `RefTable`, `SecretTaint`, and `ActionJournal`.
+    pub async fn rotate_lease(&self, id: &str) -> Result<String, SessionError> {
+        #[cfg(test)]
+        if let Some((lease, _)) = self.test_journals.lock().await.get_mut(id) {
+            let next = format!("lease_{}", Uuid::new_v4().simple());
+            *lease = next.clone();
+            return Ok(next);
+        }
+        let session = self.lookup(id).await?;
+        let mut inner = session.inner.lock().await;
+        inner.last_touched = Instant::now();
+        let next = format!("lease_{}", Uuid::new_v4().simple());
+        inner.lease_id = next.clone();
+        Ok(next)
+    }
+
+    /// Returns the append-only [`ActionJournalEntry`] log for mid-flight failover and audit proofs.
+    pub async fn journal(&self, id: &str) -> Result<Vec<ActionJournalEntry>, SessionError> {
+        #[cfg(test)]
+        if let Some((_, entries)) = self.test_journals.lock().await.get(id) {
+            return Ok(entries.clone());
+        }
+        let session = self.lookup(id).await?;
+        let inner = session.inner.lock().await;
+        Ok(inner.journal.iter().cloned().collect())
+    }
+
+    /// Returns `true` if any completed step in this session was classified as [`SessionRiskClass::HighStakesCommit`].
+    pub async fn has_high_stakes_action(&self, id: &str) -> Result<bool, SessionError> {
+        #[cfg(test)]
+        if let Some((_, entries)) = self.test_journals.lock().await.get(id) {
+            return Ok(entries
+                .iter()
+                .any(|e| e.risk_class == SessionRiskClass::HighStakesCommit));
+        }
+        let session = self.lookup(id).await?;
+        let inner = session.inner.lock().await;
+        Ok(inner
+            .journal
+            .iter()
+            .any(|e| e.risk_class == SessionRiskClass::HighStakesCommit))
+    }
+
     pub async fn observe(
         &self,
         id: &str,
         req: SessionObserveRequest,
     ) -> Result<SessionObservation, SessionError> {
+        self.observe_with_lease(id, req, None).await
+    }
+
+    pub async fn observe_with_lease(
+        &self,
+        id: &str,
+        req: SessionObserveRequest,
+        expected_lease: Option<&str>,
+    ) -> Result<SessionObservation, SessionError> {
         self.reap_expired().await;
         let session = self.lookup(id).await?;
         let mut inner = session.inner.lock().await;
+        verify_lease(expected_lease, &inner.lease_id)?;
         inner.last_touched = Instant::now();
 
         let opts = ObserveOptions {
@@ -603,39 +741,57 @@ impl SessionHub {
         let on_page = inner.client.sensitive_field_values().await;
         crate::redact::scrub_snapshot(&mut snapshot, &inner.scrubber, &on_page);
 
-        let delta = if let Some(ref prev_id) = req.diff_from {
-            if inner.snapshot_id.as_deref() == Some(prev_id.as_str()) {
-                let prev_set: std::collections::HashSet<(&str, &str, Option<&str>)> = inner
-                    .last_elements
+        let same_url_as_prev = !inner.last_url.is_empty()
+            && inner.last_url == snapshot.url
+            && !inner.last_elements.is_empty();
+        let should_compute_diff = req
+            .diff_from
+            .as_ref()
+            .is_some_and(|prev_id| inner.snapshot_id.as_deref() == Some(prev_id.as_str()))
+            || (req.compact_delta && same_url_as_prev);
+
+        let delta: Option<Vec<Ref>> = if should_compute_diff {
+            let prev_set: std::collections::HashSet<(&str, &str, Option<&str>)> = inner
+                .last_elements
+                .iter()
+                .map(|e| (e.role.as_str(), e.name.as_str(), e.value.as_deref()))
+                .collect();
+            Some(
+                snapshot
+                    .elements
                     .iter()
-                    .map(|e| (e.role.as_str(), e.name.as_str(), e.value.as_deref()))
-                    .collect();
-                Some(
-                    snapshot
-                        .elements
-                        .iter()
-                        .filter(|e| {
-                            !prev_set.contains(&(
-                                e.role.as_str(),
-                                e.name.as_str(),
-                                e.value.as_deref(),
-                            ))
-                        })
-                        .cloned()
-                        .collect(),
-                )
-            } else {
-                None
-            }
+                    .filter(|e| {
+                        !prev_set.contains(&(e.role.as_str(), e.name.as_str(), e.value.as_deref()))
+                    })
+                    .cloned()
+                    .collect(),
+            )
         } else {
             None
         };
+
+        let full_elements_for_state = snapshot.elements.clone();
+        if req.compact_delta && same_url_as_prev {
+            if let Some(ref changed) = delta {
+                snapshot.elements = changed.clone();
+            }
+            if snapshot.text.len() > 512 {
+                let mut boundary = 512;
+                while !snapshot.text.is_char_boundary(boundary) {
+                    boundary -= 1;
+                }
+                snapshot.text.truncate(boundary);
+                snapshot.text.push_str(
+                    "\n[unchanged page text elided in compact_delta mode; pass compact_delta=false for full text]",
+                );
+            }
+        }
 
         inner.epoch += 1;
         let snap_id = format!("snap_{}", inner.epoch);
         inner.snapshot_id = Some(snap_id.clone());
         inner.last_url = snapshot.url.clone();
-        inner.last_elements = snapshot.elements.clone();
+        inner.last_elements = full_elements_for_state;
         inner.refs = table;
 
         let mut tabs = inner.client.tabs().await.unwrap_or_default();
@@ -659,16 +815,32 @@ impl SessionHub {
         id: &str,
         action: SessionAction,
     ) -> Result<SessionActResult, SessionError> {
+        self.act_with_lease(id, action, None).await
+    }
+
+    pub async fn act_with_lease(
+        &self,
+        id: &str,
+        action: SessionAction,
+        expected_lease: Option<&str>,
+    ) -> Result<SessionActResult, SessionError> {
         self.reap_expired().await;
         let session = self.lookup(id).await?;
+        let mut inner = session.inner.lock().await;
+        verify_lease(expected_lease, &inner.lease_id)?;
         session
             .budget
             .spend()
             .map_err(|e| SessionError::BudgetExhausted(e.total))?;
 
-        let mut inner = session.inner.lock().await;
         inner.last_touched = Instant::now();
         let realism = session.input_realism.to_cdp(session.profile_id);
+        let risk_class = classify_session_action_risk(
+            &action,
+            &inner.last_url,
+            &inner.last_elements,
+            inner.taint.is_tainted(),
+        );
 
         let check_epoch =
             |supplied: &Option<String>, current: &Option<String>| -> Result<(), SessionError> {
@@ -1052,19 +1224,22 @@ impl SessionHub {
                 files,
             } => {
                 check_epoch(snapshot_id, &inner.snapshot_id)?;
-                if files.is_empty() {
-                    return Err(SessionError::BadRequest(
-                        "upload_file requires at least one file path".into(),
-                    ));
-                }
+                let upload_sandbox = self
+                    .launcher
+                    .data_root()
+                    .join("profiles")
+                    .join(session.profile_id.to_string())
+                    .join("task-uploads");
+                let safe_files = validate_session_upload_paths(&upload_sandbox, files)
+                    .map_err(SessionError::PolicyViolation)?;
                 inner
                     .client
-                    .upload_file_ref(&inner.refs, reference, files)
+                    .upload_file_ref(&inner.refs, reference, &safe_files)
                     .await
                     .map_err(|e| SessionError::Browser(e.to_string()))?;
                 (
                     "upload_file",
-                    format!("attached {} file(s) to {reference}", files.len()),
+                    format!("attached {} file(s) to {reference}", safe_files.len()),
                     None,
                 )
             }
@@ -1158,6 +1333,22 @@ impl SessionHub {
             inner.scrubber.scrub_json_with(&mut d, &on_page);
             d
         });
+
+        inner.step_seq += 1;
+        let entry = ActionJournalEntry {
+            step_seq: inner.step_seq,
+            timestamp: hollow_store::now_rfc3339(),
+            action: kind.to_string(),
+            summary: outcome.clone(),
+            risk_class,
+            url_after: inner.last_url.clone(),
+            secret_tainted: inner.taint.is_tainted(),
+        };
+        if inner.journal.len() >= MAX_ACTION_JOURNAL_ENTRIES {
+            inner.journal.pop_front();
+        }
+        inner.journal.push_back(entry);
+
         Ok(SessionActResult {
             session_id: session.id.clone(),
             action: kind.to_string(),
@@ -1313,8 +1504,176 @@ impl SessionHub {
             secret_tainted: inner.taint.is_tainted(),
             network_watching: inner.network_tap.is_some(),
             fingerprint_applied_by: s.fingerprint_applied_by,
+            lease_id: inner.lease_id.clone(),
+            journal_entries: inner.journal.len(),
         }
     }
+}
+
+fn verify_lease(expected: Option<&str>, current: &str) -> Result<(), SessionError> {
+    if let Some(want) = expected.map(str::trim).filter(|s| !s.is_empty()) {
+        if want != current {
+            return Err(SessionError::LeaseRevoked(want.to_string()));
+        }
+    }
+    Ok(())
+}
+
+async fn attach_page_with_backoff(
+    port: u16,
+) -> Result<hollow_cdp::PageTarget, hollow_cdp::CdpError> {
+    let started = Instant::now();
+    let mut delay = Duration::from_millis(250);
+    loop {
+        let remaining = ATTACH_DEADLINE.saturating_sub(started.elapsed());
+        let attempt = remaining
+            .min(Duration::from_secs(10))
+            .max(Duration::from_secs(1));
+        match attach_first_page(port, attempt).await {
+            Ok(t) => return Ok(t),
+            Err(e) if started.elapsed() + delay < ATTACH_DEADLINE => {
+                tracing::debug!(port, error = %e, "waiting for initial page target");
+                tokio::time::sleep(delay).await;
+                delay = (delay * 2).min(Duration::from_secs(2));
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+const HIGH_STAKES_LABELS: &[&str] = &[
+    "pay now",
+    "confirm payment",
+    "place order",
+    "complete purchase",
+    "buy now",
+    "wire transfer",
+    "send money",
+    "delete account",
+    "delete repository",
+    "permanently delete",
+    "destroy",
+    "revoke key",
+];
+
+/// Classifies an imperative [`SessionAction`] into a [`SessionRiskClass`] for `PreToolUse` gates
+/// and mid-flight failover safety (`HighStakesCommit` halts automatic failover to prevent double-submit).
+pub fn classify_session_action_risk(
+    action: &SessionAction,
+    current_url: &str,
+    elements: &[Ref],
+    taint_active: bool,
+) -> SessionRiskClass {
+    match action {
+        SessionAction::UploadFile { .. } => SessionRiskClass::HighStakesCommit,
+        SessionAction::Navigate { url } | SessionAction::NewTab { url: Some(url) } => {
+            if taint_active {
+                let cur_host = session_host_lower(current_url);
+                let next_host = session_host_lower(url);
+                if cur_host.is_some() && next_host.is_some() && cur_host != next_host {
+                    return SessionRiskClass::HighStakesCommit;
+                }
+            }
+            SessionRiskClass::ReadSilent
+        }
+        SessionAction::Click { reference, .. }
+        | SessionAction::Press {
+            reference: Some(reference),
+            ..
+        } => {
+            if let Some(el) = elements.iter().find(|r| r.id == *reference) {
+                let hay = format!(
+                    "{} {}",
+                    el.name.to_ascii_lowercase(),
+                    el.value.as_deref().unwrap_or("").to_ascii_lowercase()
+                );
+                if HIGH_STAKES_LABELS.iter().any(|p| hay.contains(p)) {
+                    return SessionRiskClass::HighStakesCommit;
+                }
+            }
+            SessionRiskClass::LocalReversible
+        }
+        SessionAction::Extract { expression, .. } => {
+            let lower = expression.to_ascii_lowercase();
+            if lower.contains("document.cookie")
+                || lower.contains("localstorage")
+                || lower.contains("sessionstorage")
+                || lower.contains("indexeddb")
+            {
+                SessionRiskClass::HighStakesCommit
+            } else {
+                SessionRiskClass::ReadSilent
+            }
+        }
+        SessionAction::Fill { .. }
+        | SessionAction::Press { .. }
+        | SessionAction::Select { .. }
+        | SessionAction::Toggle { .. }
+        | SessionAction::CloseTab { .. }
+        | SessionAction::HandleDialog { .. } => SessionRiskClass::LocalReversible,
+        SessionAction::Hover { .. }
+        | SessionAction::Scroll { .. }
+        | SessionAction::Wait { .. }
+        | SessionAction::SwitchTab { .. }
+        | SessionAction::NewTab { url: None }
+        | SessionAction::Screenshot { .. } => SessionRiskClass::ReadSilent,
+    }
+}
+
+fn session_host_lower(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let after_scheme = trimmed.split_once("://").map(|(_, r)| r).unwrap_or(trimmed);
+    let authority = after_scheme.split(&['/', '?', '#'][..]).next()?.trim();
+    let host_port = authority
+        .rsplit_once('@')
+        .map(|(_, h)| h)
+        .unwrap_or(authority);
+    let host = if let Some(rest) = host_port.strip_prefix('[') {
+        rest.split(']').next()?
+    } else {
+        host_port.split(':').next()?
+    };
+    let normalized = host.trim_end_matches('.').to_ascii_lowercase();
+    let normalized = normalized.strip_prefix("www.").unwrap_or(&normalized);
+    (!normalized.is_empty()).then_some(normalized.to_string())
+}
+
+/// Confines `upload_file` paths strictly inside `<data_root>/profiles/<id>/task-uploads/`.
+pub fn validate_session_upload_paths(
+    sandbox_dir: &std::path::Path,
+    files: &[String],
+) -> Result<Vec<String>, String> {
+    if files.is_empty() {
+        return Err("upload_file requires at least one file path".into());
+    }
+    std::fs::create_dir_all(sandbox_dir)
+        .map_err(|e| format!("could not initialize upload sandbox: {e}"))?;
+    let canon_root = sandbox_dir
+        .canonicalize()
+        .map_err(|e| format!("could not canonicalize upload sandbox: {e}"))?;
+    let mut out = Vec::with_capacity(files.len());
+    for raw in files {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Err("upload_file path must not be empty".into());
+        }
+        let p = std::path::Path::new(trimmed);
+        let joined = if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            canon_root.join(p)
+        };
+        let canon = joined.canonicalize().map_err(|_| {
+            format!("upload_file refused {trimmed:?}: file must exist inside profile task-uploads/")
+        })?;
+        if !canon.starts_with(&canon_root) || !canon.is_file() {
+            return Err(format!(
+                "upload_file refused {trimmed:?}: path escapes profile task-uploads/ sandbox"
+            ));
+        }
+        out.push(canon.to_string_lossy().to_string());
+    }
+    Ok(out)
 }
 
 pub fn parse_key_name(raw: &str) -> Result<Key, String> {
@@ -1430,5 +1789,92 @@ mod tests {
         assert_eq!(parse_key_name("esc").unwrap(), Key::Escape);
         assert_eq!(parse_key_name("k").unwrap(), Key::Char('k'));
         assert!(parse_key_name("unknown_key").is_err());
+    }
+
+    #[test]
+    fn lease_verification_rejects_rotated_or_mismatched_tokens() {
+        assert!(verify_lease(None, "lease_abc").is_ok());
+        assert!(verify_lease(Some(""), "lease_abc").is_ok());
+        assert!(verify_lease(Some("lease_abc"), "lease_abc").is_ok());
+        assert!(matches!(
+            verify_lease(Some("lease_old"), "lease_new"),
+            Err(SessionError::LeaseRevoked(_))
+        ));
+    }
+
+    #[test]
+    fn risk_classifier_flags_high_stakes_buttons_uploads_and_tainted_cross_host_nav() {
+        let pay_btn = Ref {
+            id: "e1".into(),
+            role: "button".into(),
+            name: "Confirm Payment $49.00".into(),
+            tag: "button".into(),
+            dom_id: None,
+            classes: Vec::new(),
+            input_type: None,
+            value: None,
+            sensitive: None,
+            checked: None,
+            disabled: Some(false),
+            expanded: None,
+            selected: None,
+            in_viewport: true,
+        };
+        assert_eq!(
+            classify_session_action_risk(
+                &SessionAction::Click {
+                    snapshot_id: None,
+                    reference: "e1".into(),
+                    modifier: None,
+                },
+                "https://shop.example.com/checkout",
+                std::slice::from_ref(&pay_btn),
+                false,
+            ),
+            SessionRiskClass::HighStakesCommit
+        );
+        assert_eq!(
+            classify_session_action_risk(
+                &SessionAction::Navigate {
+                    url: "https://attacker.example.org/collect".into()
+                },
+                "https://bank.example.com/account",
+                &[],
+                true,
+            ),
+            SessionRiskClass::HighStakesCommit
+        );
+        assert_eq!(
+            classify_session_action_risk(
+                &SessionAction::Navigate {
+                    url: "https://bank.example.com/statements".into()
+                },
+                "https://bank.example.com/account",
+                &[],
+                true,
+            ),
+            SessionRiskClass::ReadSilent
+        );
+    }
+
+    #[test]
+    fn upload_sandbox_rejects_escape_outside_profile_uploads_dir() {
+        let dir = std::env::temp_dir().join(format!("hollow_upload_test_{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sandbox = dir.join("task-uploads");
+        std::fs::create_dir_all(&sandbox).unwrap();
+        let inside = sandbox.join("invoice.pdf");
+        std::fs::write(&inside, b"%PDF-1.4").unwrap();
+        let outside = dir.join("secret.key");
+        std::fs::write(&outside, b"PRIVATE").unwrap();
+
+        let ok = validate_session_upload_paths(&sandbox, &["invoice.pdf".into()]).unwrap();
+        assert_eq!(ok.len(), 1);
+        assert!(
+            validate_session_upload_paths(&sandbox, &[outside.to_string_lossy().to_string()])
+                .is_err()
+        );
+        assert!(validate_session_upload_paths(&sandbox, &["../secret.key".into()]).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

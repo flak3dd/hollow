@@ -117,6 +117,14 @@ struct ProxiesView: View {
             }
         }
         .onChange(of: model.pendingFixProxyId) { _, _ in consumePendingFix() }
+        .onChange(of: model.saveDraftSequence) { _, _ in
+            guard model.hasDirtyProxyDraft, let draft, draft.input != nil, model.serverState.isRunning else { return }
+            if draft.clearsStoredCredentials {
+                confirmingCredentialLoss = true
+            } else {
+                Task { await commit() }
+            }
+        }
         .confirmationDialog(
             "Discard unsaved proxy edits?",
             isPresented: Binding(
@@ -249,7 +257,7 @@ struct ProxiesView: View {
             if isNew {
                 HStack(spacing: 8) {
                     Image(systemName: "pencil")
-                        .foregroundStyle(Palette.accent)
+                        .foregroundStyle(Palette.accentInk)
                     VStack(alignment: .leading, spacing: 2) {
                         Text("New proxy").font(Typo.value).foregroundStyle(Palette.text)
                         Text("Unsaved draft").font(Typo.small).foregroundStyle(Palette.textDim)
@@ -297,7 +305,7 @@ struct ProxiesView: View {
         } label: {
             HStack(alignment: .top, spacing: 8) {
                 Image(systemName: "network")
-                    .foregroundStyle(isSelected ? Palette.accent : Palette.textDim)
+                    .foregroundStyle(isSelected ? Palette.accentInk : Palette.textDim)
                     .padding(.top, 2)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(proxy.name)
@@ -373,7 +381,7 @@ struct ProxiesView: View {
                 HStack(alignment: .top, spacing: 8) {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .font(.system(size: 11))
-                        .foregroundStyle(Palette.failed)
+                        .foregroundStyle(Palette.failedInk)
                     Text(
                         target.hasCredentials
                             ? "\(target.name) blocked a launch: its stored credentials could not be opened or were rejected by \(target.host):\(target.port). Re-enter the username and password below and save."
@@ -486,7 +494,7 @@ struct ProxiesView: View {
                         if let tz = egress.timezone, !tz.isEmpty {
                             Text(tz)
                                 .font(Typo.monoSmall)
-                                .foregroundStyle(Palette.accent)
+                                .foregroundStyle(Palette.accentInk)
                         }
                         if let asn = egress.asn, !asn.isEmpty {
                             Text(asn)
@@ -527,7 +535,7 @@ struct ProxiesView: View {
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2)
                                 .background(Palette.starting.opacity(0.16), in: Capsule())
-                                .foregroundStyle(Palette.starting)
+                                .foregroundStyle(Palette.startingInk)
                         }
                     }
                 }
@@ -632,7 +640,7 @@ struct ProxiesView: View {
                     if quickPasteError {
                         Text("Could not parse proxy string. Expected scheme://user:pass@host:port, user:pass@host:port, host:port:user:pass, or host:port.")
                             .font(Typo.small)
-                            .foregroundStyle(Palette.failed)
+                            .foregroundStyle(Palette.failedInk)
                     } else {
                         Text("Paste a proxy line to fill the endpoint and any supplied credentials. Text entered here is visible until parsed.")
                             .font(Typo.small)
@@ -779,7 +787,7 @@ struct ProxiesView: View {
                                     .font(Typo.small)
                                     .fixedSize(horizontal: false, vertical: true)
                             }
-                            .foregroundStyle(Palette.starting)
+                            .foregroundStyle(Palette.startingInk)
                         } else if !typingReplacement {
                             HStack(spacing: 6) {
                                 Image(systemName: "exclamationmark.triangle.fill")
@@ -788,7 +796,7 @@ struct ProxiesView: View {
                                     .font(Typo.small)
                                     .fixedSize(horizontal: false, vertical: true)
                             }
-                            .foregroundStyle(Palette.starting)
+                            .foregroundStyle(Palette.startingInk)
                         } else {
                             Text("Saving will replace the stored username and password with the new values above.")
                                 .font(Typo.small)

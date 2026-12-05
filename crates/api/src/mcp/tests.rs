@@ -24,11 +24,9 @@ pub(super) fn test_runner(
     service: Arc<Service>,
     launcher: Arc<crate::launch::Launcher>,
 ) -> Arc<crate::agent::AgentRunner> {
-    Arc::new(crate::agent::AgentRunner::new(
-        launcher,
-        service,
-        "/tmp/hollow-mcp-agent",
-    ))
+    let dir = std::env::temp_dir().join(format!("hollow-mcp-agent-{}", uuid::Uuid::new_v4()));
+    let _ = std::fs::create_dir_all(&dir);
+    Arc::new(crate::agent::AgentRunner::new(launcher, service, dir))
 }
 
 pub(super) fn service() -> Arc<Service> {

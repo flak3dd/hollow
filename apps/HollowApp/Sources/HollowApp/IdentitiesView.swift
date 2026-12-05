@@ -116,6 +116,10 @@ struct IdentitiesView: View {
                 Text("Attached to \(users.map(\.name).joined(separator: ", ")). The server refuses deletion while profiles are attached. Detach it from those profiles first.")
             }
         }
+        .onChange(of: model.saveDraftSequence) { _, _ in
+            guard model.hasDirtyIdentityDraft, draft?.input != nil, model.serverState.isRunning else { return }
+            Task { await commit() }
+        }
     }
 
     // MARK: - List
@@ -163,7 +167,7 @@ struct IdentitiesView: View {
             if isNew {
                 HStack(spacing: 8) {
                     Image(systemName: "pencil")
-                        .foregroundStyle(Palette.accent)
+                        .foregroundStyle(Palette.accentInk)
                     VStack(alignment: .leading, spacing: 2) {
                         Text("New identity").font(Typo.value).foregroundStyle(Palette.text)
                         Text("Unsaved draft").font(Typo.small).foregroundStyle(Palette.textDim)
@@ -212,7 +216,7 @@ struct IdentitiesView: View {
         } label: {
             HStack(alignment: .top, spacing: 8) {
                 Image(systemName: "globe")
-                    .foregroundStyle(isSelected ? Palette.accent : Palette.textDim)
+                    .foregroundStyle(isSelected ? Palette.accentInk : Palette.textDim)
                     .padding(.top, 2)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(identity.timezone)

@@ -168,4 +168,28 @@ struct TrialManagerTests {
         #expect(paidSession.isWithinOfflineGracePeriod)
         #expect(LicenseClient.buyURL == LicenseClient.subscribeURL)
     }
+
+    @Test("LicenseKeychain seals Access Keys with AES-256-GCM at 0600 without plaintext on disk")
+    func licenseKeychainSealsWithoutPlaintext() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appending(path: "hollow-license-seal-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let key = "HLW-ABCD-2345-EFGH-6789"
+        #expect(LicenseKeychain.load(in: root) == nil)
+        #expect(LicenseKeychain.save(key, in: root))
+        #expect(LicenseKeychain.load(in: root) == key)
+
+        let sealedURL = root.appending(path: "license-key.sealed")
+        let rawBytes = try Data(contentsOf: sealedURL)
+        #expect(!rawBytes.isEmpty)
+        #expect(String(data: rawBytes, encoding: .utf8)?.contains("HLW-") != true)
+
+        let attrs = try FileManager.default.attributesOfItem(atPath: sealedURL.path)
+        let perms = (attrs[.posixPermissions] as? NSNumber)?.intValue ?? 0
+        #expect((perms & 0o777) == 0o600)
+
+        LicenseKeychain.delete(in: root)
+        #expect(LicenseKeychain.load(in: root) == nil)
+    }
 }

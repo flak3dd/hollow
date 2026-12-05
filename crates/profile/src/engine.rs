@@ -276,6 +276,98 @@ impl Engine {
         Err(EngineError::NoHollowEngine { engines_dir })
     }
 
+    /// Inspects `<data_root>/engines/` for an installed Hollow engine fork,
+    /// returning `(version, manifest, binary_path)` when present (checking
+    /// `engines/current` first, then newest lexicographical version directory).
+    pub fn inspect_installed_hollow(
+        data_root: &Path,
+    ) -> Result<Option<(String, HollowEngineManifest, PathBuf)>, EngineError> {
+        let engines_dir = data_root.join("engines");
+        let inspect_version = |version: &str| -> Result<
+            Option<(String, HollowEngineManifest, PathBuf)>,
+            EngineError,
+        > {
+            let dir = engines_dir.join(version);
+            if find_hollow_marker_path(&dir).is_none() {
+                return Ok(None);
+            }
+            let engine = Self::vendored(data_root, version)?;
+            let entries: Vec<PathBuf> = std::fs::read_dir(&dir)
+                .ok()
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|e| e.path())
+                .collect();
+            let manifest =
+                read_hollow_marker(&dir, &entries)?.ok_or_else(|| EngineError::NoHollowEngine {
+                    engines_dir: engines_dir.clone(),
+                })?;
+            Ok(Some((version.to_string(), manifest, engine.binary)))
+        };
+
+        if let Some(pinned) = Self::pinned_version(data_root) {
+            if let Some(hit) = inspect_version(&pinned)? {
+                return Ok(Some(hit));
+            }
+        }
+        if let Ok(read_dir) = std::fs::read_dir(&engines_dir) {
+            let mut versions: Vec<String> = read_dir
+                .flatten()
+                .filter(|e| e.path().is_dir())
+                .filter_map(|e| e.file_name().into_string().ok())
+                .collect();
+            versions.sort_by(|a, b| b.cmp(a));
+            for version in versions {
+                if let Some(hit) = inspect_version(&version)? {
+                    return Ok(Some(hit));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// Discovers a stock (non-Hollow) Chrome for Testing / Chromium engine
+    /// under `<data_root>/engines/`, falling back to `discover_system()` when
+    /// `require_vendored` is `false`.
+    pub fn discover_stock(data_root: &Path, require_vendored: bool) -> Result<Self, EngineError> {
+        let engines_dir = data_root.join("engines");
+        if let Some(pinned) = Self::pinned_version(data_root) {
+            let dir = engines_dir.join(&pinned);
+            if find_hollow_marker_path(&dir).is_none() {
+                if let Ok(engine) = Self::vendored(data_root, &pinned) {
+                    if engine.kind != EngineKind::Hollow {
+                        return Ok(engine);
+                    }
+                }
+            }
+        }
+        if let Ok(read_dir) = std::fs::read_dir(&engines_dir) {
+            let mut versions: Vec<String> = read_dir
+                .flatten()
+                .filter(|e| e.path().is_dir())
+                .filter_map(|e| e.file_name().into_string().ok())
+                .collect();
+            versions.sort_by(|a, b| b.cmp(a));
+            for version in versions {
+                let dir = engines_dir.join(&version);
+                if find_hollow_marker_path(&dir).is_none() {
+                    if let Ok(engine) = Self::vendored(data_root, &version) {
+                        if engine.kind != EngineKind::Hollow {
+                            return Ok(engine);
+                        }
+                    }
+                }
+            }
+        }
+        if require_vendored {
+            return Err(EngineError::NotFound {
+                searched: vec![engines_dir],
+            });
+        }
+        Self::discover_system()
+    }
+
     /// Discovers the best available engine when no explicit engine choice is
     /// specified: pinned Hollow -> Vendored -> System.
     pub fn discover(data_root: &Path) -> Result<Self, EngineError> {
@@ -1406,5 +1498,32 @@ mod vendored_tests {
             matches!(err, EngineError::NoHollowEngine { .. }),
             "expected NoHollowEngine, got {err:?}"
         );
+    }
+
+    #[test]
+    fn discover_stock_skips_pinned_hollow_and_finds_vendored_stock() {
+        let r = root("discover-stock");
+        let stock_dir = r.join("engines").join("154.0.8037.57");
+        touch_exec(&stock_dir.join("chrome"));
+        let hollow_dir = r.join("engines").join("146.0.7680.31-hollow.1");
+        touch_exec(&hollow_dir.join("chrome"));
+        std::fs::write(
+            hollow_dir.join(HOLLOW_ENGINE_MARKER),
+            r#"{"fork":"hollow.1","spec_schema":1,"chromium":"146.0.7680.31"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            r.join("engines").join("current"),
+            "146.0.7680.31-hollow.1\n",
+        )
+        .unwrap();
+
+        let inspected = Engine::inspect_installed_hollow(&r).unwrap().unwrap();
+        assert_eq!(inspected.0, "146.0.7680.31-hollow.1");
+        assert_eq!(inspected.1.fork, "hollow.1");
+
+        let stock = Engine::discover_stock(&r, true).unwrap();
+        assert_eq!(stock.kind, EngineKind::Vendored);
+        assert_eq!(stock.binary, stock_dir.join("chrome"));
     }
 }

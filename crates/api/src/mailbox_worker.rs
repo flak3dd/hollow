@@ -277,8 +277,9 @@ impl MailboxWorker {
         };
 
         // Prune `mailbox_done` entries older than 7 days.
-        if let Ok(cutoff) = (OffsetDateTime::now_utc() - time::Duration::seconds(DONE_RETENTION_SECS))
-            .format(&time::format_description::well_known::Rfc3339)
+        if let Ok(cutoff) = (OffsetDateTime::now_utc()
+            - time::Duration::seconds(DONE_RETENTION_SECS))
+        .format(&time::format_description::well_known::Rfc3339)
         {
             let _ = self.service.prune_mailbox_done_older_than(&cutoff).await;
         }
@@ -300,10 +301,7 @@ impl MailboxWorker {
                 }
             }
 
-            match self
-                .poll_device(&tenant_id, &mbx_box, &dev, fault)
-                .await
-            {
+            match self.poll_device(&tenant_id, &mbx_box, &dev, fault).await {
                 Ok((count, cursor, reached_empty)) => {
                     processed_total += count;
                     cursor_map.insert(dev.device_id.clone(), cursor);
@@ -345,9 +343,7 @@ impl MailboxWorker {
         fault: Option<CrashStopPoint>,
     ) -> Result<(usize, i64, bool), ApiError> {
         let local_cur = self.service.get_mailbox_cursor(&dev.device_id).await?;
-        let mut receipts_doc = self
-            .read_receipts(tenant, mbx_box, &dev.device_id)
-            .await?;
+        let mut receipts_doc = self.read_receipts(tenant, mbx_box, &dev.device_id).await?;
         let receipts_acked = receipts_doc.as_ref().map(|r| r.acked_seq);
 
         let (mut cursor, needs_rewrite) = compute_worker_start_cursor(local_cur, receipts_acked);
