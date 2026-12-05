@@ -40,6 +40,8 @@ import {
 
 const logo = "/manus-storage/hollow-icon-128.webp";
 const hero = "/manus-storage/hollow-hero-stack.webp?v=2";
+const heroSrcSet =
+  "/manus-storage/hollow-hero-stack-960.webp 960w, /manus-storage/hollow-hero-stack.webp?v=2 2688w";
 const emblemBg = "/manus-storage/hollow-emblem-bg.webp";
 const midpageOrbit = "/hollow-midpage-orbit.webp";
 
@@ -2171,6 +2173,8 @@ function Home() {
           <div className="hero-backdrop" aria-hidden="true">
             <img
               src={hero}
+              srcSet={heroSrcSet}
+              sizes="100vw"
               alt=""
               width={1920}
               height={1080}
