@@ -6,6 +6,7 @@ import {
   handleCheckoutStatus,
   handleCreateCheckout,
   handleCreatePortal,
+  handleRequestPortalLink,
   handleResendKeyEmail,
   handleStripeWebhook,
   handleTrialStart,
@@ -1093,6 +1094,12 @@ export default {
 
       if (url.pathname === "/api/billing/portal") {
         return applySecurityHeaders(await handleCreatePortal(request, env));
+      }
+
+      if (url.pathname === "/api/billing/portal-link") {
+        return applySecurityHeaders(
+          await handleRequestPortalLink(request, env)
+        );
       }
 
       if (url.pathname === "/api/billing/resend-email") {

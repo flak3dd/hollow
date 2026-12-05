@@ -47,6 +47,10 @@ When `checkout.session.completed` provisions a Hollow order, the worker sends Pu
 
 The older Manus tRPC one-time checkout in `server/purchase.ts` is a separate, unused path: `SALES_RELEASE_READY` stays hard-coded to `false` there. Do not confuse it with the live worker checkout.
 
-Still open (see `TODO.md`): end-to-end tests of the live webhook (duplicate and out-of-order events), refund-state synchronization, and the managed webhook's missing `invoice.paid` / `invoice.payment_failed` subscriptions for renewals.
+The worker handles `invoice.paid` (extends the current period and clears a past-due flag), `invoice.payment_failed` (marks the subscription past due without revoking the key), and `charge.refunded` (revokes the licence on a full refund, including a subscription charge matched by Stripe customer when no payment intent was stored). Handling is idempotent on the Stripe event id in `processed_stripe_events`. The Stripe webhook endpoint must include those event types or they never arrive.
+
+`/orders` has "Email me a billing portal link". The buyer enters their purchase email; the worker looks up the Stripe customer and, when it finds a subscription, emails a Billing Portal session with the existing `EMAIL` binding (`access@hollowbrowser.com`). The HTTP response is the same whether or not that email is on file, and the lookup is rate-limited per IP and per email. Apply `migrations/0002_billing_portal_rate_limits.sql` before deploying (`wrangler d1 migrations apply hollow-billing --remote`). No new secrets: this uses `STRIPE_SECRET_KEY`, `HOLLOW_STRIPE_PORTAL_CONFIG_ID`, and the `EMAIL` binding already used for Access Key mail.
+
+Still open (see `TODO.md`): end-to-end tests of the live webhook against Stripe itself (duplicate and out-of-order deliveries).
 
 The existing Hollow production-readiness assessment lists security and distribution blockers that a website or a checkout integration does not resolve. Do not market this revision as production-ready until those gates are addressed.

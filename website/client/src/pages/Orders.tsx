@@ -14,6 +14,7 @@ import { ORDERS_PAGE } from "@shared/seo";
 import { useAuth } from "@/_core/hooks/useAuth";
 import { startLogin } from "@/const";
 import { trpc } from "@/lib/trpc";
+import { BillingPortalLookup } from "@/components/BillingPortalLookup";
 import { firePurchaseOnce } from "@/lib/conversion-events";
 import { usePageMeta } from "@/usePageMeta";
 
@@ -665,6 +666,7 @@ export default function Orders() {
             )}
           </div>
         )}
+        <BillingPortalLookup />
       </main>
     </div>
   );
