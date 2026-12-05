@@ -485,6 +485,25 @@ pub fn prepare_profile_workspace(
         }
     })?;
 
+    // Seed bundled Hollow browser micro-skills so Grok Build follows delta observation,
+    // Set-of-Marks vision, JSON network capture, popup recovery, challenge escalation,
+    // and G8-G10 checkout safety without bloating every task prompt.
+    let _ = std::fs::write(
+        skills_dir.join("hollow-browser-perception.md"),
+        HOLLOW_BROWSER_PERCEPTION_SKILL,
+    );
+    let _ = std::fs::write(
+        skills_dir.join("hollow-checkout-guardrails.md"),
+        HOLLOW_CHECKOUT_GUARDRAILS_SKILL,
+    );
+
+    // Initialize isolated per-profile persistent memory (`GROK.md`) if absent,
+    // never overwriting notes accumulated on prior runs of this profile.
+    let grok_md = root.join("GROK.md");
+    if !grok_md.exists() {
+        let _ = std::fs::write(&grok_md, DEFAULT_PROFILE_GROK_MD);
+    }
+
     let seatbelt_profile = if cfg!(target_os = "macos") {
         let host_home = std::env::var_os("HOME").map(PathBuf::from);
         let sb_path = root.join("hollow-grok.sb");
@@ -506,6 +525,50 @@ pub fn prepare_profile_workspace(
         skills_dir,
         seatbelt_profile,
     })
+}
+
+pub const HOLLOW_BROWSER_PERCEPTION_SKILL: &str = r#"# Hollow Browser Perception & Efficiency Protocol
+- After the initial `session_observe`, pass `compact_delta=true` on same-page steps to receive only mutated elements and save 60-80% of tokens.
+- On canvas, icon-only, or dense visual UIs, pass `include_som=true` on `session_observe` to inspect numbered Set-of-Marks badges.
+- Prefer `session_read_network` (`json_only=true`, `url_contains="/api/"`) after enabling `session_watch_network` to extract structured API JSON directly instead of paginating DOM tables.
+- OAuth and 3DS popups are auto-followed by `session_observe`; use `session_act` `focus_popup` if you need to toggle between opener and popup manually, and `session_downloads` to inspect downloaded files and SHA-256 checksums.
+- If `session_observe` returns a non-null `challenge` (`captcha`, `three_ds`, or `two_factor`), NEVER attempt to click, solve, bypass, or inspect the widget via JS — immediately call `request_human` so the operator can complete verification in the open browser window and click Resume.
+"#;
+
+pub const HOLLOW_CHECKOUT_GUARDRAILS_SKILL: &str = r#"# Hollow Vault, Card-Layer (G8-G10) & Checkout Safety
+- Plaintext credentials and card numbers are never placed in prompts. Use `list_vault_secrets` (`{{secret:alias.field}}`) or `request_autofill` (`@vault:card:<alias>`).
+- Before requesting a payment card fill, call `profile_coherence_audit` to verify Gate G8 (Billing-Egress Geo), Gate G9 (Attempt Velocity), Gate G10 (3DS/Human Cadence), and `CardTerm > 0`.
+- Never click final payment/order/transfer submission buttons unless `auto_approve` is explicitly authorized for that action.
+"#;
+
+pub const DEFAULT_PROFILE_GROK_MD: &str = r#"# Profile Persistent Site Notes (GROK.md)
+Isolated per-profile operational notes (site quirks, preferred selectors, dismissed banners, and account context). Never shared across profiles.
+"#;
+
+/// Reads the profile-isolated `GROK.md` persistent site notes (`""` if unset or default-only).
+pub fn read_profile_agent_notes(data_root: &Path, profile_id: ProfileId) -> String {
+    let path = data_root
+        .join("profiles")
+        .join(profile_id.to_string())
+        .join("grok_workspace")
+        .join("GROK.md");
+    std::fs::read_to_string(path).unwrap_or_default()
+}
+
+/// Writes updated per-profile persistent site notes to `<profile>/grok_workspace/GROK.md`.
+pub fn write_profile_agent_notes(
+    data_root: &Path,
+    profile_id: ProfileId,
+    notes: &str,
+) -> Result<String, HarnessEngineError> {
+    let layout = prepare_profile_workspace(data_root, profile_id)?;
+    let path = layout.root.join("GROK.md");
+    let capped: String = notes.chars().take(16_384).collect();
+    std::fs::write(&path, &capped).map_err(|e| HarnessEngineError::WorkspaceIo {
+        path,
+        reason: e.to_string(),
+    })?;
+    Ok(capped)
 }
 
 /// Runs (and caches by `(path, mtime, sha256)`) a fast `<2s` ACP `initialize`

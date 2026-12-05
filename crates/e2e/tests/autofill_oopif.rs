@@ -266,6 +266,10 @@ fn card_preset_with_origins(
         exp_year: 2031,
         cardholder_name: "Jane Q Tester".into(),
         billing_postal_code: Some("3000".into()),
+        billing_address_line1: Some("1 Test Street".into()),
+        billing_city: Some("Melbourne".into()),
+        billing_region: Some("VIC".into()),
+        billing_country: Some("AU".into()),
     };
     (rec, payload)
 }

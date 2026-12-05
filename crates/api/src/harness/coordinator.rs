@@ -88,6 +88,10 @@ struct ManagedHarnessTask {
     id: TaskId,
     profile_id: ProfileId,
     task: String,
+    initial_url: Option<String>,
+    output_schema: Option<serde_json::Value>,
+    webhook_url: Option<String>,
+    record_flight_frames: bool,
     idempotency_key: Option<String>,
     closure_tier: ClosureTier,
     spec_json: String,
@@ -116,6 +120,9 @@ struct ManagedTaskInner {
     auto_approve: bool,
     headless: bool,
     phase: Option<String>,
+    live_screenshot: Option<String>,
+    compiled_steps: Vec<crate::playbooks::PlaybookStep>,
+    compiled_params: Vec<crate::playbooks::PlaybookParameter>,
     active_tier: Option<HarnessKind>,
     event_seq: u64,
     created_at: OffsetDateTime,
@@ -148,7 +155,7 @@ impl ManagedHarnessTask {
             human_gate: inner.human_gate.clone(),
             proof_results: Vec::new(),
             phase: inner.phase.clone(),
-            live_screenshot: None,
+            live_screenshot: inner.live_screenshot.clone(),
             control: None,
             pending_approval: inner.pending_approval.clone(),
             auto_approve: inner.auto_approve,
@@ -922,6 +929,10 @@ impl HarnessCoordinator {
             id: TaskId::from(uuid::Uuid::new_v4()),
             profile_id,
             task: normalized.task.clone(),
+            initial_url: normalized.url.clone(),
+            output_schema: normalized.effective_output_schema().cloned(),
+            webhook_url: normalized.webhook_url.clone(),
+            record_flight_frames: normalized.record_flight_frames.unwrap_or(true),
             idempotency_key: normalized.idempotency_key.clone(),
             closure_tier: normalized.closure_tier,
             spec_json: scrubbed_json,
@@ -941,6 +952,9 @@ impl HarnessCoordinator {
                 auto_approve: normalized.auto_approve,
                 headless: normalized.headless.unwrap_or(cfg.default_headless),
                 phase: Some("launching".into()),
+                live_screenshot: None,
+                compiled_steps: Vec::new(),
+                compiled_params: Vec::new(),
                 active_tier: None,
                 event_seq: 0,
                 created_at: now,
@@ -995,6 +1009,10 @@ impl HarnessCoordinator {
             id: TaskId::from(uuid::Uuid::new_v4()),
             profile_id,
             task: prompt.clone(),
+            initial_url: None,
+            output_schema: None,
+            webhook_url: None,
+            record_flight_frames: false,
             idempotency_key: None,
             closure_tier: ClosureTier::Auto,
             spec_json: "{}".into(),
@@ -1014,6 +1032,9 @@ impl HarnessCoordinator {
                 auto_approve,
                 headless: true,
                 phase: Some("launching".into()),
+                live_screenshot: None,
+                compiled_steps: Vec::new(),
+                compiled_params: Vec::new(),
                 active_tier: None,
                 event_seq: 0,
                 created_at: now,
@@ -1069,7 +1090,7 @@ impl HarnessCoordinator {
             let _ = std::fs::write(ws.root.join("AGENTS.md"), agents_md);
         }
 
-        let expanded_prompt = expand_mentions(
+        let mut expanded_prompt = expand_mentions(
             &self.service,
             &self.launcher,
             profile.id,
@@ -1080,6 +1101,24 @@ impl HarnessCoordinator {
         )
         .await;
 
+        let profile_notes = super::engine::read_profile_agent_notes(&self.data_root, profile.id);
+        let trimmed_notes = profile_notes.trim();
+        if !trimmed_notes.is_empty()
+            && trimmed_notes != super::engine::DEFAULT_PROFILE_GROK_MD.trim()
+        {
+            expanded_prompt.push_str("\n\n## Profile Persistent Site Notes\n");
+            expanded_prompt.push_str(trimmed_notes);
+        }
+
+        if let Some(schema) = spec.effective_output_schema() {
+            expanded_prompt.push_str(
+                "\n\n## Required Structured Output Schema\nReturn your final response as valid JSON matching this JSON Schema:\n```json\n",
+            );
+            expanded_prompt
+                .push_str(&serde_json::to_string_pretty(schema).unwrap_or_else(|_| "{}".into()));
+            expanded_prompt.push_str("\n```");
+        }
+
         let open_spec = SessionOpenSpec {
             action_budget: normalized_action_budget(&spec),
             lease_ttl_secs: Some(900),
@@ -1087,6 +1126,7 @@ impl HarnessCoordinator {
             input_realism: spec.resolved_input_realism(),
             navigation_policy: spec.navigation_policy.clone(),
             themed: crate::launch::pinned_engine_major(self.launcher.data_root()).is_some(),
+            record_trace: true,
         };
 
         let session_view = match self.sessions.open(profile.id, open_spec).await {
@@ -1129,6 +1169,16 @@ impl HarnessCoordinator {
         )
         .await;
 
+        if let Ok((recorded_steps, recorded_params)) =
+            self.sessions.recorded_trace(&session_view.id).await
+        {
+            if !recorded_steps.is_empty() {
+                let mut inner = managed.inner.lock().await;
+                inner.compiled_steps = recorded_steps;
+                inner.compiled_params = recorded_params;
+            }
+        }
+
         let _ = self.sessions.close(&session_view.id, Some(false)).await;
     }
 
@@ -1146,8 +1196,11 @@ impl HarnessCoordinator {
     ) {
         let mut current_prompt = base_prompt.clone();
         let mut last_error = String::from("No harness drivers configured");
+        let mut handoff_resumes: u32 = 0;
+        let mut idx: usize = 0;
 
-        for (idx, driver) in drivers.iter().enumerate() {
+        while idx < drivers.len() {
+            let driver = &drivers[idx];
             if managed.cancelled.load(Ordering::Relaxed) {
                 self.finish_task(
                     managed,
@@ -1186,9 +1239,18 @@ impl HarnessCoordinator {
             let task_for_pump = managed.clone();
             let cfg_for_pump = cfg.clone();
             let usage_atomics = self.usage_totals.clone();
+            let sessions_for_pump = self.sessions.clone();
+            let sid_for_pump = session_id.to_string();
             let pump = tokio::spawn(async move {
                 while let Some(ev) = events_rx.recv().await {
-                    apply_driver_event(&task_for_pump, &cfg_for_pump, &usage_atomics, ev).await;
+                    apply_driver_event(
+                        &task_for_pump,
+                        &cfg_for_pump,
+                        &usage_atomics,
+                        Some((&sessions_for_pump, sid_for_pump.as_str())),
+                        ev,
+                    )
+                    .await;
                 }
             });
 
@@ -1198,7 +1260,35 @@ impl HarnessCoordinator {
 
             match outcome {
                 Ok(done) => {
-                    self.complete_task_verdict(managed, done).await;
+                    // Spec'd 1-turn repair: if an output_schema is configured and the
+                    // verdict violates it, re-run exactly one corrective turn on the same
+                    // driver/session before failing the task outright.
+                    let done = self
+                        .repair_verdict_once(
+                            driver.as_ref(),
+                            managed,
+                            session_id,
+                            &lease_id,
+                            auto_approve,
+                            cfg,
+                            tier,
+                            done,
+                        )
+                        .await;
+                    match done {
+                        Ok(final_outcome) => {
+                            self.complete_task_verdict(managed, final_outcome).await;
+                        }
+                        Err(reason) => {
+                            self.finish_task(
+                                managed,
+                                TaskState::Failed,
+                                Some(reason),
+                                Some("schema_validation_failed"),
+                            )
+                            .await;
+                        }
+                    }
                     return;
                 }
                 Err(HarnessError::Cancelled) => {
@@ -1229,7 +1319,95 @@ impl HarnessCoordinator {
                         format!("{} unavailable ({reason})", tier.as_str()),
                     )
                     .await;
+                    idx += 1;
                     continue;
+                }
+                Err(HarnessError::HumanHandoffRequired { kind, reason }) => {
+                    if let Ok(fresh_lease) = self.sessions.rotate_lease(session_id).await {
+                        lease_id = fresh_lease;
+                    }
+                    let live_url = self
+                        .sessions
+                        .observe_with_lease(
+                            session_id,
+                            SessionObserveRequest {
+                                compact_delta: false,
+                                ..Default::default()
+                            },
+                            Some(&lease_id),
+                        )
+                        .await
+                        .ok()
+                        .map(|o| o.snapshot.url);
+
+                    match self
+                        .await_human_handoff_confirmation(
+                            managed,
+                            &kind,
+                            &reason,
+                            live_url.as_deref(),
+                        )
+                        .await
+                    {
+                        Some(true) if handoff_resumes < 8 => {
+                            handoff_resumes += 1;
+                            if let Ok(fresh_lease) = self.sessions.rotate_lease(session_id).await {
+                                lease_id = fresh_lease;
+                            }
+                            let journal =
+                                self.sessions.journal(session_id).await.unwrap_or_default();
+                            let resumed_url = self
+                                .sessions
+                                .observe_with_lease(
+                                    session_id,
+                                    SessionObserveRequest {
+                                        compact_delta: false,
+                                        ..Default::default()
+                                    },
+                                    Some(&lease_id),
+                                )
+                                .await
+                                .ok()
+                                .map(|o| o.snapshot.url);
+                            current_prompt = format_human_handoff_resume_prompt(
+                                &base_prompt,
+                                &journal,
+                                resumed_url.as_deref(),
+                            );
+                            self.emit_tier_transition(
+                                managed,
+                                "human_handoff_resumed",
+                                format!(
+                                    "Operator resumed after {kind}; continuing on {}",
+                                    tier.as_str()
+                                ),
+                            )
+                            .await;
+                            continue;
+                        }
+                        Some(false) if idx + 1 < drivers.len() => {
+                            last_error = reason.clone();
+                            let journal =
+                                self.sessions.journal(session_id).await.unwrap_or_default();
+                            current_prompt = format_failover_resume_prompt(
+                                &base_prompt,
+                                &journal,
+                                live_url.as_deref(),
+                            );
+                            idx += 1;
+                            continue;
+                        }
+                        _ => {
+                            self.finish_task(
+                                managed,
+                                TaskState::Cancelled,
+                                Some("Stopped during operator verification handoff".into()),
+                                None,
+                            )
+                            .await;
+                            return;
+                        }
+                    }
                 }
                 Err(HarnessError::RecoverableCrash { reason }) => {
                     last_error = reason.clone();
@@ -1295,6 +1473,7 @@ impl HarnessCoordinator {
                         ),
                     )
                     .await;
+                    idx += 1;
                 }
             }
         }
@@ -1379,6 +1558,61 @@ impl HarnessCoordinator {
         }
     }
 
+    async fn await_human_handoff_confirmation(
+        &self,
+        managed: &Arc<ManagedHarnessTask>,
+        kind: &str,
+        reason: &str,
+        observed_url: Option<&str>,
+    ) -> Option<bool> {
+        {
+            let mut inner = managed.inner.lock().await;
+            inner.state = TaskState::AwaitingHuman;
+            inner.phase = Some("needs_you".into());
+            inner.failover_gate_approved = None;
+            let url_str = observed_url.unwrap_or("").to_string();
+            let now_str = hollow_store::now_rfc3339();
+            inner.human_gate = Some(HumanGateView {
+                kind: kind.to_string(),
+                reason: reason.to_string(),
+                observed_url: url_str.clone(),
+                triggered_at: now_str.clone(),
+                lease_expires_at: now_str,
+                timeout_policy: crate::proofs::HumanTimeoutPolicy::DetachKeepBrowser,
+            });
+            inner.pending_approval = Some(PendingApproval {
+                risk: ActionRisk::Submit,
+                label: "Complete verification in browser, then Resume".into(),
+                url: url_str,
+            });
+            inner.updated_at = OffsetDateTime::now_utc();
+            inner.event_seq += 1;
+            managed.emit(TaskEvent {
+                seq: inner.event_seq,
+                task_id: managed.id,
+                kind: "gate_requested".into(),
+                state: TaskState::AwaitingHuman,
+                step_index: None,
+                detail: Some(reason.to_string()),
+                timestamp: hollow_store::now_rfc3339(),
+            });
+            managed.persist(&inner).await;
+        }
+
+        loop {
+            managed.gate_notify.notified().await;
+            if managed.cancelled.load(Ordering::Relaxed) {
+                return None;
+            }
+            let mut inner = managed.inner.lock().await;
+            if let Some(decision) = inner.failover_gate_approved.take() {
+                inner.human_gate = None;
+                inner.pending_approval = None;
+                return Some(decision);
+            }
+        }
+    }
+
     async fn set_task_running_tier(&self, managed: &Arc<ManagedHarnessTask>, tier: HarnessKind) {
         let mut inner = managed.inner.lock().await;
         inner.state = TaskState::Running;
@@ -1396,6 +1630,136 @@ impl HarnessCoordinator {
             timestamp: hollow_store::now_rfc3339(),
         });
         managed.persist(&inner).await;
+    }
+
+    /// Validates a completed verdict against the task's `output_schema` and, on violation,
+    /// re-runs exactly **one** corrective turn on the same driver and session. Returns the
+    /// (possibly repaired) outcome, or the failure reason if the repair turn also misses.
+    ///
+    /// A task with no configured schema, or one whose verdict already validates, short-circuits
+    /// and is returned unchanged so the happy path costs nothing extra.
+    #[allow(clippy::too_many_arguments)]
+    async fn repair_verdict_once(
+        &self,
+        driver: &dyn HarnessDriver,
+        managed: &Arc<ManagedHarnessTask>,
+        session_id: &str,
+        lease_id: &str,
+        auto_approve: bool,
+        cfg: &HarnessConfig,
+        tier: HarnessKind,
+        done: HarnessOutcome,
+    ) -> Result<HarnessOutcome, String> {
+        let Some(ref schema) = managed.output_schema else {
+            return Ok(done);
+        };
+
+        // First pass: does the verdict already satisfy the schema?
+        let first_violation = match done
+            .structured_result
+            .clone()
+            .or_else(|| super::types::extract_json_value_from_text(&done.final_text))
+        {
+            None => Some(
+                "output_schema required valid JSON, but the agent response contained no JSON \
+                 object/array"
+                    .to_string(),
+            ),
+            Some(val) => super::types::validate_json_against_schema(&val, schema).err(),
+        };
+        let Some(violation) = first_violation else {
+            return Ok(done);
+        };
+
+        // One corrective turn, directed at the specific violation we observed.
+        self.emit_tier_transition(
+            managed,
+            "schema_repair",
+            format!(
+                "{} verdict violated output_schema; requesting 1-turn repair",
+                tier.as_str()
+            ),
+        )
+        .await;
+
+        let repair_prompt = format!(
+            "Your previous answer did not satisfy the required output_schema.\n\
+             Violation: {violation}\n\
+             Schema: {schema}\n\
+             Reply with ONLY a corrected JSON value that validates against that schema. \
+             No prose, no markdown fences."
+        );
+
+        let (events_tx, mut events_rx) = mpsc::channel::<HarnessEvent>(64);
+        let (control_tx, control_rx) = mpsc::channel::<HarnessControl>(16);
+        *managed.control_tx.lock().await = Some(control_tx);
+
+        let ctx = HarnessRunContext {
+            task_id: managed.id,
+            profile_id: managed.profile_id,
+            session_id: session_id.to_string(),
+            lease_id: lease_id.to_string(),
+            prompt: repair_prompt,
+            max_steps: 1,
+            auto_approve,
+            require_plan_review: false,
+            data_root: self.data_root.clone(),
+            api_loopback_url: self.api_loopback_url.lock().await.clone(),
+            worker_bearer_token: self.worker_token.lock().await.clone(),
+            mcp_binary: None,
+            config: cfg.clone(),
+            sessions: self.sessions.clone(),
+        };
+
+        let task_for_pump = managed.clone();
+        let cfg_for_pump = cfg.clone();
+        let usage_atomics = self.usage_totals.clone();
+        let sessions_for_pump = self.sessions.clone();
+        let sid_for_pump = session_id.to_string();
+        let pump = tokio::spawn(async move {
+            while let Some(ev) = events_rx.recv().await {
+                apply_driver_event(
+                    &task_for_pump,
+                    &cfg_for_pump,
+                    &usage_atomics,
+                    Some((&sessions_for_pump, sid_for_pump.as_str())),
+                    ev,
+                )
+                .await;
+            }
+        });
+
+        let repaired = driver.run_session(ctx, events_tx, control_rx).await;
+        *managed.control_tx.lock().await = None;
+        let _ = pump.await;
+
+        let repaired = match repaired {
+            Ok(r) => r,
+            Err(HarnessError::Cancelled) => return Err("Cancelled during schema repair".into()),
+            Err(e) => return Err(format!("output_schema repair turn failed: {e}")),
+        };
+
+        // Second pass: the repair turn must validate, or the task genuinely fails.
+        match repaired
+            .structured_result
+            .clone()
+            .or_else(|| super::types::extract_json_value_from_text(&repaired.final_text))
+        {
+            None => Err(
+                "output_schema required valid JSON, but the repair turn contained no JSON \
+                 object/array"
+                    .into(),
+            ),
+            Some(val) => match super::types::validate_json_against_schema(&val, schema) {
+                Ok(()) => Ok(HarnessOutcome {
+                    structured_result: Some(val),
+                    ..repaired
+                }),
+                Err(err) => Err(format!(
+                    "output_schema validation failed after 1-turn repair: {err}"
+                )),
+            },
+        }
     }
 
     async fn emit_tier_transition(
@@ -1419,28 +1783,92 @@ impl HarnessCoordinator {
     }
 
     async fn complete_task_verdict(&self, managed: &Arc<ManagedHarnessTask>, done: HarnessOutcome) {
+        let structured = done
+            .structured_result
+            .or_else(|| super::types::extract_json_value_from_text(&done.final_text));
+        if let Some(ref schema) = managed.output_schema {
+            match structured.as_ref() {
+                Some(val) => {
+                    if let Err(err) = super::types::validate_json_against_schema(val, schema) {
+                        self.finish_task(
+                            managed,
+                            TaskState::Failed,
+                            Some(format!("output_schema validation failed: {err}")),
+                            Some("schema_validation_failed"),
+                        )
+                        .await;
+                        return;
+                    }
+                }
+                None => {
+                    self.finish_task(
+                        managed,
+                        TaskState::Failed,
+                        Some(
+                            "output_schema required valid JSON, but the agent response contained no JSON object/array"
+                                .into(),
+                        ),
+                        Some("schema_validation_failed"),
+                    )
+                    .await;
+                    return;
+                }
+            }
+        }
+
         self.usage_totals
             .completed_tasks
             .fetch_add(1, Ordering::Relaxed);
-        let mut inner = managed.inner.lock().await;
-        inner.state = TaskState::Done;
-        inner.phase = None;
-        inner.human_gate = None;
-        inner.pending_approval = None;
-        inner.result = Some(done.final_text.clone());
-        inner.structured_result = done.structured_result;
-        inner.updated_at = OffsetDateTime::now_utc();
-        inner.event_seq += 1;
-        managed.emit(TaskEvent {
-            seq: inner.event_seq,
-            task_id: managed.id,
-            kind: "task_finished".into(),
-            state: TaskState::Done,
-            step_index: None,
-            detail: Some(done.final_text),
-            timestamp: hollow_store::now_rfc3339(),
+        {
+            let mut inner = managed.inner.lock().await;
+            inner.state = TaskState::Done;
+            inner.phase = None;
+            inner.human_gate = None;
+            inner.pending_approval = None;
+            inner.result = Some(done.final_text.clone());
+            inner.structured_result = structured;
+            inner.updated_at = OffsetDateTime::now_utc();
+            inner.event_seq += 1;
+            managed.emit(TaskEvent {
+                seq: inner.event_seq,
+                task_id: managed.id,
+                kind: "task_finished".into(),
+                state: TaskState::Done,
+                step_index: None,
+                detail: Some(done.final_text),
+                timestamp: hollow_store::now_rfc3339(),
+            });
+            managed.persist(&inner).await;
+        }
+        self.dispatch_webhook_if_configured(managed).await;
+    }
+
+    async fn dispatch_webhook_if_configured(&self, managed: &Arc<ManagedHarnessTask>) {
+        let Some(raw_url) = managed
+            .webhook_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|u| !u.is_empty())
+        else {
+            return;
+        };
+        let allowed = raw_url.starts_with("https://")
+            || raw_url.starts_with("http://127.0.0.1")
+            || raw_url.starts_with("http://localhost")
+            || raw_url.starts_with("http://[::1]");
+        if !allowed {
+            return;
+        }
+        let url = raw_url.to_string();
+        let payload = managed.view().await;
+        tokio::spawn(async move {
+            if let Ok(client) = reqwest::Client::builder()
+                .timeout(Duration::from_secs(10))
+                .build()
+            {
+                let _ = client.post(&url).json(&payload).send().await;
+            }
         });
-        managed.persist(&inner).await;
     }
 
     async fn finish_task(
@@ -1488,6 +1916,8 @@ impl HarnessCoordinator {
             });
         }
         managed.persist(&inner).await;
+        drop(inner);
+        self.dispatch_webhook_if_configured(managed).await;
     }
 
     pub async fn list(&self) -> Vec<TaskView> {
@@ -1864,6 +2294,94 @@ impl HarnessCoordinator {
         }
         Ok(t.view().await)
     }
+
+    pub async fn pin_element_steer(
+        &self,
+        id: &TaskId,
+        req: super::types::PinElementSteerRequest,
+    ) -> Result<TaskView, AgentError> {
+        let sel = req.selector.trim();
+        if sel.is_empty() {
+            return Err(AgentError::BadRequest("selector must not be empty".into()));
+        }
+        let mut msg = format!("Operator pinned element `{sel}`");
+        if let Some(lbl) = req
+            .label
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            msg.push_str(&format!(" ({lbl:?})"));
+        }
+        if let Some(note) = req.note.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            msg.push_str(&format!(": {note}"));
+        } else {
+            msg.push_str(" — focus your next browser action on this element.");
+        }
+        self.nudge(id, msg).await
+    }
+
+    pub async fn compile_task_playbook(
+        &self,
+        id: &TaskId,
+        req: super::types::CompilePlaybookRequest,
+    ) -> Result<crate::playbooks::PlaybookView, AgentError> {
+        let t = self
+            .tasks
+            .lock()
+            .await
+            .get(id)
+            .cloned()
+            .ok_or(AgentError::NoSuchTask)?;
+        let (mut steps, params, max_steps) = {
+            let inner = t.inner.lock().await;
+            (
+                inner.compiled_steps.clone(),
+                inner.compiled_params.clone(),
+                inner.max_steps,
+            )
+        };
+        if steps.is_empty() {
+            if let Some(ref u) = t.initial_url {
+                steps.push(crate::playbooks::PlaybookStep::Navigate { url: u.clone() });
+            }
+            steps.push(crate::playbooks::PlaybookStep::AgentStep {
+                goal: t.task.clone(),
+                max_steps: Some(max_steps.clamp(1, 12)),
+                output_key: Some("result".into()),
+            });
+        }
+        let default_name = {
+            let preview: String = t.task.chars().take(42).collect();
+            format!("Compiled: {}", preview.trim())
+        };
+        let name = req
+            .name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or(default_name);
+        let description = req
+            .description
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("Auto-compiled from task {} ({})", t.id, t.task));
+
+        self.service
+            .create_playbook(crate::playbooks::PlaybookInput {
+                name,
+                description,
+                parameters: params,
+                steps,
+                proofs: Vec::new(),
+                on_locator_miss: Default::default(),
+            })
+            .await
+            .map_err(|e| AgentError::BadRequest(e.to_string()))
+    }
 }
 
 /// Handle returned by [`HarnessCoordinator::run_session_across_drivers`] for tests.
@@ -1889,8 +2407,22 @@ async fn apply_driver_event(
     task: &Arc<ManagedHarnessTask>,
     cfg: &HarnessConfig,
     totals: &UsageAtomics,
+    flight_ctx: Option<(&Arc<SessionHub>, &str)>,
     ev: HarnessEvent,
 ) {
+    let flight_frame =
+        if task.record_flight_frames && matches!(ev, HarnessEvent::StepCompleted { .. }) {
+            match flight_ctx {
+                Some((hub, sid)) => hub
+                    .capture_compact_frame(sid)
+                    .await
+                    .map(|(_, data_url)| data_url),
+                None => None,
+            }
+        } else {
+            None
+        };
+
     let mut inner = task.inner.lock().await;
     inner.updated_at = OffsetDateTime::now_utc();
     match ev {
@@ -1946,7 +2478,12 @@ async fn apply_driver_event(
             elapsed_ms,
             ..
         } => {
-            let rec = StepRecord::new(step_index, label, outcome.clone()).with_elapsed(elapsed_ms);
+            let mut rec =
+                StepRecord::new(step_index, label, outcome.clone()).with_elapsed(elapsed_ms);
+            if let Some(frame) = flight_frame {
+                inner.live_screenshot = Some(frame.clone());
+                rec.screenshot_data_url = Some(frame);
+            }
             inner.steps.push(rec);
             inner.event_seq += 1;
             let seq = inner.event_seq;
@@ -2070,6 +2607,24 @@ pub fn format_failover_resume_prompt(
     out.push_str(
         "The following steps have ALREADY been executed on this live browser tab. \
          Inspect the current page state and continue from here without repeating completed steps:\n",
+    );
+    out.push_str(&format_journal_digest(journal));
+    out
+}
+
+pub fn format_human_handoff_resume_prompt(
+    original_prompt: &str,
+    journal: &[ActionJournalEntry],
+    live_url: Option<&str>,
+) -> String {
+    let mut out =
+        format!("{original_prompt}\n\n---\n## Operator Verification Completed — Resume Context\n");
+    if let Some(u) = live_url.filter(|s| !s.is_empty()) {
+        out.push_str(&format!("Current live browser tab URL: {u}\n"));
+    }
+    out.push_str(
+        "The human operator just completed the required verification / challenge step in the open browser window. \
+         Call `session_observe` to inspect the updated page state and continue the remaining task steps without repeating already-completed actions:\n",
     );
     out.push_str(&format_journal_digest(journal));
     out

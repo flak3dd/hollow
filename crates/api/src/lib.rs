@@ -40,8 +40,9 @@ pub mod vault;
 pub use archives::{ArchiveExport, ArchiveInspectView, ArchiveOpError, ArchivePathBody};
 pub use autofill::{
     ApproveFillBody, AutofillCoordinator, AutofillGuardrail, AutofillPresetInput,
-    AutofillPresetView, ExecuteFillResult, PendingFillApprovalView, ProposedFillField,
-    RedactionShield, RejectFillBody, RequestFillApprovalBody,
+    AutofillPresetView, CardTransactionInput, CardTransactionOutcomeView, ExecuteFillResult,
+    PendingFillApprovalView, ProposedFillField, RedactionShield, RejectFillBody,
+    RequestFillApprovalBody,
 };
 pub use batches::{
     BatchCoordinator, BatchEvent, BatchPartitionView, BatchSpec, BatchView, BatchWorkload,

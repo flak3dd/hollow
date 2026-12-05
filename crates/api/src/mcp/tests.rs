@@ -585,7 +585,7 @@ fn tool_failures_become_is_error_results_and_protocol_errors_stay() {
 #[test]
 fn tool_catalog_is_sorted_and_non_empty() {
     let cat = Toolset::tool_catalog();
-    assert_eq!(cat.len(), 70, "got {} tools", cat.len());
+    assert_eq!(cat.len(), 76, "got {} tools", cat.len());
     let mut sorted = cat.clone();
     sorted.sort_by(|a, b| a.0.cmp(&b.0));
     assert_eq!(cat, sorted);

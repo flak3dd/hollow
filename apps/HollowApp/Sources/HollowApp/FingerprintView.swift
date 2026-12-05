@@ -454,10 +454,10 @@ struct FingerprintView: View {
                     }
                 } else {
                     LazyVGrid(columns: pillarCols, spacing: 8) {
-                        standbyPillarTile("IP & Network", detail: "Proxy · Geo", gates: "G1·G3·G6")
+                        standbyPillarTile("IP & Network", detail: "Proxy · Billing Geo", gates: "G1·G3·G6·G8")
                         standbyPillarTile("Transport", detail: "TLS · JA4", gates: "G2·G7")
-                        standbyPillarTile("Browser & GPU", detail: "WebGL · Fonts", gates: "G4·G8·G9")
-                        standbyPillarTile("Storage", detail: "Age · WAF", gates: "G5·G10")
+                        standbyPillarTile("Browser & GPU", detail: "WebGL · 3DS Cadence", gates: "G4·G10")
+                        standbyPillarTile("Storage & Card", detail: "Age · WAF · Velocity", gates: "G5·G9")
                     }
                 }
 
@@ -969,10 +969,10 @@ struct FingerprintView: View {
                         }
                     } else {
                         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 4), alignment: .leading, spacing: 8) {
-                            standbyPillarTile("L1 · IP & Network", detail: "Proxy · ASN · Geo", gates: "G1·G3·G6")
+                            standbyPillarTile("L1 · IP & Network", detail: "Proxy · Billing Geo", gates: "G1·G3·G6·G8")
                             standbyPillarTile("L2 · Transport", detail: "TLS/JA4 · HTTP/2", gates: "G2·G7")
-                            standbyPillarTile("L3 · Browser & GPU", detail: "UA-CH · WebGL · Fonts", gates: "G4·G8·G9")
-                            standbyPillarTile("L4 · Storage", detail: "Cookie Age · WAF Jar", gates: "G5·G10")
+                            standbyPillarTile("L3 · Browser & GPU", detail: "UA-CH · WebGL · 3DS", gates: "G4·G10")
+                            standbyPillarTile("L4 · Storage & Card", detail: "Cookie Age · Velocity", gates: "G5·G9")
                         }
                     }
 

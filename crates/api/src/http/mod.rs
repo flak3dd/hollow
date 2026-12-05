@@ -206,6 +206,24 @@ fn router_with_schedules(
             post(reject_autofill_request),
         )
         .route("/autofill/receipts", get(list_autofill_receipts))
+        .route(
+            "/autofill/transactions",
+            get(list_card_transactions_http).post(record_card_transaction_http),
+        )
+        .route(
+            "/autofill/presets/{id}/velocity",
+            get(get_card_velocity_http),
+        )
+        .route(
+            "/autofill/presets/{id}/reset-cooldown",
+            post(reset_card_cooldown_http),
+        )
+        .route(
+            "/cards/transactions",
+            get(list_card_transactions_http).post(record_card_transaction_http),
+        )
+        .route("/cards/{id}/velocity", get(get_card_velocity_http))
+        .route("/cards/{id}/reset-cooldown", post(reset_card_cooldown_http))
         .route("/proxies", get(list_proxies).post(create_proxy))
         .route("/proxies/test", post(test_proxy_draft))
         .route("/proxies/probes", get(list_proxy_probes))
@@ -301,6 +319,7 @@ fn router_with_schedules(
             post(session_rotate_lease_http),
         )
         .route("/sessions/{sid}/tabs", get(session_tabs))
+        .route("/sessions/{sid}/downloads", get(session_downloads_http))
         .route("/sessions/{sid}/network/watch", post(session_watch_network))
         .route("/sessions/{sid}/network/entries", get(session_read_network))
         .route("/sessions/{sid}/record/start", post(session_record_start))
@@ -332,6 +351,10 @@ fn router_with_schedules(
         )
         // Tier 3: Durable autonomous sagas + SSE + Human Gate + Fleet Batches + Mirrored Focus + Memory Cloud
         .route("/profiles/{id}/agent-mirror", get(get_profile_agent_mirror))
+        .route(
+            "/profiles/{id}/agent-notes",
+            get(get_profile_agent_notes_http).put(put_profile_agent_notes_http),
+        )
         .route("/profiles/{id}/task", post(start_task))
         .route("/profiles/{id}/tasks", post(start_task))
         .route("/tasks", get(list_tasks))
@@ -344,6 +367,11 @@ fn router_with_schedules(
         .route("/tasks/{id}/takeover", post(takeover_task))
         .route("/tasks/{id}/handback", post(handback_task))
         .route("/tasks/{id}/message", post(message_task))
+        .route("/tasks/{id}/pin", post(pin_element_task_http))
+        .route(
+            "/tasks/{id}/compile-playbook",
+            post(compile_task_playbook_http),
+        )
         .route("/tasks/{id}/extend", post(extend_task))
         .route("/tasks/{id}/approve", post(approve_task))
         .route("/tasks/{id}/auto-approve", post(auto_approve_task))
@@ -366,6 +394,7 @@ fn router_with_schedules(
         .route("/batches", get(list_batches).post(start_batch))
         .route("/batches/{id}", get(get_batch))
         .route("/batches/{id}/cancel", post(cancel_batch))
+        .route("/batches/{id}/export", get(export_batch_http))
         .route("/batches/{id}/events", get(stream_batch_events))
         .route("/agent/config", get(get_agent_config).put(put_agent_config))
         .route("/agent/config/health", get(get_agent_config_health))
@@ -546,6 +575,9 @@ async fn authorize_scoped_request(
 
     let segs: Vec<&str> = path.trim_start_matches('/').split('/').collect();
     match segs.as_slice() {
+        ["vault", "secrets"] if is_read => {
+            !rec.name.starts_with("ios-companion:") && (caps.observe || caps.manage_vault)
+        }
         ["vault", ..] => {
             if restricted {
                 return false;
@@ -561,8 +593,27 @@ async fn authorize_scoped_request(
             // creating, editing, or deleting encrypted cards/presets requires root desktop token.
             is_read && !restricted && caps.observe
         }
-        ["autofill", "approvals"] | ["autofill", "receipts"] => is_read && caps.observe,
-        ["autofill", "approvals", "request"] => *method == Method::POST && caps.session_act,
+        ["autofill", "approvals"]
+        | ["autofill", "receipts"]
+        | ["autofill", "transactions"]
+        | ["autofill", "presets", _, "velocity"]
+        | ["cards", "transactions"]
+        | ["cards", _, "velocity"] => {
+            if is_read {
+                caps.observe
+            } else {
+                (*method == Method::POST)
+                    && (segs.as_slice() == ["autofill", "transactions"]
+                        || segs.as_slice() == ["cards", "transactions"])
+                    && (caps.session_act || caps.run_tasks || caps.manage_vault)
+            }
+        }
+        ["autofill", "presets", _, "reset-cooldown"] | ["cards", _, "reset-cooldown"] => {
+            !restricted && *method == Method::POST && (caps.manage_vault || caps.manage_profiles)
+        }
+        ["autofill", "approvals", "request"] => {
+            *method == Method::POST && caps.session_act && !rec.name.starts_with("ios-companion:")
+        }
         ["autofill", "approvals", _, "approve"] | ["autofill", "approvals", _, "reject"] => {
             *method == Method::POST && caps.run_tasks
         }
@@ -629,6 +680,13 @@ async fn authorize_scoped_request(
                 ["route"] | ["tabs"] => caps.observe,
                 ["viewport", "frame"] => is_read && caps.observe,
                 ["agent-mirror"] => *method == Method::GET && caps.observe,
+                ["agent-notes"] => {
+                    if is_read {
+                        caps.observe || caps.run_tasks
+                    } else {
+                        caps.manage_profiles || caps.run_tasks
+                    }
+                }
                 ["trust"] => {
                     if is_read {
                         caps.observe || caps.run_tasks
@@ -674,7 +732,7 @@ async fn authorize_scoped_request(
                         caps.session_act
                     }
                 }
-                ["observe"] | ["tabs"] => caps.observe,
+                ["observe"] | ["tabs"] | ["downloads"] => caps.observe,
                 ["network", "entries"] => caps.observe,
                 _ => caps.session_act,
             }
@@ -1389,6 +1447,9 @@ struct CoherenceAuditQuery {
     /// Whether to include `amiunique.org/fingerprint` check (defaults to `true`).
     #[serde(default)]
     amiunique: Option<bool>,
+    /// Optional payment card preset ID or alias to evaluate against this profile (`G8`–`G10`).
+    #[serde(default)]
+    card_id: Option<String>,
 }
 
 /// Runs the 4-Pillar, 10-Gate Multiplicative Coherence & Hygiene Audit
@@ -1407,6 +1468,7 @@ async fn coherence_profile(
     };
     let opts = crate::fingerprint::CoherenceAuditOptions {
         include_amiunique: q.amiunique.unwrap_or(true),
+        card_preset_id: q.card_id,
     };
     match crate::fingerprint::audit_coherence_with_options(&s.service, &s.launcher, &id, opts).await
     {
@@ -1431,6 +1493,7 @@ async fn fix_coherence_profile(
     };
     let opts = crate::fingerprint::CoherenceAuditOptions {
         include_amiunique: q.amiunique.unwrap_or(true),
+        card_preset_id: q.card_id,
     };
     match crate::fingerprint::auto_fix_coherence_with_options(&s.service, &s.launcher, &id, opts)
         .await
@@ -2449,9 +2512,19 @@ async fn revoke_scoped_token(State(s): State<AppState>, Path(id): Path<String>) 
 
 // ---- secret vault (Pillar 4 / Decision A2) ----
 
-async fn list_vault_secrets(State(s): State<AppState>) -> Response {
+async fn list_vault_secrets(State(s): State<AppState>, headers: HeaderMap) -> Response {
     match s.service.list_vault_secrets().await {
-        Ok(v) => Json(v).into_response(),
+        Ok(mut v) => {
+            if let Some(rec) = resolve_request_scoped_record(&s, &headers).await {
+                if !rec.allowed_profiles.is_empty() {
+                    v.retain(|sec| {
+                        sec.profile_id
+                            .is_none_or(|pid| rec.allowed_profiles.contains(&pid))
+                    });
+                }
+            }
+            Json(v).into_response()
+        }
         Err(e) => e.into_response(),
     }
 }
@@ -2666,6 +2739,99 @@ async fn list_autofill_receipts(
     }
 }
 
+#[derive(Debug, Default, serde::Deserialize)]
+struct CardTransactionsQuery {
+    #[serde(default)]
+    profile_id: Option<String>,
+    #[serde(default)]
+    card_id: Option<String>,
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+async fn list_card_transactions_http(
+    State(s): State<AppState>,
+    Query(q): Query<CardTransactionsQuery>,
+) -> Response {
+    let pid = match q
+        .profile_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+    {
+        Some(raw) => match parse_id(raw) {
+            Ok(id) => Some(id),
+            Err(e) => return e.into_response(),
+        },
+        None => None,
+    };
+    let limit = q.limit.unwrap_or(50).clamp(1, 200);
+    match s
+        .service
+        .list_card_transactions(pid.as_ref(), q.card_id.as_deref(), limit)
+        .await
+    {
+        Ok(rows) => Json(rows).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn record_card_transaction_http(
+    State(s): State<AppState>,
+    Json(mut input): Json<crate::autofill::CardTransactionInput>,
+) -> Response {
+    if input.fill_to_submit_ms.is_none() {
+        if let Some(ref cid) = input.card_preset_id {
+            if let Ok(card) = s.service.resolve_card_preset(cid).await {
+                input.fill_to_submit_ms = s
+                    .autofill
+                    .elapsed_since_card_fill_ms(input.profile_id.or(card.profile_id), &card.id);
+            }
+        }
+    }
+    match s.service.record_card_transaction(input).await {
+        Ok(out) => (StatusCode::CREATED, Json(out)).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn get_card_velocity_http(State(s): State<AppState>, Path(id): Path<String>) -> Response {
+    let card = match s.service.resolve_card_preset(&id).await {
+        Ok(c) => c,
+        Err(e) => return e.into_response(),
+    };
+    match s
+        .service
+        .summarize_card_velocity(
+            Some(&card.id),
+            card.profile_id.as_ref(),
+            card.metadata.cooldown_until.as_deref(),
+        )
+        .await
+    {
+        Ok(vel) => Json(vel).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+#[derive(Debug, Default, serde::Deserialize)]
+struct ResetCardCooldownBody {
+    #[serde(default)]
+    profile_id: Option<ProfileId>,
+}
+
+async fn reset_card_cooldown_http(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+    body: Option<Json<ResetCardCooldownBody>>,
+) -> Response {
+    let pid = body.and_then(|Json(b)| b.profile_id);
+    match s.service.reset_card_cooldown(&id, pid).await {
+        Ok(preset) => Json(preset).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
 async fn sync_launcher_vault_aliases(service: &Service, launcher: &Launcher) {
     if let Ok(secrets) = service.list_vault_secrets().await {
         let aliases = secrets.into_iter().map(|s| s.alias).collect();
@@ -2799,6 +2965,10 @@ async fn session_watch_network(
 struct ReadNetworkQuery {
     #[serde(default)]
     clear: bool,
+    #[serde(default)]
+    url_contains: Option<String>,
+    #[serde(default)]
+    json_only: bool,
 }
 
 async fn session_read_network(
@@ -2806,8 +2976,20 @@ async fn session_read_network(
     Path(sid): Path<String>,
     Query(q): Query<ReadNetworkQuery>,
 ) -> Response {
-    match s.agents.sessions().read_network(&sid, q.clear).await {
+    match s
+        .agents
+        .sessions()
+        .read_network_filtered(&sid, q.clear, q.url_contains.as_deref(), q.json_only)
+        .await
+    {
         Ok(entries) => Json(entries).into_response(),
+        Err(e) => session_error_response(&e),
+    }
+}
+
+async fn session_downloads_http(State(s): State<AppState>, Path(sid): Path<String>) -> Response {
+    match s.agents.sessions().list_downloads(&sid).await {
+        Ok(files) => Json(files).into_response(),
         Err(e) => session_error_response(&e),
     }
 }
@@ -3850,6 +4032,96 @@ async fn cancel_batch(State(s): State<AppState>, Path(id): Path<String>) -> Resp
     match s.agents.batches().cancel(&id).await {
         Ok(v) => Json(v).into_response(),
         Err(e) => e.into_response(),
+    }
+}
+
+#[derive(Debug, Default, serde::Deserialize)]
+struct ExportBatchQuery {
+    #[serde(default)]
+    format: Option<String>,
+}
+
+async fn export_batch_http(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+    Query(q): Query<ExportBatchQuery>,
+) -> Response {
+    let fmt = q.format.as_deref().unwrap_or("jsonl");
+    match s.agents.batches().export(&id, fmt).await {
+        Ok((content_type, body)) => (
+            StatusCode::OK,
+            [(axum::http::header::CONTENT_TYPE, content_type)],
+            body,
+        )
+            .into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+#[derive(Debug, Default, serde::Deserialize)]
+struct ProfileAgentNotesBody {
+    notes: String,
+}
+
+async fn get_profile_agent_notes_http(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+) -> Response {
+    let pid = match parse_id(&id) {
+        Ok(pid) => pid,
+        Err(e) => return e.into_response(),
+    };
+    if let Err(e) = s.service.get_profile(&pid).await {
+        return e.into_response();
+    }
+    let notes = crate::harness::read_profile_agent_notes(s.agents.data_root(), pid);
+    Json(serde_json::json!({ "profile_id": pid, "notes": notes })).into_response()
+}
+
+async fn put_profile_agent_notes_http(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<ProfileAgentNotesBody>,
+) -> Response {
+    let pid = match parse_id(&id) {
+        Ok(pid) => pid,
+        Err(e) => return e.into_response(),
+    };
+    if let Err(e) = s.service.get_profile(&pid).await {
+        return e.into_response();
+    }
+    match crate::harness::write_profile_agent_notes(s.agents.data_root(), pid, &body.notes) {
+        Ok(saved) => Json(serde_json::json!({ "profile_id": pid, "notes": saved })).into_response(),
+        Err(e) => ApiError::Internal(e.to_string()).into_response(),
+    }
+}
+
+async fn pin_element_task_http(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+    Json(req): Json<crate::harness::PinElementSteerRequest>,
+) -> Response {
+    match parse_task_id(&id) {
+        Err(e) => e.into_response(),
+        Ok(tid) => match s.agents.pin_element_steer(&tid, req).await {
+            Ok(view) => Json(view).into_response(),
+            Err(e) => agent_error_response(&e),
+        },
+    }
+}
+
+async fn compile_task_playbook_http(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+    body: Option<Json<crate::harness::CompilePlaybookRequest>>,
+) -> Response {
+    let req = body.map(|Json(v)| v).unwrap_or_default();
+    match parse_task_id(&id) {
+        Err(e) => e.into_response(),
+        Ok(tid) => match s.agents.compile_task_playbook(&tid, req).await {
+            Ok(pb) => (StatusCode::CREATED, Json(pb)).into_response(),
+            Err(e) => agent_error_response(&e),
+        },
     }
 }
 

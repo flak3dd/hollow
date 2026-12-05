@@ -24,6 +24,49 @@ pub struct CoherenceAuditArgs {
     /// Include `https://amiunique.org/fingerprint` verification in the audit (default: true).
     #[serde(default)]
     pub include_amiunique: Option<bool>,
+    /// Optional payment card preset ID or alias to evaluate against this profile (`G8`–`G10` + `CardTerm`).
+    #[serde(default)]
+    pub card_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, serde::Deserialize, schemars::JsonSchema)]
+pub struct ListCardTransactionsArgs {
+    /// Optional profile ID filter.
+    #[serde(default)]
+    pub profile_id: Option<String>,
+    /// Optional card preset ID or alias filter.
+    #[serde(default)]
+    pub card_id: Option<String>,
+    /// Maximum number of rows to return (`1..=200`, default `50`).
+    #[serde(default)]
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+pub struct ResetCardCooldownArgs {
+    /// Card preset UUID or alias (`@vault:card:<alias>` or `<alias>`).
+    pub card_id: String,
+    /// Optional profile ID associated with the cooldown reset.
+    #[serde(default)]
+    pub profile_id: Option<String>,
+}
+
+#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+pub struct CompileTaskPlaybookArgs {
+    /// Task UUID to compile into a deterministic `Tier 3` Playbook.
+    pub task_id: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+}
+
+#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+pub struct ProfileAgentNotesArgs {
+    pub profile_id: String,
+    /// When supplied, replaces the profile's `GROK.md` site notes; omit to read current notes.
+    #[serde(default)]
+    pub notes: Option<String>,
 }
 
 #[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
@@ -113,6 +156,12 @@ pub struct SessionReadNetworkArgs {
     pub session_id: String,
     #[serde(default)]
     pub clear: bool,
+    /// Optional case-insensitive URL substring filter (e.g. `"/api/orders"` or `"graphql"`).
+    #[serde(default)]
+    pub url_contains: Option<String>,
+    /// When `true`, returns only JSON/GraphQL XHR & fetch responses.
+    #[serde(default)]
+    pub json_only: bool,
 }
 
 #[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]

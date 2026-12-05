@@ -50,19 +50,24 @@ use crate::service::{ApiError, ProfileSpec, ProxyView, Service};
 pub const AMIUNIQUE_FINGERPRINT_URL: &str = "https://amiunique.org/fingerprint";
 
 /// Options controlling [`audit_coherence_with_options`].
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct CoherenceAuditOptions {
     /// When `true` (default), includes `https://amiunique.org/fingerprint`
     /// verification inside the profile's own browser when running (traversing
     /// the profile's proxy and overrides) and records offline AmIUnique
     /// status when stopped.
     pub include_amiunique: bool,
+    /// Optional explicit payment card preset ID or alias to evaluate against
+    /// this profile for gates `G8`–`G10` and `CardTerm` (when omitted, any card
+    /// bound to `profile_id` or used in recent `card_transactions` is evaluated).
+    pub card_preset_id: Option<String>,
 }
 
 impl Default for CoherenceAuditOptions {
     fn default() -> Self {
         Self {
             include_amiunique: true,
+            card_preset_id: None,
         }
     }
 }
@@ -165,9 +170,26 @@ pub async fn inspect_with_profile(
     } else {
         None
     };
-    let snapshot = collect(&client).await;
+    let mut snapshot = collect(&client).await;
+    if snapshot.is_err() {
+        // Retry once if the active tab was mid-navigation (`Execution context was destroyed`).
+        tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+        snapshot = collect(&client).await;
+    }
     client.close().await;
-    let snapshot = snapshot.map_err(|e| FingerprintError::Collect(e.to_string()))?;
+    let mut snapshot = snapshot.map_err(|e| FingerprintError::Collect(e.to_string()))?;
+    if snapshot.is_secure_context == Some(false) {
+        if let Some(secure_snap) = collect_in_ephemeral_secure_context(port).await {
+            // Preserve the active tab's visual viewport width if one was measured on a
+            // real window while upgrading SecureContext-only fields (`userAgentData`,
+            // `deviceMemory`, `navigator.gpu`).
+            let orig_vw = snapshot.visual_viewport_width;
+            snapshot = secure_snap;
+            if snapshot.visual_viewport_width.is_none() {
+                snapshot.visual_viewport_width = orig_vw;
+            }
+        }
+    }
 
     let mut expectation = Expectation::default();
     if let Some((expected_os, headless_expected)) = launcher.expected_environment(id).await {
@@ -220,6 +242,120 @@ async fn probe_live_engine_major_on_port(port: u16) -> Option<u32> {
     let major = detect_live_engine_major(&client).await;
     client.close().await;
     major
+}
+
+/// Evaluates [`hollow_validator::collect::collect`] inside an ephemeral background
+/// `https://fp-probe.hollow.invalid/` target fulfilled locally via CDP `Fetch`
+/// interception (zero DNS or external network/proxy traffic) when the user's
+/// currently active tab is a non-`[SecureContext]` document such as `about:blank`
+/// or plain `http://`.
+///
+/// Without a `SecureContext`, Blink hides `[SecureContext]` IDL attributes
+/// (`navigator.userAgentData`, `navigator.deviceMemory`, `navigator.gpu`), which
+/// would otherwise leave Client Hints, memory, and WebGPU checks unevaluated.
+async fn collect_in_ephemeral_secure_context(port: u16) -> Option<hollow_validator::Snapshot> {
+    let info = hollow_cdp::browser_endpoint(port).await.ok()?;
+    let browser_client = hollow_cdp::CdpClient::connect(&info.websocket_url)
+        .await
+        .ok()?;
+    let created = browser_client
+        .send(
+            "Target.createTarget",
+            serde_json::json!({ "url": "about:blank", "background": true }),
+        )
+        .await
+        .ok()?;
+    let Some(target_id) = created
+        .get("targetId")
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+    else {
+        browser_client.close().await;
+        return None;
+    };
+
+    // Give `OverrideWatch` (if active) a brief window to finish its initial
+    // `Target.setAutoAttach` pass on the background target before navigating.
+    tokio::time::sleep(std::time::Duration::from_millis(45)).await;
+
+    let snap_opt = async {
+        let targets = hollow_cdp::list_targets(port).await.ok()?;
+        let ws_url = targets
+            .into_iter()
+            .find(|t| t.id == target_id)
+            .map(|t| t.websocket_url)?;
+        let page_client = hollow_cdp::CdpClient::connect(&ws_url).await.ok()?;
+        let mut paused_rx = page_client.subscribe("Fetch.requestPaused").await;
+        let _ = page_client.send("Page.enable", serde_json::json!({})).await;
+        if page_client
+            .send(
+                "Fetch.enable",
+                serde_json::json!({
+                    "patterns": [{ "urlPattern": "https://fp-probe.hollow.invalid/*" }]
+                }),
+            )
+            .await
+            .is_err()
+        {
+            page_client.close().await;
+            return None;
+        }
+        let fulfill_client = page_client.clone();
+        let fulfill_task = tokio::spawn(async move {
+            while let Ok(Some(ev)) =
+                tokio::time::timeout(std::time::Duration::from_millis(1200), paused_rx.recv()).await
+            {
+                let Some(req_id) = ev.params.get("requestId").and_then(|v| v.as_str()) else {
+                    continue;
+                };
+                let _ = fulfill_client
+                    .send(
+                        "Fetch.fulfillRequest",
+                        serde_json::json!({
+                            "requestId": req_id,
+                            "responseCode": 200,
+                            "responseHeaders": [
+                                { "name": "Content-Type", "value": "text/html; charset=utf-8" }
+                            ],
+                            "body": "PCFkb2N0eXBlIGh0bWw+PGh0bWw+PGhlYWQ+PG1ldGEgbmFtZT0idmlld3BvcnQiIGNvbnRlbnQ9IndpZHRoPWRldmljZS13aWR0aCwgaW5pdGlhbC1zY2FsZT0xIj48L2hlYWQ+PGJvZHk+PC9ib2R5PjwvaHRtbD4="
+                        }),
+                    )
+                    .await;
+                break;
+            }
+        });
+        let nav_ok = tokio::time::timeout(
+            std::time::Duration::from_millis(1500),
+            page_client.send(
+                "Page.navigate",
+                serde_json::json!({ "url": "https://fp-probe.hollow.invalid/" }),
+            ),
+        )
+        .await
+        .is_ok_and(|r| r.is_ok());
+        let _ = fulfill_task.await;
+        let res = if nav_ok {
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            collect(&page_client).await.ok()
+        } else {
+            None
+        };
+        let _ = page_client
+            .send("Fetch.disable", serde_json::json!({}))
+            .await;
+        page_client.close().await;
+        res
+    }
+    .await;
+
+    let _ = browser_client
+        .send(
+            "Target.closeTarget",
+            serde_json::json!({ "targetId": target_id }),
+        )
+        .await;
+    browser_client.close().await;
+    snap_opt
 }
 
 /// Runs the 4-Pillar, 10-Gate Multiplicative Coherence & Hygiene Audit for a profile,
@@ -520,13 +656,36 @@ pub async fn audit_coherence_with_options(
             ),
         });
     }
-    let recent_failed_attempts = if in_active_cooldown {
+    let recent_profile_failures = if in_active_cooldown {
         Some(unrecovered_failures.max(3))
     } else if unrecovered_failures > 0 {
         Some(unrecovered_failures)
     } else {
         None
     };
+
+    // --- Card Layer Gates G8 (Billing Geo), G9 (Card Velocity), G10 (3DS/Cadence) & CardTerm ---
+    let card_eval = evaluate_card_layer_for_profile(
+        service,
+        &profile,
+        proxy.as_ref(),
+        identity.as_ref(),
+        probed_egress,
+        opts.card_preset_id.as_deref(),
+    )
+    .await;
+    extra_findings.extend(card_eval.findings);
+    if let Some(ct) = card_eval.card_term_override {
+        card_term_override = Some(card_term_override.map_or(ct, |prev: f64| prev.min(ct)));
+    }
+    let recent_failed_attempts = match (recent_profile_failures, card_eval.recent_failed_attempts) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    };
+    let billing_geo_aligned = card_eval.billing_geo_aligned;
+    let human_cadence_or_3ds = card_eval.human_cadence_or_3ds;
 
     // --- Thorough Static Browser, Network, Geo & Entropy Hygiene Audit ---
     let live_port = launcher.debug_port(id).await;
@@ -571,9 +730,85 @@ pub async fn audit_coherence_with_options(
         .filter(|f| (f.category == "browser" || f.category == "entropy") && f.severity == "warning")
         .count();
 
+    // If the profile is running, collect live CDP validator snapshot first so
+    // Gate G3 can also verify the effective browser timezone against proxy/locale
+    // even when `profile.settings.timezone` is unset.
+    let mut live_report = None;
+    if live_port.is_some() {
+        if let Ok(fp) = inspect_with_profile(launcher, id, Some(&profile), identity.as_ref()).await
+        {
+            live_report = Some(fp.report);
+        }
+    }
+    let live_observed_tz = live_report
+        .as_ref()
+        .and_then(|r| r.snapshot.timezone.as_deref())
+        .map(str::trim)
+        .filter(|t| !t.is_empty());
+
     // --- Gate G3: Geo / Timezone / Locale Alignment ---
-    let geo_locale_alignment =
-        evaluate_geo_alignment(&profile, proxy.as_ref(), identity.as_ref(), probed_egress);
+    let mut geo_locale_alignment = evaluate_geo_alignment(
+        &profile,
+        proxy.as_ref(),
+        identity.as_ref(),
+        probed_egress,
+        live_observed_tz,
+    );
+    if profile.settings.timezone.is_none() && identity.is_none() {
+        if let Some(live_tz) = live_observed_tz {
+            if let Some(want_tz) = extract_probed_iana_timezone(probed_egress) {
+                if !live_tz.eq_ignore_ascii_case(&want_tz)
+                    && !audit_findings
+                        .iter()
+                        .any(|f| f.id == "proxy_timezone_city_mismatch")
+                {
+                    let place = format_egress_place(probed_egress);
+                    audit_findings.push(CoherenceAuditFinding {
+                        id: "proxy_timezone_city_mismatch".into(),
+                        category: "geo".into(),
+                        severity: "fatal".into(),
+                        title: format!(
+                            "Live browser timezone '{live_tz}' disagrees with proxy exit timezone '{want_tz}'"
+                        ),
+                        detail: format!(
+                            "Profile timezone is unset, leaking host timezone '{live_tz}' while proxy exit resolves to {place} ({want_tz})."
+                        ),
+                        auto_fixable: true,
+                        fix_action: Some(format!(
+                            "Pin browser timezone to proxy exit IANA zone '{want_tz}'."
+                        )),
+                    });
+                }
+            } else if let (Some(tz_cc), Some(lang_cc)) = (
+                infer_country_from_iana_timezone(live_tz),
+                extract_primary_accept_language_country(
+                    profile.settings.accept_languages.as_deref(),
+                ),
+            ) {
+                if !tz_cc.eq_ignore_ascii_case(&lang_cc) {
+                    if geo_locale_alignment == GeoLocaleAlignment::Aligned {
+                        geo_locale_alignment = GeoLocaleAlignment::MinorDrift;
+                    }
+                    audit_findings.push(CoherenceAuditFinding {
+                        id: "live_timezone_locale_mismatch".into(),
+                        category: "geo".into(),
+                        severity: "warning".into(),
+                        title: format!(
+                            "Unpinned timezone leaks '{live_tz}' ({tz_cc}) under '{lang_cc}' Accept-Language"
+                        ),
+                        detail: format!(
+                            "Profile timezone is unset, exposing host timezone '{live_tz}' ({tz_cc}) while Accept-Language claims region '{lang_cc}'."
+                        ),
+                        auto_fixable: true,
+                        fix_action: Some(
+                            "Pin an IANA timezone matching the profile's configured language region."
+                                .into(),
+                        ),
+                    });
+                }
+            }
+        }
+    }
 
     // --- Gate G5: Read-Only Offline SQLite/LevelDB & WAF Token Forensics ---
     let user_data_dir = launcher
@@ -585,15 +820,8 @@ pub async fn audit_coherence_with_options(
     let observed_ip = profile.observed_egress_ip.as_deref();
     let mut storage = inspect_storage(&user_data_dir, expected_ip, observed_ip);
 
-    // If the profile is running, incorporate live CDP validator findings, live WAF cookies,
-    // and (when enabled) live browser-routed `amiunique.org/fingerprint` telemetry.
-    let mut live_report = None;
     let mut amiunique = None;
     if let Some(port) = live_port {
-        if let Ok(fp) = inspect_with_profile(launcher, id, Some(&profile), identity.as_ref()).await
-        {
-            live_report = Some(fp.report);
-        }
         if let Ok(live_cookies) = crate::cookies::list(launcher, id).await {
             let ip_changed = match (expected_ip, observed_ip) {
                 (Some(a), Some(b)) => !a.is_empty() && !b.is_empty() && a != b,
@@ -652,9 +880,9 @@ pub async fn audit_coherence_with_options(
         storage,
         workspace_collision,
         dbsc_cross_host_warning: false,
-        billing_geo_aligned: None,
+        billing_geo_aligned,
         recent_failed_attempts,
-        human_cadence_or_3ds: None,
+        human_cadence_or_3ds,
         card_term_override,
         crowd_similarity_pct: Some(crowd_similarity_pct),
         audit_findings,
@@ -760,7 +988,8 @@ pub fn evaluate_stateless_coherence(
         .iter()
         .filter(|f| f.severity == "warning")
         .count();
-    let geo_locale_alignment = evaluate_geo_alignment(profile, proxy, identity, probed_egress);
+    let geo_locale_alignment =
+        evaluate_geo_alignment(profile, proxy, identity, probed_egress, None);
 
     let input = CoherenceInput {
         has_proxy: profile.proxy_id.is_some() || proxy.is_some(),
@@ -811,6 +1040,7 @@ pub async fn enforce_prelaunch_coherence_gate(
         &profile.id,
         CoherenceAuditOptions {
             include_amiunique: false,
+            card_preset_id: None,
         },
     )
     .await?;
@@ -868,7 +1098,7 @@ pub async fn auto_fix_coherence_with_options(
     id: &ProfileId,
     opts: CoherenceAuditOptions,
 ) -> Result<CoherenceFixResult, ApiError> {
-    let before = audit_coherence_with_options(service, launcher, id, opts).await?;
+    let before = audit_coherence_with_options(service, launcher, id, opts.clone()).await?;
     let mut profile = service.get_profile(id).await?;
     let proxy = match profile.proxy_id {
         Some(pid) => service.get_proxy(&pid).await.ok(),
@@ -1039,6 +1269,16 @@ pub async fn auto_fix_coherence_with_options(
                 "Normalized Accept-Language for HTTP/JS & proxy geo parity ({desired_accept})"
             ));
         }
+        if settings.timezone.is_none() {
+            if let Some(inferred_tz) =
+                default_timezone_for_accept_language(settings.accept_languages.as_deref())
+            {
+                settings.timezone = Some(inferred_tz.to_string());
+                applied_fixes.push(format!(
+                    "Pinned timezone to '{inferred_tz}' matching Accept-Language region"
+                ));
+            }
+        }
     }
 
     // Determine coherent target OS family ("macos", "windows", "linux", "android", "ios")
@@ -1119,10 +1359,15 @@ pub async fn auto_fix_coherence_with_options(
             f.id.as_str(),
             "live_os.platform_ua_mismatch"
                 | "live_os.client_hints_ua_mismatch"
+                | "live_os.ios_client_hints_leak"
                 | "live_os.unexpected_platform"
                 | "live_os.ua_brand_version_mismatch"
                 | "live_os.app_version_mismatch"
                 | "live_os.touch_points_mismatch"
+                | "live_os.mobile_pointer_mismatch"
+                | "live_os.mobile_pdf_plugins_leak"
+                | "live_os.mobile_pdf_viewer_enabled"
+                | "live_locale.intl_navigator_mismatch"
                 | "live_browser.kernel_lag"
                 | "live_browser.missing_google_chrome_brand"
                 | "live_realm.iframe_platform_mismatch"
@@ -1267,6 +1512,7 @@ pub async fn auto_fix_coherence_with_options(
         (1024, 600)
     };
     let live_screen_drift = has_finding("live_os.dpr_mismatch")
+        || has_finding("live_os.viewport_exceeds_screen")
         || has_finding("live_realm.css_screen_mismatch")
         || has_finding("live_os.no_screen")
         || has_finding("live_os.zero_screen")
@@ -1386,6 +1632,16 @@ pub async fn auto_fix_coherence_with_options(
         || profile.cooldown_until.is_some();
     if g9_flagged || cooldown_state_set {
         let _ = service.clear_profile_velocity(id).await;
+        if let Some(ref explicit_cid) = opts.card_preset_id {
+            let _ = service.reset_card_cooldown(explicit_cid, Some(*id)).await;
+        }
+        if let Ok((bound_cards, _)) = service.list_card_presets_for_profile(id).await {
+            for card in bound_cards {
+                if card.metadata.card_status.as_deref() != Some("burned") {
+                    let _ = service.reset_card_cooldown(&card.id, Some(*id)).await;
+                }
+            }
+        }
         if cooldown_state_set {
             if let Ok(cleared_prof) = service
                 .set_profile_lifecycle(id, hollow_core::ProfileLifecycleState::Ready, None)
@@ -1874,17 +2130,57 @@ fn collect_profile_audit_findings(
     out
 }
 
+fn extract_primary_accept_language_country(accept_languages: Option<&str>) -> Option<String> {
+    let raw = accept_languages?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let first = raw.split([',', ';']).next()?.trim();
+    let (_, region) = first.split_once(['-', '_'])?;
+    let cc = region.trim();
+    (cc.len() == 2 && cc.chars().all(|c| c.is_ascii_alphabetic()))
+        .then(|| cc.to_ascii_uppercase())
+}
+
+fn default_timezone_for_accept_language(accept_languages: Option<&str>) -> Option<&'static str> {
+    match extract_primary_accept_language_country(accept_languages)?.as_str() {
+        "US" => Some("America/New_York"),
+        "GB" => Some("Europe/London"),
+        "AU" => Some("Australia/Sydney"),
+        "CA" => Some("America/Toronto"),
+        "NZ" => Some("Pacific/Auckland"),
+        "DE" => Some("Europe/Berlin"),
+        "FR" => Some("Europe/Paris"),
+        "ES" => Some("Europe/Madrid"),
+        "IT" => Some("Europe/Rome"),
+        "NL" => Some("Europe/Amsterdam"),
+        "SE" => Some("Europe/Stockholm"),
+        "CH" => Some("Europe/Zurich"),
+        "AT" => Some("Europe/Vienna"),
+        "PL" => Some("Europe/Warsaw"),
+        "JP" => Some("Asia/Tokyo"),
+        "KR" => Some("Asia/Seoul"),
+        "SG" => Some("Asia/Singapore"),
+        "HK" => Some("Asia/Hong_Kong"),
+        "BR" => Some("America/Sao_Paulo"),
+        "MX" => Some("America/Mexico_City"),
+        _ => None,
+    }
+}
+
 fn evaluate_geo_alignment(
     profile: &Profile,
     proxy: Option<&ProxyView>,
     identity: Option<&GeoIdentity>,
     probed_egress: Option<&hollow_proxy::Egress>,
+    live_observed_tz: Option<&str>,
 ) -> GeoLocaleAlignment {
     let tz = profile
         .settings
         .timezone
         .as_deref()
-        .or_else(|| identity.map(|i| i.timezone.as_str()));
+        .or_else(|| identity.map(|i| i.timezone.as_str()))
+        .or(live_observed_tz);
     if let (Some(want_tz), Some(curr_tz)) = (
         extract_probed_iana_timezone(probed_egress),
         tz.map(str::trim).filter(|t| !t.is_empty()),
@@ -1908,8 +2204,24 @@ fn evaluate_geo_alignment(
             return GeoLocaleAlignment::MinorDrift;
         }
     }
-    if proxy.is_some() && tz.is_none() && !profile.settings.auto_adjust_from_proxy_geo {
+    if proxy.is_some()
+        && profile.settings.timezone.is_none()
+        && identity.is_none()
+        && !profile.settings.auto_adjust_from_proxy_geo
+    {
         return GeoLocaleAlignment::MinorDrift;
+    }
+    if profile.settings.timezone.is_none() && identity.is_none() && proxy.is_none() {
+        if let (Some(live_tz), Some(lang_cc)) = (
+            live_observed_tz,
+            extract_primary_accept_language_country(profile.settings.accept_languages.as_deref()),
+        ) {
+            if let Some(tz_cc) = infer_country_from_iana_timezone(live_tz) {
+                if !tz_cc.eq_ignore_ascii_case(&lang_cc) {
+                    return GeoLocaleAlignment::MinorDrift;
+                }
+            }
+        }
     }
     GeoLocaleAlignment::Aligned
 }
@@ -1919,6 +2231,363 @@ fn format_identity_accept_language(ident: &GeoIdentity) -> String {
         return normalize_amiunique_accept_language(&ident.language);
     }
     normalize_amiunique_accept_language(&ident.languages.join(","))
+}
+
+struct CardLayerEvaluation {
+    billing_geo_aligned: Option<bool>,
+    recent_failed_attempts: Option<u32>,
+    human_cadence_or_3ds: Option<bool>,
+    card_term_override: Option<f64>,
+    findings: Vec<CoherenceAuditFinding>,
+}
+
+async fn evaluate_card_layer_for_profile(
+    service: &Service,
+    profile: &Profile,
+    proxy: Option<&ProxyView>,
+    identity: Option<&GeoIdentity>,
+    probed_egress: Option<&hollow_proxy::Egress>,
+    explicit_card_id: Option<&str>,
+) -> CardLayerEvaluation {
+    let mut findings = Vec::new();
+    let (bound_cards, fallback_billing_cc) = service
+        .list_card_presets_for_profile(&profile.id)
+        .await
+        .unwrap_or_default();
+
+    let mut target_cards: Vec<hollow_store::AutofillPresetRecord> = Vec::new();
+    if let Some(cid) = explicit_card_id.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Ok(c) = service.resolve_card_preset(cid).await {
+            target_cards.push(c);
+        }
+    }
+    if target_cards.is_empty() {
+        target_cards = bound_cards;
+    }
+    let profile_card_vel = service
+        .summarize_card_velocity(None, Some(&profile.id), None)
+        .await
+        .unwrap_or_default();
+
+    if target_cards.is_empty() && profile_card_vel.total_transactions == 0 {
+        return CardLayerEvaluation {
+            billing_geo_aligned: None,
+            recent_failed_attempts: None,
+            human_cadence_or_3ds: None,
+            card_term_override: None,
+            findings,
+        };
+    }
+
+    let egress_country = probed_egress
+        .and_then(|e| e.country.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_ascii_uppercase())
+        .or_else(|| {
+            proxy
+                .and_then(|p| p.expected_country.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_ascii_uppercase())
+        })
+        .or_else(|| {
+            profile
+                .settings
+                .timezone
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| identity.map(|i| i.timezone.as_str()))
+                .and_then(infer_country_from_iana_timezone)
+                .map(str::to_string)
+        });
+    let egress_region = probed_egress
+        .and_then(|e| e.region.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let now_utc = time::OffsetDateTime::now_utc();
+    let curr_year = now_utc.year() as u16;
+    let curr_month = now_utc.month() as u8;
+
+    let mut billing_geo_aligned: Option<bool> = None;
+    let mut max_failed_attempts: u32 = profile_card_vel.effective_failed_attempts_for_g9();
+    let mut has_card_context = profile_card_vel.total_transactions > 0;
+    let mut g10_cadence = profile_card_vel.evaluate_g10_cadence();
+    let mut card_term_override: Option<f64> = profile_card_vel.hard_decline_seen.then_some(0.0);
+
+    for card in &target_cards {
+        has_card_context = true;
+        let last4_tag = card
+            .metadata
+            .last4
+            .as_deref()
+            .map(|l| format!("•••• {l}"))
+            .unwrap_or_else(|| card.alias.clone());
+
+        if card.metadata.card_status.as_deref() == Some("burned") {
+            card_term_override = Some(0.0);
+            findings.push(CoherenceAuditFinding {
+                id: "card_status_burned".into(),
+                category: "storage".into(),
+                severity: "fatal".into(),
+                title: format!("Card '{}' ({last4_tag}) is marked Burned", card.label),
+                detail: "Card recorded an unrecoverable hard decline or was retired; CardTerm=0.0 blocks submission.".into(),
+                auto_fixable: false,
+                fix_action: None,
+            });
+        }
+        if let (Some(ey), Some(em)) = (card.metadata.exp_year, card.metadata.exp_month) {
+            if ey < curr_year || (ey == curr_year && em < curr_month) {
+                card_term_override = Some(0.0);
+                findings.push(CoherenceAuditFinding {
+                    id: "card_expired".into(),
+                    category: "storage".into(),
+                    severity: "fatal".into(),
+                    title: format!(
+                        "Card '{}' ({last4_tag}) expired {:02}/{ey}",
+                        card.label, em
+                    ),
+                    detail: "Expired cards trigger deterministic issuer declines; CardTerm=0.0 blocks submission.".into(),
+                    auto_fixable: false,
+                    fix_action: None,
+                });
+            }
+        }
+
+        let card_cc = card
+            .metadata
+            .billing_country
+            .as_deref()
+            .or(card.country_code.as_deref())
+            .or(fallback_billing_cc.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if let (Some(bcc), Some(ref ecc)) = (card_cc, &egress_country) {
+            let country_ok = bcc.eq_ignore_ascii_case(ecc);
+            let region_ok = match (
+                card.metadata
+                    .billing_region
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty()),
+                egress_region,
+            ) {
+                (Some(breg), Some(ereg)) if country_ok => regions_compatible(breg, ereg),
+                _ => true,
+            };
+            if !country_ok || !region_ok {
+                billing_geo_aligned = Some(false);
+                let detail = if !country_ok {
+                    format!(
+                        "Card '{}' ({last4_tag}) billing country ({}) contradicts current egress country ({ecc}).",
+                        card.label,
+                        bcc.to_ascii_uppercase()
+                    )
+                } else {
+                    format!(
+                        "Card '{}' ({last4_tag}) billing region ({}) contradicts current egress region ({}).",
+                        card.label,
+                        card.metadata.billing_region.as_deref().unwrap_or(""),
+                        egress_region.unwrap_or("")
+                    )
+                };
+                findings.push(CoherenceAuditFinding {
+                    id: "card_billing_geo_mismatch".into(),
+                    category: "network".into(),
+                    severity: "fatal".into(),
+                    title: "Card billing geo mismatches egress region (G8)".into(),
+                    detail,
+                    auto_fixable: false,
+                    fix_action: Some(
+                        "Attach a proxy in the cardholder's billing country/region before checkout."
+                            .into(),
+                    ),
+                });
+            } else if billing_geo_aligned != Some(false) {
+                billing_geo_aligned = Some(true);
+            }
+        }
+        if let (Some(icc), Some(bcc)) = (
+            card.metadata
+                .issuer_country
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty()),
+            card_cc,
+        ) {
+            if !icc.eq_ignore_ascii_case(bcc) {
+                findings.push(CoherenceAuditFinding {
+                    id: "card_bin_billing_divergence".into(),
+                    category: "entropy".into(),
+                    severity: "warning".into(),
+                    title: format!(
+                        "Card BIN issuer country ({}) differs from billing country ({})",
+                        icc.to_ascii_uppercase(),
+                        bcc.to_ascii_uppercase()
+                    ),
+                    detail: "Cross-border issuer BIN vs billing address increases 3DS step-up probability.".into(),
+                    auto_fixable: false,
+                    fix_action: None,
+                });
+            }
+        }
+
+        let vel = service
+            .summarize_card_velocity(
+                Some(&card.id),
+                None,
+                card.metadata.cooldown_until.as_deref(),
+            )
+            .await
+            .unwrap_or_default();
+        if vel.hard_decline_seen && card_term_override.is_none() {
+            card_term_override = Some(0.0);
+        }
+        let g9_cnt = vel.effective_failed_attempts_for_g9();
+        if g9_cnt > max_failed_attempts {
+            max_failed_attempts = g9_cnt;
+        }
+        if g9_cnt > 0 {
+            findings.push(CoherenceAuditFinding {
+                id: "card_velocity_cooldown".into(),
+                category: "storage".into(),
+                severity: if g9_cnt >= 3 {
+                    "fatal".into()
+                } else {
+                    "warning".into()
+                },
+                title: format!(
+                    "Card '{}' ({last4_tag}) attempt velocity cooldown ({} consecutive declines, {} in 15m)",
+                    card.label, vel.consecutive_declines, vel.attempts_15m
+                ),
+                detail: "Gate G9 dampens repeated card retries inside the cooldown window to prevent issuer velocity lockouts.".into(),
+                auto_fixable: card.metadata.card_status.as_deref() != Some("burned")
+                    && !vel.hard_decline_seen,
+                fix_action: Some("Reset transient card velocity cooldown".into()),
+            });
+        }
+        match vel.evaluate_g10_cadence() {
+            Some(false) => {
+                g10_cadence = Some(false);
+                findings.push(CoherenceAuditFinding {
+                    id: "card_3ds_or_cadence_risk".into(),
+                    category: "browser".into(),
+                    severity: "warning".into(),
+                    title: format!(
+                        "Card '{}' ({last4_tag}) flagged for 3DS failure or <1.5s submit cadence (G10)",
+                        card.label
+                    ),
+                    detail: "Recent transaction failed a 3D Secure challenge or submitted faster than human review cadence (<1500 ms).".into(),
+                    auto_fixable: false,
+                    fix_action: None,
+                });
+            }
+            Some(true) if g10_cadence.is_none() => {
+                g10_cadence = Some(true);
+            }
+            _ => {}
+        }
+    }
+
+    CardLayerEvaluation {
+        billing_geo_aligned,
+        recent_failed_attempts: has_card_context.then_some(max_failed_attempts),
+        human_cadence_or_3ds: g10_cadence,
+        card_term_override,
+        findings,
+    }
+}
+
+pub(crate) fn infer_country_from_iana_timezone(tz: &str) -> Option<&'static str> {
+    let t = tz.trim();
+    if t.starts_with("Australia/") {
+        return Some("AU");
+    }
+    match t {
+        "America/New_York"
+        | "America/Detroit"
+        | "America/Chicago"
+        | "America/Denver"
+        | "America/Phoenix"
+        | "America/Los_Angeles"
+        | "America/Anchorage"
+        | "Pacific/Honolulu"
+        | "America/Boise"
+        | "America/Indiana/Indianapolis" => Some("US"),
+        "America/Toronto" | "America/Vancouver" | "America/Edmonton" | "America/Winnipeg"
+        | "America/Halifax" | "America/St_Johns" => Some("CA"),
+        "America/Mexico_City" | "America/Cancun" | "America/Tijuana" => Some("MX"),
+        "America/Sao_Paulo" => Some("BR"),
+        "America/Argentina/Buenos_Aires" => Some("AR"),
+        "Europe/London" => Some("GB"),
+        "Europe/Dublin" => Some("IE"),
+        "Europe/Paris" => Some("FR"),
+        "Europe/Berlin" => Some("DE"),
+        "Europe/Amsterdam" => Some("NL"),
+        "Europe/Brussels" => Some("BE"),
+        "Europe/Madrid" => Some("ES"),
+        "Europe/Rome" => Some("IT"),
+        "Europe/Zurich" => Some("CH"),
+        "Europe/Vienna" => Some("AT"),
+        "Europe/Stockholm" => Some("SE"),
+        "Europe/Oslo" => Some("NO"),
+        "Europe/Copenhagen" => Some("DK"),
+        "Europe/Helsinki" => Some("FI"),
+        "Europe/Warsaw" => Some("PL"),
+        "Europe/Prague" => Some("CZ"),
+        "Europe/Lisbon" => Some("PT"),
+        "Europe/Athens" => Some("GR"),
+        "Asia/Tokyo" => Some("JP"),
+        "Asia/Seoul" => Some("KR"),
+        "Asia/Singapore" => Some("SG"),
+        "Asia/Hong_Kong" => Some("HK"),
+        "Asia/Taipei" => Some("TW"),
+        "Asia/Shanghai" => Some("CN"),
+        "Asia/Kolkata" | "Asia/Calcutta" => Some("IN"),
+        "Asia/Dubai" => Some("AE"),
+        "Asia/Bangkok" => Some("TH"),
+        "Asia/Jakarta" => Some("ID"),
+        "Asia/Manila" => Some("PH"),
+        "Asia/Kuala_Lumpur" => Some("MY"),
+        "Pacific/Auckland" => Some("NZ"),
+        "Africa/Johannesburg" => Some("ZA"),
+        _ => None,
+    }
+}
+
+fn normalize_region_token(raw: &str) -> String {
+    match raw.trim().to_ascii_uppercase().as_str() {
+        "NEW YORK" => "NY".into(),
+        "CALIFORNIA" => "CA".into(),
+        "TEXAS" => "TX".into(),
+        "FLORIDA" => "FL".into(),
+        "ILLINOIS" => "IL".into(),
+        "WASHINGTON" => "WA".into(),
+        "MASSACHUSETTS" => "MA".into(),
+        "NEW JERSEY" => "NJ".into(),
+        "GEORGIA" => "GA".into(),
+        "VIRGINIA" => "VA".into(),
+        "PENNSYLVANIA" => "PA".into(),
+        "NEW SOUTH WALES" => "NSW".into(),
+        "VICTORIA" => "VIC".into(),
+        "QUEENSLAND" => "QLD".into(),
+        "WESTERN AUSTRALIA" => "WA".into(),
+        "SOUTH AUSTRALIA" => "SA".into(),
+        "TASMANIA" => "TAS".into(),
+        "ONTARIO" => "ON".into(),
+        "BRITISH COLUMBIA" => "BC".into(),
+        "QUEBEC" => "QC".into(),
+        "ALBERTA" => "AB".into(),
+        "ENGLAND" | "GREATER LONDON" | "LONDON" => "ENG".into(),
+        other => other.to_string(),
+    }
+}
+
+fn regions_compatible(billing_region: &str, egress_region: &str) -> bool {
+    let a = normalize_region_token(billing_region);
+    let b = normalize_region_token(egress_region);
+    a.is_empty() || b.is_empty() || a == b || a.contains(&b) || b.contains(&a)
 }
 
 /// Normalizes an `Accept-Language` string so every regional BCP-47 tag (e.g.
@@ -2813,8 +3482,9 @@ mod velocity_cooldown_tests {
 
         let opts = CoherenceAuditOptions {
             include_amiunique: false,
+            card_preset_id: None,
         };
-        let pre = audit_coherence_with_options(&service, &launcher, &created.id, opts)
+        let pre = audit_coherence_with_options(&service, &launcher, &created.id, opts.clone())
             .await
             .unwrap();
         assert!(pre.audit_findings.iter().any(|f| f.id == "gpu_os_mismatch"));
@@ -2858,6 +3528,7 @@ mod velocity_cooldown_tests {
         let launcher = Launcher::new(&dir);
         let opts = CoherenceAuditOptions {
             include_amiunique: false,
+            card_preset_id: None,
         };
 
         // Case 1: macOS UA + NVIDIA GeForce GPU + rare combo (32 cores, 2 GB RAM, 1600x900)
@@ -2907,9 +3578,10 @@ mod velocity_cooldown_tests {
             .await
             .unwrap();
 
-        let pre_mac = audit_coherence_with_options(&service, &launcher, &mac_nvidia.id, opts)
-            .await
-            .unwrap();
+        let pre_mac =
+            audit_coherence_with_options(&service, &launcher, &mac_nvidia.id, opts.clone())
+                .await
+                .unwrap();
         assert!(pre_mac
             .audit_findings
             .iter()
@@ -2919,9 +3591,10 @@ mod velocity_cooldown_tests {
             .iter()
             .any(|f| f.id == "rare_blueprint_combo"));
 
-        let fixed_mac = auto_fix_coherence_with_options(&service, &launcher, &mac_nvidia.id, opts)
-            .await
-            .unwrap();
+        let fixed_mac =
+            auto_fix_coherence_with_options(&service, &launcher, &mac_nvidia.id, opts.clone())
+                .await
+                .unwrap();
         assert_eq!(
             fixed_mac.report.auto_fixable_count, 0,
             "remaining findings: {:?}",
@@ -2963,9 +3636,10 @@ mod velocity_cooldown_tests {
             .await
             .unwrap();
 
-        let pre_win = audit_coherence_with_options(&service, &launcher, &win_mismatch.id, opts)
-            .await
-            .unwrap();
+        let pre_win =
+            audit_coherence_with_options(&service, &launcher, &win_mismatch.id, opts.clone())
+                .await
+                .unwrap();
         assert!(pre_win
             .audit_findings
             .iter()
@@ -2984,6 +3658,219 @@ mod velocity_cooldown_tests {
             fixed_win.report.band,
             hollow_validator::coherence::CoherenceBand::Ready
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn card_layer_gates_g8_billing_geo_g9_velocity_g10_cadence_and_card_term_wire_live() {
+        let dir = std::env::temp_dir().join(format!("hollow-card-gates-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let secrets = std::sync::Arc::new(hollow_store::SecretBox::new(
+            &hollow_store::MasterKey::from_bytes([11u8; 32]),
+        ));
+        let conn = hollow_store::open_in_memory(&secrets).unwrap();
+        let appearance = std::sync::Arc::new(crate::appearance::Appearance::load(&dir));
+        let service = Service::new(conn, secrets, appearance);
+        let launcher = Launcher::new(&dir);
+
+        let us_ident = service
+            .create_identity(crate::service::IdentityInput {
+                timezone: "America/New_York".into(),
+                timezone_offset_minutes: -300,
+                language: "en-US".into(),
+                languages: vec!["en-US".into(), "en".into()],
+                latitude: 40.7128,
+                longitude: -74.0060,
+                accuracy_metres: 100,
+                claimed_os: hollow_core::ClaimedOs::Macos,
+            })
+            .await
+            .unwrap();
+        let prof = service
+            .create_profile_spec(ProfileSpec {
+                name: "Card Matrix QA".into(),
+                identity_id: Some(Some(us_ident.id)),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let _ = auto_fix_coherence_with_options(
+            &service,
+            &launcher,
+            &prof.id,
+            CoherenceAuditOptions {
+                include_amiunique: false,
+                card_preset_id: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        let au_card = service
+            .create_autofill_preset(crate::autofill::AutofillPresetInput {
+                kind: "card".into(),
+                alias: "visa_au_mismatch".into(),
+                label: "AU Corporate Visa".into(),
+                profile_id: Some(prof.id),
+                billing_country: Some("AU".into()),
+                billing_region: Some("VIC".into()),
+                card_number: Some("4242424242424242".into()),
+                card_cvv: Some("123".into()),
+                card_exp_month: Some(12),
+                card_exp_year: Some(2030),
+                cardholder_name: Some("Alex Operator".into()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+
+        let r_mismatch = audit_coherence_with_options(
+            &service,
+            &launcher,
+            &prof.id,
+            CoherenceAuditOptions {
+                include_amiunique: false,
+                card_preset_id: None,
+            },
+        )
+        .await
+        .unwrap();
+        let g8 = r_mismatch.gates.iter().find(|g| g.id == "G8").unwrap();
+        assert_eq!(g8.status, hollow_validator::coherence::GateStatus::Veto);
+        assert!((g8.multiplier - 0.45).abs() < 1e-6);
+
+        let _ = service
+            .update_autofill_preset(
+                &au_card.id,
+                crate::autofill::AutofillPresetInput {
+                    kind: "card".into(),
+                    alias: "visa_au_mismatch".into(),
+                    label: "US Corporate Visa".into(),
+                    profile_id: Some(prof.id),
+                    billing_country: Some("US".into()),
+                    billing_region: Some("NY".into()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+
+        for _ in 0..3 {
+            service
+                .record_card_transaction(crate::autofill::CardTransactionInput {
+                    card_preset_id: Some(au_card.id.clone()),
+                    profile_id: Some(prof.id),
+                    merchant_origin: "https://shop.example".into(),
+                    amount_cents: Some(2500),
+                    currency: Some("USD".into()),
+                    outcome: "soft_decline".into(),
+                    decline_code: Some("do_not_honor".into()),
+                    three_ds_status: Some("none".into()),
+                    fill_to_submit_ms: Some(400),
+                    submitted_by_human: Some(false),
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
+        }
+
+        let r_vel = audit_coherence_with_options(
+            &service,
+            &launcher,
+            &prof.id,
+            CoherenceAuditOptions {
+                include_amiunique: false,
+                card_preset_id: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            r_vel.gates.iter().find(|g| g.id == "G8").unwrap().status,
+            hollow_validator::coherence::GateStatus::Pass
+        );
+        assert_eq!(
+            r_vel.gates.iter().find(|g| g.id == "G9").unwrap().status,
+            hollow_validator::coherence::GateStatus::Veto
+        );
+        assert_eq!(
+            r_vel.gates.iter().find(|g| g.id == "G10").unwrap().status,
+            hollow_validator::coherence::GateStatus::Caution
+        );
+
+        let _ = auto_fix_coherence_with_options(
+            &service,
+            &launcher,
+            &prof.id,
+            CoherenceAuditOptions {
+                include_amiunique: false,
+                card_preset_id: None,
+            },
+        )
+        .await
+        .unwrap();
+        service
+            .record_card_transaction(crate::autofill::CardTransactionInput {
+                card_preset_id: Some(au_card.id.clone()),
+                profile_id: Some(prof.id),
+                merchant_origin: "https://shop.example".into(),
+                amount_cents: Some(2500),
+                currency: Some("USD".into()),
+                outcome: "approved".into(),
+                three_ds_status: Some("challenge_passed".into()),
+                fill_to_submit_ms: Some(4200),
+                submitted_by_human: Some(true),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+
+        let r_clean = audit_coherence_with_options(
+            &service,
+            &launcher,
+            &prof.id,
+            CoherenceAuditOptions {
+                include_amiunique: false,
+                card_preset_id: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            r_clean.gates.iter().find(|g| g.id == "G9").unwrap().status,
+            hollow_validator::coherence::GateStatus::Pass
+        );
+        assert_eq!(
+            r_clean.gates.iter().find(|g| g.id == "G10").unwrap().status,
+            hollow_validator::coherence::GateStatus::Pass
+        );
+        assert!((r_clean.card_term - 1.0).abs() < 1e-6);
+
+        service
+            .record_card_transaction(crate::autofill::CardTransactionInput {
+                card_preset_id: Some(au_card.id.clone()),
+                profile_id: Some(prof.id),
+                merchant_origin: "https://shop.example".into(),
+                outcome: "hard_decline".into(),
+                decline_code: Some("stolen_card".into()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let r_burned = audit_coherence_with_options(
+            &service,
+            &launcher,
+            &prof.id,
+            CoherenceAuditOptions {
+                include_amiunique: false,
+                card_preset_id: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(r_burned.card_term, 0.0);
+        assert_eq!(r_burned.score, 0.0);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

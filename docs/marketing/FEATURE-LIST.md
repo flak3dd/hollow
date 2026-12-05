@@ -1,7 +1,7 @@
 # Hollow Browser — Marketing Feature List
 
 > Grounded in the current codebase: 11 Rust crates, ~1,000 tests, Swift macOS app,
-> 70 MCP tools, real-Chrome e2e suite. Everything below ships today except where
+> 76 MCP tools, real-Chrome e2e suite. Everything below ships today except where
 > marked "Phase 1+".
 
 ## One-liner positioning
@@ -33,7 +33,7 @@ AI agent, one flat price."**
 
 ## 🛡️ The 10-Gate Coherence Auditor (unique differentiator)
 
-- **Pre-flight coherence gate** audits ~27 live browser signals across 10
+- **Pre-flight coherence gate** audits 53 coherence checks across 10
   deterministic gates *before a window even opens* — GPU vs UA, Client Hints vs
   UA, platform vs UA, headless brands, software renderer, and more
 - **One-click Quick Fix** — align Accept-Language, timezone and locale to the
@@ -134,7 +134,7 @@ AI agent, one flat price."**
 |---|---|
 | "The only anti-detect browser with a **built-in free AI agent**" | Agent stack ships locally; competitors paywall it |
 | "**10 gates** before a window opens" | `docs/validator-checks.md`, stable check ids, CLI |
-| "**70 MCP tools** — give your AI a real browser" | `hollow-mcp` stdio server |
+| "**76 MCP tools** — give your AI a real browser" | `hollow-mcp` stdio server |
 | "Your agent logs in **without ever seeing your password**" | Write-only vault + TOTP handles |
 | "Unlimited profiles. **$9.99 flat.** No cloud tax." | vs. Donut (automation paywalled) & cloud suites |
 

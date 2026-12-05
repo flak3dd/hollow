@@ -128,6 +128,32 @@ pub struct HarnessOutcome {
     pub completion_tokens: u64,
 }
 
+impl HarnessOutcome {
+    /// Returns a copy of this outcome whose final text is replaced by a single-turn
+    /// repair directive naming the schema violation, so the caller can re-run one turn
+    /// and re-validate rather than failing the task outright.
+    pub fn with_repair_directive(
+        &self,
+        schema: &serde_json::Value,
+        violation: &str,
+    ) -> HarnessOutcome {
+        let directive = format!(
+            "Your previous answer did not satisfy the required output_schema.\n\
+             Violation: {violation}\n\
+             Schema: {schema}\n\
+             Reply with ONLY a corrected JSON value that validates against that schema. \
+             No prose, no markdown fences."
+        );
+        HarnessOutcome {
+            final_text: directive,
+            structured_result: None,
+            tier_used: self.tier_used,
+            prompt_tokens: self.prompt_tokens,
+            completion_tokens: self.completion_tokens,
+        }
+    }
+}
+
 /// Structured failure taxonomy governing whether [`super::HarnessCoordinator`]
 /// fails over to the next tier or halts.
 #[derive(Debug, Clone, thiserror::Error)]
@@ -140,6 +166,13 @@ pub enum HarnessError {
     /// journaled lease rotation and failover.
     #[error("{reason}")]
     RecoverableCrash { reason: String },
+
+    /// The page requires human operator verification (CAPTCHA / Cloudflare Turnstile /
+    /// 3D Secure / email or SMS OTP) or the upstream model hit a 403 policy boundary
+    /// mid-flow; pause in `TaskState::AwaitingHuman` with the browser kept open so the
+    /// operator can complete the step and click Resume.
+    #[error("{reason}")]
+    HumanHandoffRequired { kind: String, reason: String },
 
     /// Operator cancelled the run.
     #[error("cancelled by operator")]

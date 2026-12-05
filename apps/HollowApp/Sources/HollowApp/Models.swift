@@ -2372,8 +2372,11 @@ struct VaultSecretInputModel: Codable, Sendable {
 
 // MARK: - Blind-Handle Encrypted Autofill Vault (Cards, Personal Presets, Entities, Documents)
 
-struct AutofillPresetMetadataModel: Codable, Hashable, Sendable {
+struct AutofillPresetMetadataModel: Hashable, Sendable {
     var cardBrand: String? = nil
+    var last4: String? = nil
+    var expMonth: Int? = nil
+    var expYear: Int? = nil
     var cardLast4: String? = nil
     var cardExpMonth: Int? = nil
     var cardExpYear: Int? = nil
@@ -2389,6 +2392,49 @@ struct AutofillPresetMetadataModel: Codable, Hashable, Sendable {
     var docType: String? = nil
     var docBytes: Int? = nil
     var expiresAt: String? = nil
+    var billingCountry: String? = nil
+    var billingRegion: String? = nil
+    var billingCity: String? = nil
+    var binPrefix: String? = nil
+    var issuerCountry: String? = nil
+    var cardStatus: String? = nil
+    var cooldownUntil: String? = nil
+
+    var effectiveLast4: String? { last4 ?? cardLast4 }
+    var effectiveExpMonth: Int? { expMonth ?? cardExpMonth }
+    var effectiveExpYear: Int? { expYear ?? cardExpYear }
+}
+
+extension AutofillPresetMetadataModel: Codable {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.cardBrand = try c.decodeIfPresent(String.self, forKey: .cardBrand)
+        self.last4 = try c.decodeIfPresent(String.self, forKey: .last4)
+        self.expMonth = try c.decodeIfPresent(Int.self, forKey: .expMonth)
+        self.expYear = try c.decodeIfPresent(Int.self, forKey: .expYear)
+        self.cardLast4 = try c.decodeIfPresent(String.self, forKey: .cardLast4)
+        self.cardExpMonth = try c.decodeIfPresent(Int.self, forKey: .cardExpMonth)
+        self.cardExpYear = try c.decodeIfPresent(Int.self, forKey: .cardExpYear)
+        self.maxAmountCents = try c.decodeIfPresent(UInt64.self, forKey: .maxAmountCents)
+        self.allowedCurrencies = try c.decodeIfPresent([String].self, forKey: .allowedCurrencies) ?? []
+        self.allowedMerchants = try c.decodeIfPresent([String].self, forKey: .allowedMerchants) ?? []
+        self.requireKnownPspIframe = try c.decodeIfPresent(Bool.self, forKey: .requireKnownPspIframe) ?? false
+        self.maskedSummary = try c.decodeIfPresent(String.self, forKey: .maskedSummary)
+        self.availableFields = try c.decodeIfPresent([String].self, forKey: .availableFields) ?? []
+        self.allowedOrigins = try c.decodeIfPresent([String].self, forKey: .allowedOrigins) ?? []
+        self.docFilename = try c.decodeIfPresent(String.self, forKey: .docFilename)
+        self.docMime = try c.decodeIfPresent(String.self, forKey: .docMime)
+        self.docType = try c.decodeIfPresent(String.self, forKey: .docType)
+        self.docBytes = try c.decodeIfPresent(Int.self, forKey: .docBytes)
+        self.expiresAt = try c.decodeIfPresent(String.self, forKey: .expiresAt)
+        self.billingCountry = try c.decodeIfPresent(String.self, forKey: .billingCountry)
+        self.billingRegion = try c.decodeIfPresent(String.self, forKey: .billingRegion)
+        self.billingCity = try c.decodeIfPresent(String.self, forKey: .billingCity)
+        self.binPrefix = try c.decodeIfPresent(String.self, forKey: .binPrefix)
+        self.issuerCountry = try c.decodeIfPresent(String.self, forKey: .issuerCountry)
+        self.cardStatus = try c.decodeIfPresent(String.self, forKey: .cardStatus)
+        self.cooldownUntil = try c.decodeIfPresent(String.self, forKey: .cooldownUntil)
+    }
 }
 
 struct AutofillPresetViewModel: Codable, Identifiable, Hashable, Sendable {
@@ -2424,6 +2470,11 @@ struct AutofillPresetInputModel: Codable, Sendable {
     var cardExpYear: Int? = nil
     var cardholderName: String? = nil
     var billingPostalCode: String? = nil
+    var billingCountry: String? = nil
+    var billingRegion: String? = nil
+    var billingCity: String? = nil
+    var issuerCountry: String? = nil
+    var cardStatus: String? = nil
     // Personal
     var fullName: String? = nil
     var firstName: String? = nil
@@ -2537,6 +2588,88 @@ struct ExecuteFillResultModel: Codable, Sendable {
     let redactionShieldActive: Bool
     let postCardClickFrozen: Bool
     let receipt: AutofillReceiptViewModel
+}
+
+struct CardTransactionViewModel: Codable, Identifiable, Hashable, Sendable {
+    let id: String
+    var cardPresetId: String? = nil
+    let cardAlias: String
+    let cardLabel: String
+    var cardLast4: String? = nil
+    var profileId: String? = nil
+    var taskId: String? = nil
+    var receiptId: String? = nil
+    let merchantOrigin: String
+    var amountCents: UInt64? = nil
+    var currency: String? = nil
+    var billingCountry: String? = nil
+    var billingRegion: String? = nil
+    var egressCountry: String? = nil
+    var egressRegion: String? = nil
+    let outcome: String
+    var declineCode: String? = nil
+    var threeDsStatus: String = "none"
+    var fillToSubmitMs: UInt64? = nil
+    var submittedByHuman: Bool = false
+    var matrixScore: Double? = nil
+    var matrixBand: String? = nil
+    let createdAt: String
+}
+
+struct CardTransactionInputModel: Codable, Sendable {
+    var cardPresetId: String? = nil
+    var profileId: String? = nil
+    var merchantOrigin: String
+    var amountCents: UInt64? = nil
+    var currency: String? = nil
+    var outcome: String
+    var declineCode: String? = nil
+    var threeDsStatus: String? = nil
+    var fillToSubmitMs: UInt64? = nil
+    var submittedByHuman: Bool? = true
+}
+
+struct CardVelocitySummaryModel: Hashable, Sendable {
+    var totalTransactions: Int = 0
+    var attempts15m: Int = 0
+    var attempts1h: Int = 0
+    var attempts24h: Int = 0
+    var declines1h: Int = 0
+    var declines24h: Int = 0
+    var consecutiveDeclines: Int = 0
+    var hardDeclineSeen: Bool = false
+    var inCooldown: Bool = false
+    var cooldownUntil: String? = nil
+    var lastOutcome: String? = nil
+    var lastDeclineCode: String? = nil
+    var lastThreeDsStatus: String? = nil
+    var lastFillToSubmitMs: UInt64? = nil
+}
+
+extension CardVelocitySummaryModel: Codable {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.totalTransactions = try c.decodeIfPresent(Int.self, forKey: .totalTransactions) ?? 0
+        self.attempts15m = try c.decodeIfPresent(Int.self, forKey: .attempts15m) ?? 0
+        self.attempts1h = try c.decodeIfPresent(Int.self, forKey: .attempts1h) ?? 0
+        self.attempts24h = try c.decodeIfPresent(Int.self, forKey: .attempts24h) ?? 0
+        self.declines1h = try c.decodeIfPresent(Int.self, forKey: .declines1h) ?? 0
+        self.declines24h = try c.decodeIfPresent(Int.self, forKey: .declines24h) ?? 0
+        self.consecutiveDeclines = try c.decodeIfPresent(Int.self, forKey: .consecutiveDeclines) ?? 0
+        self.hardDeclineSeen = try c.decodeIfPresent(Bool.self, forKey: .hardDeclineSeen) ?? false
+        self.inCooldown = try c.decodeIfPresent(Bool.self, forKey: .inCooldown) ?? false
+        self.cooldownUntil = try c.decodeIfPresent(String.self, forKey: .cooldownUntil)
+        self.lastOutcome = try c.decodeIfPresent(String.self, forKey: .lastOutcome)
+        self.lastDeclineCode = try c.decodeIfPresent(String.self, forKey: .lastDeclineCode)
+        self.lastThreeDsStatus = try c.decodeIfPresent(String.self, forKey: .lastThreeDsStatus)
+        self.lastFillToSubmitMs = try c.decodeIfPresent(UInt64.self, forKey: .lastFillToSubmitMs)
+    }
+}
+
+struct CardTransactionOutcomeModel: Codable, Sendable {
+    let transaction: CardTransactionViewModel
+    let velocity: CardVelocitySummaryModel
+    var cardStatus: String? = nil
 }
 
 /// Typed `{{param.x}}` slot on a Hybrid Playbook.

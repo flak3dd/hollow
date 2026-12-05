@@ -34,21 +34,24 @@ pub use driver::{
 pub use engine::{
     clear_workspace_grok_auth, discover_external_acp_presets, ensure_grok_auth_home,
     grok_auth_file, grok_auth_home, inspect_grok_auth_on_disk, inspect_harness_status,
-    prepare_profile_workspace, render_requirements_toml, render_seatbelt_profile,
-    resolve_command_on_host, sync_grok_auth_from_workspace, sync_grok_auth_to_workspace,
-    verify_harness, GrokAuthFlowState, GrokAuthStatusView, HarnessEngine, HarnessEngineError,
-    HarnessSource, HarnessStatusView, HarnessVerification, HollowHarnessManifest,
-    ProfileWorkspaceLayout, DISALLOWED_HOST_TOOLS, EXPECTED_ACP_SCHEMA, HOLLOW_HARNESS_MARKER,
+    prepare_profile_workspace, read_profile_agent_notes, render_requirements_toml,
+    render_seatbelt_profile, resolve_command_on_host, sync_grok_auth_from_workspace,
+    sync_grok_auth_to_workspace, verify_harness, write_profile_agent_notes, GrokAuthFlowState,
+    GrokAuthStatusView, HarnessEngine, HarnessEngineError, HarnessSource, HarnessStatusView,
+    HarnessVerification, HollowHarnessManifest, ProfileWorkspaceLayout, DEFAULT_PROFILE_GROK_MD,
+    DISALLOWED_HOST_TOOLS, EXPECTED_ACP_SCHEMA, HOLLOW_BROWSER_PERCEPTION_SKILL,
+    HOLLOW_CHECKOUT_GUARDRAILS_SKILL, HOLLOW_HARNESS_MARKER,
 };
 pub use external_acp::ExternalAcpDriver;
 pub use grok_acp::GrokBuildAcpDriver;
 pub use minimal_builtin::MinimalBuiltinDriver;
 pub use types::{
-    attach_active_with_backoff, overlay_refusal_message, ActionRisk, AgentConfigHealth, AgentError,
-    AgentMirrorFrameView, FailureClass, NudgeTaskRequest, OutputFormat, PendingApproval,
-    ResumeTaskRequest, RunnerUsageTotals, SiteCredential, StepRecord, StepTokenUsage, TaskEvent,
-    TaskGuardrails, TaskId, TaskSpec, TaskState, TaskUsageView, TaskView, TaskWorkspaceView,
-    TokenUsage, VisionClipSpec, YieldTaskRequest, DEFAULT_MAX_STEPS, MAX_STEPS_CAP, MAX_TASK_BYTES,
+    attach_active_with_backoff, overlay_refusal_message, validate_json_against_schema, ActionRisk,
+    AgentConfigHealth, AgentError, AgentMirrorFrameView, CompilePlaybookRequest, FailureClass,
+    NudgeTaskRequest, OutputFormat, PendingApproval, PinElementSteerRequest, ResumeTaskRequest,
+    RunnerUsageTotals, SiteCredential, StepRecord, StepTokenUsage, TaskEvent, TaskGuardrails,
+    TaskId, TaskSpec, TaskState, TaskUsageView, TaskView, TaskWorkspaceView, TokenUsage,
+    VisionClipSpec, YieldTaskRequest, DEFAULT_MAX_STEPS, MAX_STEPS_CAP, MAX_TASK_BYTES,
 };
 
 /// Drop-in compatibility aliases for HTTP, MCP, companion, and E2E callers.

@@ -661,14 +661,20 @@ async fn apply_via(
                 }
             }
             if !ua.contains("HeadlessChrome") {
-                if let Some(metadata) = derive_user_agent_metadata(&ua) {
+                if let Some(mut metadata) = derive_user_agent_metadata(&ua) {
+                    let is_mob = metadata
+                        .get("mobile")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false);
+                    metadata["formFactors"] =
+                        json!(if is_mob { ["Mobile"] } else { ["Desktop"] });
                     params["userAgentMetadata"] = metadata;
                 }
             }
             if let Some(langs) = &overrides.accept_languages {
                 params["acceptLanguage"] = json!(strip_quality_values(langs));
             }
-            send_override(
+            if let Err(net_err) = send_override(
                 client,
                 session,
                 "Network.setUserAgentOverride",
@@ -677,7 +683,30 @@ async fn apply_via(
                 tolerant,
                 false,
             )
-            .await?;
+            .await
+            {
+                let mut fallback = json!({ "userAgent": ua });
+                if let Some(p) = params.get("platform") {
+                    fallback["platform"] = p.clone();
+                }
+                if let Some(al) = params.get("acceptLanguage") {
+                    fallback["acceptLanguage"] = al.clone();
+                }
+                if send_override(
+                    client,
+                    session,
+                    "Network.setUserAgentOverride",
+                    fallback,
+                    "user_agent",
+                    tolerant,
+                    false,
+                )
+                .await
+                .is_err()
+                {
+                    return Err(net_err);
+                }
+            }
             // The Emulation alias of the same override reaches the renderer's
             // `navigator` on some Chrome builds where the Network form alone does
             // not. Worker targets do not support `Emulation.*` and deadlock if sent
@@ -789,6 +818,17 @@ async fn apply_via(
                         )
                         .await;
                     }
+                } else {
+                    let _ = send_via(
+                        client,
+                        session,
+                        "Emulation.setTouchEmulationEnabled",
+                        json!({ "enabled": false }),
+                    )
+                    .await;
+                    let _ =
+                        send_via(client, session, "Emulation.clearDeviceMetricsOverride", json!({}))
+                            .await;
                 }
             }
         }
@@ -944,6 +984,20 @@ fn is_already_in_effect(e: &hollow_cdp::CdpError) -> bool {
 #[derive(Debug)]
 pub struct OverrideWatch {
     stop: tokio::sync::watch::Sender<bool>,
+    done: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl OverrideWatch {
+    /// Signals the watcher loop to stop and waits for its browser-level CDP
+    /// connection (`task_client.close()`) to finish tearing down in Chromium so
+    /// per-renderer `Emulation` locks are fully released before a replacement
+    /// watcher attaches.
+    pub async fn shutdown(mut self) {
+        let _ = self.stop.send(true);
+        if let Some(handle) = self.done.take() {
+            let _ = tokio::time::timeout(std::time::Duration::from_millis(1500), handle).await;
+        }
+    }
 }
 
 impl Drop for OverrideWatch {
@@ -1113,7 +1167,7 @@ pub async fn supervise_with_copilot_and_mode(
     let supervised_copilot = copilot.cloned();
     let task_client = client.clone();
     let task_initial_sync = initial_sync.clone();
-    tokio::spawn(async move {
+    let task_handle = tokio::spawn(async move {
         loop {
             let ev = tokio::select! {
                 ev = events.recv() => match ev {
@@ -1186,10 +1240,13 @@ pub async fn supervise_with_copilot_and_mode(
                 notified.await;
             }
         };
-        let _ = tokio::time::timeout(std::time::Duration::from_millis(500), wait_initial).await;
+        let _ = tokio::time::timeout(std::time::Duration::from_millis(1500), wait_initial).await;
     }
 
-    Ok(OverrideWatch { stop })
+    Ok(OverrideWatch {
+        stop,
+        done: Some(task_handle),
+    })
 }
 
 /// Waits for the next binding call, or forever when there is no bar.
@@ -1316,6 +1373,12 @@ async fn apply_to_attached(
         _ => TargetRole::Worker,
     };
 
+    let is_ios_target = overrides
+        .user_agent
+        .as_deref()
+        .and_then(derive_target_os)
+        == Some("ios");
+
     // SharedWorkers and ServiceWorkers can deadlock on CDP override commands sent
     // while paused on line 0 (`waitForDebuggerOnStart: true`), stalling challenge
     // widgets (e.g. Cloudflare Turnstile) for the full 5s timeout. Release them
@@ -1350,11 +1413,34 @@ async fn apply_to_attached(
                 )
                 .await;
             }
+        } else if mode == OverrideMode::Native {
+            let _ = tokio::time::timeout(
+                std::time::Duration::from_millis(800),
+                apply_native_supplements(client, Some(session), overrides, TargetRole::Worker),
+            )
+            .await;
+            if is_ios_target {
+                let _ = tokio::time::timeout(
+                    std::time::Duration::from_millis(500),
+                    client.send_in_session(
+                        session,
+                        "Runtime.evaluate",
+                        json!({
+                            "expression": "try { delete WorkerNavigator.prototype.userAgentData; } catch (_) {}",
+                            "returnByValue": false
+                        }),
+                    ),
+                )
+                .await;
+            }
         }
         return;
     }
 
-    if mode == OverrideMode::Injected && kind == "page" {
+    let need_child_auto_attach = mode == OverrideMode::Injected
+        || (mode == OverrideMode::Native
+            && (overrides.accept_languages.is_some() || is_ios_target));
+    if need_child_auto_attach && kind == "page" {
         // Dedicated Web Workers (`new Worker(...)`) and OOPIFs are child targets of
         // the page session rather than the root browser session.
         let _ = tokio::time::timeout(
@@ -1366,7 +1452,7 @@ async fn apply_to_attached(
             ),
         )
         .await;
-    } else if mode == OverrideMode::Injected && kind == "iframe" {
+    } else if need_child_auto_attach && kind == "iframe" {
         // Inside cross-origin OOPIFs (such as third-party challenge widgets), never
         // pause nested sub-frames or sub-workers on `waitForDebuggerOnStart`, which
         // can double-stall short-timeout widget handshakes.
@@ -1386,7 +1472,18 @@ async fn apply_to_attached(
         .await;
     }
 
-    if mode == OverrideMode::Injected && (kind == "page" || kind == "iframe" || is_worker) {
+    if mode == OverrideMode::Native && (kind == "page" || kind == "iframe" || is_worker) {
+        let sup_timeout = match role {
+            TargetRole::Page => std::time::Duration::from_secs(3),
+            TargetRole::Iframe => std::time::Duration::from_millis(1200),
+            TargetRole::Worker => std::time::Duration::from_millis(600),
+        };
+        let _ = tokio::time::timeout(
+            sup_timeout,
+            apply_native_supplements(client, Some(session), overrides, role),
+        )
+        .await;
+    } else if mode == OverrideMode::Injected && (kind == "page" || kind == "iframe" || is_worker) {
         let override_timeout = match role {
             TargetRole::Page => std::time::Duration::from_secs(5),
             TargetRole::Iframe => std::time::Duration::from_millis(1500),
@@ -1548,6 +1645,19 @@ async fn apply_to_attached(
             )
             .await;
         }
+    } else if mode == OverrideMode::Native && is_worker && is_ios_target {
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_millis(800),
+            client.send_in_session(
+                session,
+                "Runtime.evaluate",
+                json!({
+                    "expression": "try { delete WorkerNavigator.prototype.userAgentData; } catch (_) {}",
+                    "returnByValue": false
+                }),
+            ),
+        )
+        .await;
     }
 
     // Targets attached with `waitingForDebugger == true` have not started their
@@ -1568,6 +1678,20 @@ async fn apply_to_attached(
                 )
                 .await;
             }
+        } else if mode == OverrideMode::Native
+            && is_ios_target
+            && (kind == "page" || kind == "iframe")
+        {
+            let ios_js = build_ios_native_webkit_script(overrides);
+            let _ = tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                client.send_in_session(
+                    session,
+                    "Runtime.evaluate",
+                    json!({ "expression": ios_js, "returnByValue": false }),
+                ),
+            )
+            .await;
         }
         if kind == "page" {
             if let Some(tap) = tap {
@@ -1592,10 +1716,16 @@ async fn apply_to_attached(
             }
         }
         let is_http = url.starts_with("http://") || url.starts_with("https://");
-        let should_reload_page = mode == OverrideMode::Injected
-            && kind == "page"
+        let should_reload_page = kind == "page"
             && has_any(overrides)
-            && (is_http || url == "about:blank");
+            && (is_http || url == "about:blank")
+            && (mode == OverrideMode::Injected
+                || (mode == OverrideMode::Native
+                    && (overrides.accept_languages.is_some()
+                        || overrides
+                            .user_agent
+                            .as_deref()
+                            .is_some_and(is_mobile_user_agent))));
         if should_reload_page {
             if url.contains("amiunique.org") {
                 let _ = client
@@ -1621,6 +1751,226 @@ async fn apply_to_attached(
             tokio::time::sleep(std::time::Duration::from_millis(settle_ms)).await;
         }
     }
+}
+
+/// Applies pure C++ Blink/Network supplements on attached targets under
+/// [`OverrideMode::Native`] (`supervise_with_copilot_and_mode` only;
+/// [`apply_overrides_with_mode`] stays a strict zero-CDP no-op):
+///
+/// 1. `Emulation.setLocaleOverride` so ICU `Intl.DateTimeFormat` / `NumberFormat`
+///    and localized timezone names match `accept_languages` with zero JS.
+/// 2. `Network.setUserAgentOverride` so `--headless=new` navigation/fetch wire
+///    `Accept-Language` headers match `accept_languages`, and `iOS` targets omit
+///    `Sec-CH-UA*` wire headers.
+/// 3. `Emulation.setTouchEmulationEnabled` + `Emulation.setDeviceMetricsOverride`
+///    on mobile blueprints so `innerWidth <= screen.width`, `visualViewport`,
+///    `(pointer: coarse)`, `(hover: none)`, and `'ontouchstart' in window` all
+///    match real mobile hardware in C++ Blink.
+/// 4. Minimal iOS WebKit surface cleanup (`userAgentData` removal, Apple `vendor`,
+///    and `window.chrome` hiding on Mobile Safari UAs) ONLY when `target_os == "ios"`.
+async fn apply_native_supplements(
+    client: &CdpClient,
+    session: Option<&str>,
+    overrides: &PostLaunchOverrides,
+    role: TargetRole,
+) {
+    let is_worker = role == TargetRole::Worker;
+    let is_page = role == TargetRole::Page;
+    let target_os = overrides.user_agent.as_deref().and_then(derive_target_os);
+
+    if !is_worker {
+        if let Some(langs) = &overrides.accept_languages {
+            let loc = primary_locale(langs);
+            if !loc.is_empty() {
+                let _ = send_override(
+                    client,
+                    session,
+                    "Emulation.setLocaleOverride",
+                    json!({ "locale": loc }),
+                    "accept_languages",
+                    true,
+                    is_page,
+                )
+                .await;
+            }
+        }
+    }
+
+    if overrides.accept_languages.is_some() || target_os == Some("ios") {
+        let resolved_ua = match &overrides.user_agent {
+            Some(ua) => Some(ua.clone()),
+            None => native_user_agent(client, session, role).await,
+        };
+        if let Some(ua) = resolved_ua {
+            let mut params = json!({ "userAgent": ua });
+            if overrides.user_agent.is_some() {
+                let platform = derive_platform(&ua);
+                if !platform.is_empty() {
+                    params["platform"] = json!(platform);
+                }
+            }
+            if !ua.contains("HeadlessChrome") {
+                if let Some(mut metadata) = derive_user_agent_metadata(&ua) {
+                    let is_mob = metadata
+                        .get("mobile")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false);
+                    metadata["formFactors"] =
+                        json!(if is_mob { ["Mobile"] } else { ["Desktop"] });
+                    params["userAgentMetadata"] = metadata;
+                }
+            }
+            if let Some(langs) = &overrides.accept_languages {
+                params["acceptLanguage"] = json!(strip_quality_values(langs));
+            }
+            if send_via(
+                client,
+                session,
+                "Network.setUserAgentOverride",
+                params.clone(),
+            )
+            .await
+            .is_err()
+            {
+                let mut fallback = json!({ "userAgent": ua });
+                if let Some(p) = params.get("platform") {
+                    fallback["platform"] = p.clone();
+                }
+                if let Some(al) = params.get("acceptLanguage") {
+                    fallback["acceptLanguage"] = al.clone();
+                }
+                let _ =
+                    send_via(client, session, "Network.setUserAgentOverride", fallback).await;
+            }
+        }
+    }
+
+    if is_page {
+        if let Some(ua) = &overrides.user_agent {
+            if is_mobile_user_agent(ua) {
+                let _ = send_via(
+                    client,
+                    session,
+                    "Emulation.setTouchEmulationEnabled",
+                    json!({ "enabled": true, "maxTouchPoints": 5 }),
+                )
+                .await;
+                if let (Some(w), Some(h)) = (overrides.screen_width, overrides.screen_height) {
+                    let work = hollow_core::primary_host_work_area();
+                    let (vp_w, vp_h) = hollow_core::fit_mobile_emulation_viewport(w, h, work);
+                    let dpr = if w >= 700 { 2 } else { 3 };
+                    let _ = send_via(
+                        client,
+                        session,
+                        "Emulation.setDeviceMetricsOverride",
+                        json!({
+                            "width": vp_w,
+                            "height": vp_h,
+                            "deviceScaleFactor": dpr,
+                            "mobile": true,
+                            "screenWidth": w,
+                            "screenHeight": h,
+                        }),
+                    )
+                    .await;
+                }
+            }
+        }
+    }
+
+    if !is_worker && target_os == Some("ios") {
+        let ios_js = build_ios_native_webkit_script(overrides);
+        let _ = send_via(client, session, "Page.enable", json!({})).await;
+        let _ = send_via(
+            client,
+            session,
+            "Page.addScriptToEvaluateOnNewDocument",
+            json!({ "source": ios_js }),
+        )
+        .await;
+    }
+}
+
+fn build_ios_native_webkit_script(overrides: &PostLaunchOverrides) -> String {
+    let hide_chrome = overrides
+        .user_agent
+        .as_deref()
+        .is_none_or(|ua| !ua.contains("CriOS") && !ua.contains("Chrome/"));
+    format!(
+        r#"(() => {{
+  const hideChrome = {hide_chrome};
+  const cloaked = new WeakMap();
+  const patched = new WeakSet();
+  const elide = (err, trap) => {{
+    try {{
+      if (err && typeof Error === 'function' && typeof Error.captureStackTrace === 'function') {{
+        Error.captureStackTrace(err, trap);
+      }}
+    }} catch (_) {{}}
+    return err;
+  }};
+  const patchWin = (win) => {{
+    if (!win || typeof win !== 'object' || patched.has(win)) return;
+    patched.add(win);
+    if (win.Function && win.Function.prototype) {{
+      const prev = win.Function.prototype.toString;
+      if (!cloaked.has(prev)) {{
+        const tsTrap = (t, thisArg, a) => {{
+          if (typeof thisArg === 'function' && cloaked.has(thisArg)) return cloaked.get(thisArg);
+          try {{ return Reflect.apply(t, thisArg, a); }} catch (e) {{ throw elide(e, tsTrap); }}
+        }};
+        const proxied = new Proxy(prev, {{ apply: tsTrap }});
+        cloaked.set(proxied, 'function toString() {{ [native code] }}');
+        Object.defineProperty(win.Function.prototype, 'toString', {{
+          value: proxied, writable: true, configurable: true, enumerable: false
+        }});
+      }}
+    }}
+    if (win.Navigator && win.Navigator.prototype) {{
+      try {{ delete win.Navigator.prototype.userAgentData; }} catch (_) {{}}
+      const vd = Object.getOwnPropertyDescriptor(win.Navigator.prototype, 'vendor');
+      if (vd && typeof vd.get === 'function' && !cloaked.has(vd.get)) {{
+        const vTrap = (t, thisArg, a) => {{
+          try {{ Reflect.apply(t, thisArg, a); }} catch (e) {{ throw elide(e, vTrap); }}
+          return 'Apple Computer, Inc.';
+        }};
+        const vg = new Proxy(vd.get, {{ apply: vTrap }});
+        cloaked.set(vg, 'function get vendor() {{ [native code] }}');
+        Object.defineProperty(win.Navigator.prototype, 'vendor', {{
+          get: vg, enumerable: vd.enumerable, configurable: true
+        }});
+      }}
+    }}
+    if (hideChrome) {{
+      try {{ if (!delete win.chrome) win.chrome = undefined; }} catch (_) {{ try {{ win.chrome = undefined; }} catch (_) {{}} }}
+    }}
+    if (win.HTMLIFrameElement && win.HTMLIFrameElement.prototype) {{
+      const cdDesc = Object.getOwnPropertyDescriptor(win.HTMLIFrameElement.prototype, 'contentDocument');
+      const origCd = cdDesc && typeof cdDesc.get === 'function' ? cdDesc.get : null;
+      const cwDesc = Object.getOwnPropertyDescriptor(win.HTMLIFrameElement.prototype, 'contentWindow');
+      if (cwDesc && typeof cwDesc.get === 'function' && !cloaked.has(cwDesc.get)) {{
+        const cwTrap = (t, thisArg, a) => {{
+          let cw;
+          try {{ cw = Reflect.apply(t, thisArg, a); }} catch (e) {{ throw elide(e, cwTrap); }}
+          try {{
+            if (cw && origCd) {{
+              const cd = Reflect.apply(origCd, thisArg, []);
+              if (cd && cd.defaultView === cw) patchWin(cw);
+            }}
+          }} catch (_) {{}}
+          return cw;
+        }};
+        const pcw = new Proxy(cwDesc.get, {{ apply: cwTrap }});
+        cloaked.set(pcw, 'function get contentWindow() {{ [native code] }}');
+        Object.defineProperty(win.HTMLIFrameElement.prototype, 'contentWindow', {{
+          get: pcw, enumerable: cwDesc.enumerable, configurable: true
+        }});
+      }}
+    }}
+  }};
+  patchWin(window);
+}})();"#
+    )
 }
 
 /// Resizes and repositions the browser window containing `target_id` so it fits
@@ -2308,6 +2658,7 @@ fn footprint_config_json(overrides: &PostLaunchOverrides) -> serde_json::Value {
         "userAgent": overrides.user_agent,
         "platform": platform,
         "uaMetadata": ua_metadata,
+        "timezone": overrides.timezone,
         "language": worker_language,
         "languages": worker_languages,
         "targetOs": target_os,
@@ -2352,13 +2703,27 @@ pub fn build_footprint_script(overrides: &PostLaunchOverrides) -> Option<String>
     }
 
     let cfg = footprint_config_json(overrides);
+    let worker_bootstrap_json = serde_json::to_string(
+        &build_worker_footprint_script(overrides).unwrap_or_default(),
+    )
+    .unwrap_or_else(|_| "\"\"".into());
     Some(format!(
         r#"(() => {{
   const cfg = {cfg};
+  const workerBootstrapSrc = {worker_bootstrap_json};
   const cloaked = new WeakMap();
   const patchedRealms = new WeakSet();
   const noisedAudio = new WeakMap();
   const webglCanvases = new WeakSet();
+
+  const elideStack = (err, trapFn) => {{
+    try {{
+      if (err && typeof Error === 'function' && typeof Error.captureStackTrace === 'function') {{
+        Error.captureStackTrace(err, trapFn);
+      }}
+    }} catch (_) {{}}
+    return err;
+  }};
 
   const markNative = (fn, name) => {{
     if (typeof fn === 'function') {{
@@ -2371,14 +2736,17 @@ pub fn build_footprint_script(overrides: &PostLaunchOverrides) -> Option<String>
     if (!win || !win.Function || !win.Function.prototype) return;
     const prevToString = win.Function.prototype.toString;
     if (cloaked.has(prevToString)) return;
-    const proxiedToString = new Proxy(prevToString, {{
-      apply(target, thisArg, argArray) {{
-        if (typeof thisArg === 'function' && cloaked.has(thisArg)) {{
-          return cloaked.get(thisArg);
-        }}
-        return Reflect.apply(target, thisArg, argArray);
+    const toStringTrap = (target, thisArg, argArray) => {{
+      if (typeof thisArg === 'function' && cloaked.has(thisArg)) {{
+        return cloaked.get(thisArg);
       }}
-    }});
+      try {{
+        return Reflect.apply(target, thisArg, argArray);
+      }} catch (e) {{
+        throw elideStack(e, toStringTrap);
+      }}
+    }};
+    const proxiedToString = new Proxy(prevToString, {{ apply: toStringTrap }});
     markNative(proxiedToString, 'toString');
     Object.defineProperty(win.Function.prototype, 'toString', {{
       value: proxiedToString,
@@ -2395,14 +2763,17 @@ pub fn build_footprint_script(overrides: &PostLaunchOverrides) -> Option<String>
     const baseFn = hasOrigGetter
       ? origDesc.get
       : Object.getOwnPropertyDescriptor({{ get [prop]() {{ return val; }} }}, prop).get;
-    const getter = new Proxy(baseFn, {{
-      apply(target, thisArg, args) {{
-        if (hasOrigGetter) {{
+    const getTrap = (target, thisArg, args) => {{
+      if (hasOrigGetter) {{
+        try {{
           Reflect.apply(target, thisArg, args);
+        }} catch (e) {{
+          throw elideStack(e, getTrap);
         }}
-        return val;
       }}
-    }});
+      return typeof val === 'function' ? val() : val;
+    }};
+    const getter = new Proxy(baseFn, {{ apply: getTrap }});
     markNative(getter, `get ${{prop}}`);
     Object.defineProperty(proto, prop, {{
       get: getter,
@@ -2415,11 +2786,14 @@ pub fn build_footprint_script(overrides: &PostLaunchOverrides) -> Option<String>
     if (!proto || typeof proto[prop] !== 'function') return;
     const orig = proto[prop];
     if (cloaked.has(orig)) return;
-    const proxied = new Proxy(orig, {{
-      apply(target, thisArg, args) {{
+    const methodTrap = (target, thisArg, args) => {{
+      try {{
         return handlerFn(target, thisArg, args);
+      }} catch (e) {{
+        throw elideStack(e, methodTrap);
       }}
-    }});
+    }};
+    const proxied = new Proxy(orig, {{ apply: methodTrap }});
     markNative(proxied, prop);
     Object.defineProperty(proto, prop, {{
       value: proxied,
@@ -2599,18 +2973,22 @@ pub fn build_footprint_script(overrides: &PostLaunchOverrides) -> Option<String>
       const cwDesc = Object.getOwnPropertyDescriptor(win.HTMLIFrameElement.prototype, 'contentWindow');
       if (cwDesc && typeof cwDesc.get === 'function' && !cloaked.has(cwDesc.get)) {{
         const origCwGet = cwDesc.get;
-        const proxiedCwGet = new Proxy(origCwGet, {{
-          apply(target, thisArg, args) {{
-            const cw = Reflect.apply(target, thisArg, args);
-            try {{
-              if (cw && origCdGet) {{
-                const cd = Reflect.apply(origCdGet, thisArg, []);
-                if (cd && cd.defaultView === cw) patchRealm(cw);
-              }}
-            }} catch (_) {{}}
-            return cw;
+        const cwTrap = (target, thisArg, args) => {{
+          let cw;
+          try {{
+            cw = Reflect.apply(target, thisArg, args);
+          }} catch (e) {{
+            throw elideStack(e, cwTrap);
           }}
-        }});
+          try {{
+            if (cw && origCdGet) {{
+              const cd = Reflect.apply(origCdGet, thisArg, []);
+              if (cd && cd.defaultView === cw) patchRealm(cw);
+            }}
+          }} catch (_) {{}}
+          return cw;
+        }};
+        const proxiedCwGet = new Proxy(origCwGet, {{ apply: cwTrap }});
         markNative(proxiedCwGet, 'get contentWindow');
         Object.defineProperty(win.HTMLIFrameElement.prototype, 'contentWindow', {{
           get: proxiedCwGet,
@@ -2619,13 +2997,17 @@ pub fn build_footprint_script(overrides: &PostLaunchOverrides) -> Option<String>
         }});
       }}
       if (origCdGet && !cloaked.has(origCdGet)) {{
-        const proxiedCdGet = new Proxy(origCdGet, {{
-          apply(target, thisArg, args) {{
-            const cd = Reflect.apply(target, thisArg, args);
-            try {{ if (cd && cd.defaultView) patchRealm(cd.defaultView); }} catch (_) {{}}
-            return cd;
+        const cdTrap = (target, thisArg, args) => {{
+          let cd;
+          try {{
+            cd = Reflect.apply(target, thisArg, args);
+          }} catch (e) {{
+            throw elideStack(e, cdTrap);
           }}
-        }});
+          try {{ if (cd && cd.defaultView) patchRealm(cd.defaultView); }} catch (_) {{}}
+          return cd;
+        }};
+        const proxiedCdGet = new Proxy(origCdGet, {{ apply: cdTrap }});
         markNative(proxiedCdGet, 'get contentDocument');
         Object.defineProperty(win.HTMLIFrameElement.prototype, 'contentDocument', {{
           get: proxiedCdGet,
@@ -2636,37 +3018,35 @@ pub fn build_footprint_script(overrides: &PostLaunchOverrides) -> Option<String>
     }}
 
     if (win.Navigator && win.Navigator.prototype) {{
-      const uaAlreadyNative = Boolean(
-        cfg.userAgent != null &&
-        win.navigator &&
-        win.navigator.userAgent === cfg.userAgent &&
-        (cfg.platform == null || win.navigator.platform === cfg.platform)
-      );
-      if (!uaAlreadyNative) {{
-        if (cfg.userAgent != null) {{
-          defineGetter(win.Navigator.prototype, 'userAgent', cfg.userAgent);
-          const appVer = cfg.userAgent.startsWith('Mozilla/') ? cfg.userAgent.slice(8) : cfg.userAgent;
-          defineGetter(win.Navigator.prototype, 'appVersion', appVer);
-        }}
-        if (cfg.platform != null) {{
-          defineGetter(win.Navigator.prototype, 'platform', cfg.platform);
-        }}
+      if (cfg.userAgent != null) {{
+        defineGetter(win.Navigator.prototype, 'userAgent', cfg.userAgent);
+        const appVer = cfg.userAgent.startsWith('Mozilla/') ? cfg.userAgent.slice(8) : cfg.userAgent;
+        defineGetter(win.Navigator.prototype, 'appVersion', appVer);
+      }}
+      if (cfg.platform != null) {{
+        defineGetter(win.Navigator.prototype, 'platform', cfg.platform);
       }}
       if (cfg.targetOs === 'ios') {{
         try {{ delete win.Navigator.prototype.userAgentData; }} catch (_) {{}}
-      }} else if (cfg.uaMetadata != null && (!win.navigator || !win.navigator.userAgentData || win.navigator.userAgentData.platform !== cfg.uaMetadata.platform || win.navigator.userAgentData.mobile !== Boolean(cfg.uaMetadata.mobile))) {{
+        defineGetter(win.Navigator.prototype, 'vendor', 'Apple Computer, Inc.');
+        if (!cfg.userAgent || (cfg.userAgent.indexOf('CriOS') === -1 && cfg.userAgent.indexOf('Chrome/') === -1)) {{
+          try {{ if (!delete win.chrome) win.chrome = undefined; }} catch (_) {{ try {{ win.chrome = undefined; }} catch (_) {{}} }}
+        }}
+      }} else if (cfg.uaMetadata != null && win.isSecureContext !== false && (!win.navigator || !win.navigator.userAgentData || win.navigator.userAgentData.platform !== cfg.uaMetadata.platform || win.navigator.userAgentData.mobile !== Boolean(cfg.uaMetadata.mobile))) {{
         const meta = cfg.uaMetadata;
         const uaDataProto = (win.NavigatorUAData && win.NavigatorUAData.prototype) ? win.NavigatorUAData.prototype : win.Object.prototype;
-        const uaData = win.Object.create(uaDataProto);
+        const uaProto = win.Object.create(uaDataProto);
         const brandsCopy = () => (meta.brands || []).map((b) => ({{ brand: b.brand, version: b.version }}));
-        defineGetter(uaData, 'brands', brandsCopy());
-        defineGetter(uaData, 'mobile', Boolean(meta.mobile));
-        defineGetter(uaData, 'platform', String(meta.platform || ''));
-        const toJsonFn = new Proxy(function toJSON() {{}}, {{
+        defineGetter(uaProto, 'brands', brandsCopy);
+        defineGetter(uaProto, 'mobile', Boolean(meta.mobile));
+        defineGetter(uaProto, 'platform', String(meta.platform || ''));
+        const toJsonBase = ({{ toJSON() {{}} }}).toJSON;
+        const toJsonFn = new Proxy(toJsonBase, {{
           apply() {{ return {{ brands: brandsCopy(), mobile: Boolean(meta.mobile), platform: String(meta.platform || '') }}; }}
         }});
         markNative(toJsonFn, 'toJSON');
-        const highEntropyFn = new Proxy(function getHighEntropyValues() {{}}, {{
+        const heBase = ({{ getHighEntropyValues() {{}} }}).getHighEntropyValues;
+        const highEntropyFn = new Proxy(heBase, {{
           apply(_t, _s, args) {{
             const hints = Array.isArray(args[0]) ? args[0] : [];
             const out = {{ brands: brandsCopy(), mobile: Boolean(meta.mobile), platform: String(meta.platform || '') }};
@@ -2684,17 +3064,42 @@ pub fn build_footprint_script(overrides: &PostLaunchOverrides) -> Option<String>
           }}
         }});
         markNative(highEntropyFn, 'getHighEntropyValues');
-        win.Object.defineProperty(uaData, 'toJSON', {{ value: toJsonFn, writable: true, enumerable: true, configurable: true }});
-        win.Object.defineProperty(uaData, 'getHighEntropyValues', {{ value: highEntropyFn, writable: true, enumerable: true, configurable: true }});
+        win.Object.defineProperty(uaProto, 'toJSON', {{ value: toJsonFn, writable: true, enumerable: true, configurable: true }});
+        win.Object.defineProperty(uaProto, 'getHighEntropyValues', {{ value: highEntropyFn, writable: true, enumerable: true, configurable: true }});
+        const uaData = win.Object.create(uaProto);
         defineGetter(win.Navigator.prototype, 'userAgentData', uaData);
       }}
-      if (cfg.cores != null && win.navigator && win.navigator.hardwareConcurrency !== cfg.cores) {{
+      if ((cfg.targetOs === 'android' || cfg.targetOs === 'ios') && win.navigator && win.navigator.pdfViewerEnabled !== false) {{
+        defineGetter(win.Navigator.prototype, 'pdfViewerEnabled', false);
+        const mkEmptyArrayLike = (Ctor, hasRefresh) => {{
+          const baseProto = (Ctor && Ctor.prototype) ? Ctor.prototype : win.Object.prototype;
+          const p = win.Object.create(baseProto);
+          defineGetter(p, 'length', 0);
+          const itemFn = markNative(new Proxy(({{ item() {{}} }}).item, {{ apply() {{ return null; }} }}), 'item');
+          const namedFn = markNative(new Proxy(({{ namedItem() {{}} }}).namedItem, {{ apply() {{ return null; }} }}), 'namedItem');
+          win.Object.defineProperty(p, 'item', {{ value: itemFn, writable: true, enumerable: true, configurable: true }});
+          win.Object.defineProperty(p, 'namedItem', {{ value: namedFn, writable: true, enumerable: true, configurable: true }});
+          if (hasRefresh) {{
+            const refFn = markNative(new Proxy(({{ refresh() {{}} }}).refresh, {{ apply() {{}} }}), 'refresh');
+            win.Object.defineProperty(p, 'refresh', {{ value: refFn, writable: true, enumerable: true, configurable: true }});
+          }}
+          const symIter = (win.Symbol && win.Symbol.iterator) || (typeof Symbol !== 'undefined' && Symbol.iterator);
+          if (symIter && win.Array && win.Array.prototype && win.Array.prototype[symIter]) {{
+            const iterFn = markNative(new Proxy(win.Array.prototype[symIter], {{ apply() {{ return [][symIter](); }} }}), 'values');
+            win.Object.defineProperty(p, symIter, {{ value: iterFn, writable: true, enumerable: false, configurable: true }});
+          }}
+          return win.Object.create(p);
+        }};
+        defineGetter(win.Navigator.prototype, 'plugins', mkEmptyArrayLike(win.PluginArray, true));
+        defineGetter(win.Navigator.prototype, 'mimeTypes', mkEmptyArrayLike(win.MimeTypeArray, false));
+      }}
+      if (cfg.cores != null) {{
         defineGetter(win.Navigator.prototype, 'hardwareConcurrency', cfg.cores);
       }}
-      if (cfg.memory != null && win.navigator && win.navigator.deviceMemory !== cfg.memory) {{
+      if (cfg.memory != null && win.isSecureContext !== false) {{
         defineGetter(win.Navigator.prototype, 'deviceMemory', cfg.memory);
       }}
-      if (cfg.touchPoints != null && win.navigator && win.navigator.maxTouchPoints !== cfg.touchPoints) {{
+      if (cfg.touchPoints != null) {{
         defineGetter(win.Navigator.prototype, 'maxTouchPoints', cfg.touchPoints);
       }}
       if (cfg.chromeMajor != null && cfg.chromeMajor < 150) {{
@@ -2705,6 +3110,109 @@ pub fn build_footprint_script(overrides: &PostLaunchOverrides) -> Option<String>
       }}
       if (cfg.chromeMajor != null && cfg.chromeMajor < 132) {{
         try {{ delete win.Navigator.prototype.devicePosture; }} catch (_) {{}}
+      }}
+    }}
+
+    if (cfg.timezone && win.Intl && win.Intl.DateTimeFormat && win.Intl.DateTimeFormat.prototype) {{
+      let curTz = null;
+      try {{ curTz = new win.Intl.DateTimeFormat().resolvedOptions().timeZone; }} catch (_) {{}}
+      if (curTz && curTz !== cfg.timezone) {{
+        const OrigDTF = win.Intl.DateTimeFormat;
+        const withDefaultTz = (opts) => {{
+          if (opts === undefined) return {{ timeZone: cfg.timezone }};
+          if (opts && typeof opts === 'object' && opts.timeZone === undefined) {{
+            return win.Object.assign({{}}, opts, {{ timeZone: cfg.timezone }});
+          }}
+          return opts;
+        }};
+        const dtfApply = (t, s, a) => {{
+          try {{ return Reflect.apply(t, s, [a[0], withDefaultTz(a[1])]); }}
+          catch (e) {{ throw elideStack(e, dtfApply); }}
+        }};
+        const dtfConstruct = (t, a, nt) => {{
+          try {{ return Reflect.construct(t, [a[0], withDefaultTz(a[1])], nt); }}
+          catch (e) {{ throw elideStack(e, dtfConstruct); }}
+        }};
+        const ProxiedDTF = new Proxy(OrigDTF, {{ apply: dtfApply, construct: dtfConstruct }});
+        markNative(ProxiedDTF, 'DateTimeFormat');
+        win.Object.defineProperty(win.Intl, 'DateTimeFormat', {{
+          value: ProxiedDTF, writable: true, configurable: true, enumerable: false
+        }});
+        if (win.Date && win.Date.prototype) {{
+          const OrigDate = win.Date;
+          const origGetTime = OrigDate.prototype.getTime;
+          let partsFmt = null;
+          try {{
+            partsFmt = new OrigDTF('en-US', {{
+              timeZone: cfg.timezone, hourCycle: 'h23',
+              year: 'numeric', month: '2-digit', day: '2-digit',
+              hour: '2-digit', minute: '2-digit', second: '2-digit',
+              timeZoneName: 'long'
+            }});
+          }} catch (_) {{}}
+          if (partsFmt) {{
+            const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+            const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+            const pad2 = (n) => String(n).padStart(2, '0');
+            const resolveWall = (thisArg) => {{
+              const ms = Reflect.apply(origGetTime, thisArg, []);
+              if (Number.isNaN(ms)) return null;
+              const parts = partsFmt.formatToParts(ms);
+              let y = 0, mo = 0, d = 0, h = 0, mi = 0, s = 0, tzName = cfg.timezone;
+              for (let i = 0; i < parts.length; i++) {{
+                const p = parts[i];
+                if (p.type === 'year') y = +p.value;
+                else if (p.type === 'month') mo = +p.value;
+                else if (p.type === 'day') d = +p.value;
+                else if (p.type === 'hour') h = (+p.value) % 24;
+                else if (p.type === 'minute') mi = +p.value;
+                else if (p.type === 'second') s = +p.value;
+                else if (p.type === 'timeZoneName') tzName = p.value;
+              }}
+              const subMs = ((ms % 1000) + 1000) % 1000;
+              const wallMs = OrigDate.UTC(y, mo - 1, d, h, mi, s, subMs);
+              const offsetMin = Math.round((ms - wallMs) / 60000);
+              const shifted = new OrigDate(wallMs);
+              const sign = offsetMin <= 0 ? '+' : '-';
+              const abs = Math.abs(offsetMin);
+              const gmt = `GMT${{sign}}${{pad2(Math.floor(abs / 60))}}${{pad2(abs % 60)}} (${{tzName}})`;
+              const datePart = `${{DAYS[shifted.getUTCDay()]}} ${{MONTHS[shifted.getUTCMonth()]}} ${{pad2(d)}} ${{String(y).padStart(4, '0')}}`;
+              const timePart = `${{pad2(h)}}:${{pad2(mi)}}:${{pad2(s)}} ${{gmt}}`;
+              return {{ offsetMin, shifted, datePart, timePart }};
+            }};
+            wrapMethod(OrigDate.prototype, 'getTimezoneOffset', (_t, thisArg) => {{
+              const w = resolveWall(thisArg);
+              return w ? w.offsetMin : NaN;
+            }});
+            wrapMethod(OrigDate.prototype, 'toString', (_t, thisArg) => {{
+              const w = resolveWall(thisArg);
+              return w ? `${{w.datePart}} ${{w.timePart}}` : 'Invalid Date';
+            }});
+            wrapMethod(OrigDate.prototype, 'toDateString', (_t, thisArg) => {{
+              const w = resolveWall(thisArg);
+              return w ? w.datePart : 'Invalid Date';
+            }});
+            wrapMethod(OrigDate.prototype, 'toTimeString', (_t, thisArg) => {{
+              const w = resolveWall(thisArg);
+              return w ? w.timePart : 'Invalid Date';
+            }});
+            for (const [localFn, utcFn] of [
+              ['getFullYear', 'getUTCFullYear'], ['getMonth', 'getUTCMonth'],
+              ['getDate', 'getUTCDate'], ['getDay', 'getUTCDay'],
+              ['getHours', 'getUTCHours'], ['getMinutes', 'getUTCMinutes'], ['getSeconds', 'getUTCSeconds']
+            ]) {{
+              wrapMethod(OrigDate.prototype, localFn, (_t, thisArg) => {{
+                const w = resolveWall(thisArg);
+                return w ? w.shifted[utcFn]() : NaN;
+              }});
+            }}
+            for (const locFn of ['toLocaleString', 'toLocaleDateString', 'toLocaleTimeString']) {{
+              wrapMethod(OrigDate.prototype, locFn, (target, thisArg, args) => {{
+                return Reflect.apply(target, thisArg, [args[0], withDefaultTz(args[1])]);
+              }});
+            }}
+          }}
+        }}
       }}
     }}
 
@@ -2878,8 +3386,11 @@ pub fn build_footprint_script(overrides: &PostLaunchOverrides) -> Option<String>
       }};
       if (win.CanvasRenderingContext2D) patchMeasureText(win.CanvasRenderingContext2D.prototype);
       if (win.OffscreenCanvasRenderingContext2D) patchMeasureText(win.OffscreenCanvasRenderingContext2D.prototype);
-      if (win.FontFaceSet && win.FontFaceSet.prototype && typeof win.FontFaceSet.prototype.check === 'function') {{
-        wrapMethod(win.FontFaceSet.prototype, 'check', (target, thisArg, args) => {{
+      const ffsProto = (win.FontFaceSet && win.FontFaceSet.prototype)
+        ? win.FontFaceSet.prototype
+        : (win.document && win.document.fonts ? Object.getPrototypeOf(win.document.fonts) : null);
+      if (ffsProto && typeof ffsProto.check === 'function') {{
+        wrapMethod(ffsProto, 'check', (target, thisArg, args) => {{
           const font = args[0];
           if (typeof font === 'string') {{
             const head = font.indexOf(',') !== -1 ? font.slice(0, font.indexOf(',')) : font;
@@ -2921,6 +3432,7 @@ pub fn build_footprint_script(overrides: &PostLaunchOverrides) -> Option<String>
           const q = String(args[0] || '').trim();
           const mql = Reflect.apply(target, thisArg, args);
           const mDevW = q.match(/^\(\s*(min-|max-)?device-width\s*:\s*(\d+)px\s*\)$/i);
+          const mDevH = q.match(/^\(\s*(min-|max-)?device-height\s*:\s*(\d+)px\s*\)$/i);
           const mGamutP3 = /^\(\s*color-gamut\s*:\s*p3\s*\)$/i.test(q);
           const mRes = q.match(/^\(\s*(min-|max-)?resolution\s*:\s*(\d+(?:\.\d+)?)dppx\s*\)$/i);
           let overrideMatch = null;
@@ -2928,6 +3440,10 @@ pub fn build_footprint_script(overrides: &PostLaunchOverrides) -> Option<String>
             const n = Number(mDevW[2]);
             const pref = (mDevW[1] || '').toLowerCase();
             overrideMatch = pref === 'min-' ? sw >= n : pref === 'max-' ? sw <= n : sw === n;
+          }} else if (mDevH) {{
+            const n = Number(mDevH[2]);
+            const pref = (mDevH[1] || '').toLowerCase();
+            overrideMatch = pref === 'min-' ? sh >= n : pref === 'max-' ? sh <= n : sh === n;
           }} else if (mGamutP3 && (cfg.targetOs === 'windows' || cfg.targetOs === 'linux')) {{
             overrideMatch = false;
           }} else if (mRes && cfg.targetDpr != null) {{
@@ -3146,7 +3662,7 @@ pub fn build_footprint_script(overrides: &PostLaunchOverrides) -> Option<String>
           win.Object.defineProperty(out, i, {{ value: items[i], enumerable: true }});
         }}
         defineGetter(out, 'length', items.length);
-        const itemFn = new Proxy(function item() {{}}, {{
+        const itemFn = new Proxy(({{ item() {{}} }}).item, {{
           apply(_t, _s, a) {{ const idx = a[0] >>> 0; return idx < items.length ? items[idx] : null; }}
         }});
         markNative(itemFn, 'item');
@@ -3183,7 +3699,7 @@ pub fn build_footprint_script(overrides: &PostLaunchOverrides) -> Option<String>
               ? win.MediaDeviceInfo.prototype
               : win.Object.prototype;
           const obj = win.Object.create(proto);
-          const toJsonFn = new Proxy(function toJSON() {{}}, {{
+          const toJsonFn = new Proxy(({{ toJSON() {{}} }}).toJSON, {{
             apply() {{ return {{ deviceId: '', kind, label: '', groupId: '' }}; }}
           }});
           markNative(toJsonFn, 'toJSON');
@@ -3195,7 +3711,7 @@ pub fn build_footprint_script(overrides: &PostLaunchOverrides) -> Option<String>
             toJSON: {{ value: toJsonFn, enumerable: false }}
           }};
           if (isInput) {{
-            const getCapFn = new Proxy(function getCapabilities() {{}}, {{
+            const getCapFn = new Proxy(({{ getCapabilities() {{}} }}).getCapabilities, {{
               apply() {{ return new win.Object(); }}
             }});
             markNative(getCapFn, 'getCapabilities');
@@ -3210,6 +3726,59 @@ pub fn build_footprint_script(overrides: &PostLaunchOverrides) -> Option<String>
           mkDevice('audiooutput')
         ]);
       }});
+    }}
+
+    if (workerBootstrapSrc && win.Blob && win.URL && typeof win.URL.createObjectURL === 'function') {{
+      const patchWorkerCtor = (ctorName) => {{
+        const Orig = win[ctorName];
+        if (typeof Orig !== 'function' || cloaked.has(Orig)) return;
+        const applyTrap = (target, thisArg, args) => {{
+          try {{ return Reflect.apply(target, thisArg, args); }} catch (e) {{ throw elideStack(e, applyTrap); }}
+        }};
+        const constructTrap = (target, args, newTarget) => {{
+          const rawUrl = args[0];
+          const opts = args[1];
+          const isModule = Boolean(opts && typeof opts === 'object' && opts.type === 'module');
+          if (!isModule && rawUrl != null) {{
+            let bUrl = null;
+            try {{
+              const baseHref = (win.location && win.location.href) ? win.location.href : undefined;
+              const absUrl = String(new win.URL(String(rawUrl), baseHref).href);
+              if (absUrl.startsWith('blob:') || absUrl.startsWith('http://') || absUrl.startsWith('https://') || absUrl.startsWith('data:')) {{
+                const bootBlob = new win.Blob(
+                  [workerBootstrapSrc + '\nimportScripts(' + JSON.stringify(absUrl) + ');\n'],
+                  {{ type: 'application/javascript' }}
+                );
+                bUrl = win.URL.createObjectURL(bootBlob);
+                const patchedArgs = args.slice();
+                patchedArgs[0] = bUrl;
+                const inst = Reflect.construct(target, patchedArgs, newTarget);
+                if (typeof win.setTimeout === 'function') {{
+                  win.setTimeout(() => {{ try {{ win.URL.revokeObjectURL(bUrl); }} catch (_) {{}} }}, 5000);
+                }}
+                return inst;
+              }}
+            }} catch (_) {{
+              if (bUrl) {{ try {{ win.URL.revokeObjectURL(bUrl); }} catch (_) {{}} }}
+            }}
+          }}
+          try {{
+            return Reflect.construct(target, args, newTarget);
+          }} catch (e) {{
+            throw elideStack(e, constructTrap);
+          }}
+        }};
+        const ProxiedWorker = new Proxy(Orig, {{ apply: applyTrap, construct: constructTrap }});
+        markNative(ProxiedWorker, ctorName);
+        win.Object.defineProperty(win, ctorName, {{
+          value: ProxiedWorker,
+          writable: true,
+          configurable: true,
+          enumerable: false
+        }});
+      }};
+      patchWorkerCtor('Worker');
+      patchWorkerCtor('SharedWorker');
     }}
   }};
 
@@ -3232,18 +3801,25 @@ pub fn build_worker_footprint_script(overrides: &PostLaunchOverrides) -> Option<
   const cfg = {cfg};
   const g = typeof self !== 'undefined' ? self : globalThis;
   const cloaked = new WeakMap();
+  const elideStack = (err, trapFn) => {{
+    try {{
+      if (err && typeof Error === 'function' && typeof Error.captureStackTrace === 'function') {{
+        Error.captureStackTrace(err, trapFn);
+      }}
+    }} catch (_) {{}}
+    return err;
+  }};
   const markNative = (fn, name) => {{
     if (typeof fn === 'function') cloaked.set(fn, `function ${{name}}() {{ [native code] }}`);
     return fn;
   }};
   const prevToString = Function.prototype.toString;
   if (!cloaked.has(prevToString)) {{
-    const proxiedToString = new Proxy(prevToString, {{
-      apply(target, thisArg, args) {{
-        if (typeof thisArg === 'function' && cloaked.has(thisArg)) return cloaked.get(thisArg);
-        return Reflect.apply(target, thisArg, args);
-      }}
-    }});
+    const tsTrap = (target, thisArg, args) => {{
+      if (typeof thisArg === 'function' && cloaked.has(thisArg)) return cloaked.get(thisArg);
+      try {{ return Reflect.apply(target, thisArg, args); }} catch (e) {{ throw elideStack(e, tsTrap); }}
+    }};
+    const proxiedToString = new Proxy(prevToString, {{ apply: tsTrap }});
     markNative(proxiedToString, 'toString');
     Object.defineProperty(Function.prototype, 'toString', {{
       value: proxiedToString,
@@ -3259,14 +3835,13 @@ pub fn build_worker_footprint_script(overrides: &PostLaunchOverrides) -> Option<
     const baseFn = hasOrigGetter
       ? origDesc.get
       : Object.getOwnPropertyDescriptor({{ get [prop]() {{ return val; }} }}, prop).get;
-    const getter = new Proxy(baseFn, {{
-      apply(target, thisArg, args) {{
-        if (hasOrigGetter) {{
-          Reflect.apply(target, thisArg, args);
-        }}
-        return val;
+    const getTrap = (target, thisArg, args) => {{
+      if (hasOrigGetter) {{
+        try {{ Reflect.apply(target, thisArg, args); }} catch (e) {{ throw elideStack(e, getTrap); }}
       }}
-    }});
+      return typeof val === 'function' ? val() : val;
+    }};
+    const getter = new Proxy(baseFn, {{ apply: getTrap }});
     markNative(getter, `get ${{prop}}`);
     Object.defineProperty(proto, prop, {{
       get: getter,
@@ -3277,9 +3852,11 @@ pub fn build_worker_footprint_script(overrides: &PostLaunchOverrides) -> Option<
   const wrapMethod = (proto, prop, handlerFn) => {{
     if (!proto || typeof proto[prop] !== 'function') return;
     const orig = proto[prop];
-    const proxied = new Proxy(orig, {{
-      apply(target, thisArg, args) {{ return handlerFn(target, thisArg, args); }}
-    }});
+    if (cloaked.has(orig)) return;
+    const methodTrap = (target, thisArg, args) => {{
+      try {{ return handlerFn(target, thisArg, args); }} catch (e) {{ throw elideStack(e, methodTrap); }}
+    }};
+    const proxied = new Proxy(orig, {{ apply: methodTrap }});
     markNative(proxied, prop);
     Object.defineProperty(proto, prop, {{
       value: proxied,
@@ -3289,23 +3866,15 @@ pub fn build_worker_footprint_script(overrides: &PostLaunchOverrides) -> Option<
     }});
   }};
   if (typeof WorkerNavigator !== 'undefined' && WorkerNavigator.prototype) {{
-    const uaAlreadyNative = Boolean(
-      cfg.userAgent != null &&
-      g.navigator &&
-      g.navigator.userAgent === cfg.userAgent &&
-      (cfg.platform == null || g.navigator.platform === cfg.platform)
-    );
-    if (!uaAlreadyNative) {{
-      if (cfg.userAgent != null) {{
-        defineGetter(WorkerNavigator.prototype, 'userAgent', cfg.userAgent);
-        const appVer = cfg.userAgent.startsWith('Mozilla/') ? cfg.userAgent.slice(8) : cfg.userAgent;
-        defineGetter(WorkerNavigator.prototype, 'appVersion', appVer);
-      }}
-      if (cfg.platform != null) {{
-        defineGetter(WorkerNavigator.prototype, 'platform', cfg.platform);
-      }}
+    if (cfg.userAgent != null) {{
+      defineGetter(WorkerNavigator.prototype, 'userAgent', cfg.userAgent);
+      const appVer = cfg.userAgent.startsWith('Mozilla/') ? cfg.userAgent.slice(8) : cfg.userAgent;
+      defineGetter(WorkerNavigator.prototype, 'appVersion', appVer);
     }}
-    if (cfg.language != null && (!g.navigator || g.navigator.language !== cfg.language)) {{
+    if (cfg.platform != null) {{
+      defineGetter(WorkerNavigator.prototype, 'platform', cfg.platform);
+    }}
+    if (cfg.language != null) {{
       defineGetter(WorkerNavigator.prototype, 'language', cfg.language);
     }}
     if (Array.isArray(cfg.languages) && cfg.languages.length > 0) {{
@@ -3314,19 +3883,19 @@ pub fn build_worker_footprint_script(overrides: &PostLaunchOverrides) -> Option<
     }}
     if (cfg.targetOs === 'ios') {{
       try {{ delete WorkerNavigator.prototype.userAgentData; }} catch (_) {{}}
-    }} else if (cfg.uaMetadata != null && (!g.navigator || !g.navigator.userAgentData || g.navigator.userAgentData.platform !== cfg.uaMetadata.platform || g.navigator.userAgentData.mobile !== Boolean(cfg.uaMetadata.mobile))) {{
+    }} else if (cfg.uaMetadata != null && g.isSecureContext !== false && (!g.navigator || !g.navigator.userAgentData || g.navigator.userAgentData.platform !== cfg.uaMetadata.platform || g.navigator.userAgentData.mobile !== Boolean(cfg.uaMetadata.mobile))) {{
       const meta = cfg.uaMetadata;
       const uaDataProto = (typeof NavigatorUAData !== 'undefined' && NavigatorUAData.prototype) ? NavigatorUAData.prototype : Object.prototype;
-      const uaData = Object.create(uaDataProto);
+      const uaProto = Object.create(uaDataProto);
       const brandsCopy = () => (meta.brands || []).map((b) => ({{ brand: b.brand, version: b.version }}));
-      defineGetter(uaData, 'brands', brandsCopy());
-      defineGetter(uaData, 'mobile', Boolean(meta.mobile));
-      defineGetter(uaData, 'platform', String(meta.platform || ''));
-      const toJsonFn = new Proxy(function toJSON() {{}}, {{
+      defineGetter(uaProto, 'brands', brandsCopy);
+      defineGetter(uaProto, 'mobile', Boolean(meta.mobile));
+      defineGetter(uaProto, 'platform', String(meta.platform || ''));
+      const toJsonFn = new Proxy(({{ toJSON() {{}} }}).toJSON, {{
         apply() {{ return {{ brands: brandsCopy(), mobile: Boolean(meta.mobile), platform: String(meta.platform || '') }}; }}
       }});
       markNative(toJsonFn, 'toJSON');
-      const highEntropyFn = new Proxy(function getHighEntropyValues() {{}}, {{
+      const highEntropyFn = new Proxy(({{ getHighEntropyValues() {{}} }}).getHighEntropyValues, {{
         apply(_t, _s, args) {{
           const hints = Array.isArray(args[0]) ? args[0] : [];
           const out = {{ brands: brandsCopy(), mobile: Boolean(meta.mobile), platform: String(meta.platform || '') }};
@@ -3344,18 +3913,77 @@ pub fn build_worker_footprint_script(overrides: &PostLaunchOverrides) -> Option<
         }}
       }});
       markNative(highEntropyFn, 'getHighEntropyValues');
-      Object.defineProperty(uaData, 'toJSON', {{ value: toJsonFn, writable: true, enumerable: true, configurable: true }});
-      Object.defineProperty(uaData, 'getHighEntropyValues', {{ value: highEntropyFn, writable: true, enumerable: true, configurable: true }});
+      Object.defineProperty(uaProto, 'toJSON', {{ value: toJsonFn, writable: true, enumerable: true, configurable: true }});
+      Object.defineProperty(uaProto, 'getHighEntropyValues', {{ value: highEntropyFn, writable: true, enumerable: true, configurable: true }});
+      const uaData = Object.create(uaProto);
       defineGetter(WorkerNavigator.prototype, 'userAgentData', uaData);
     }}
-    if (cfg.cores != null && g.navigator && g.navigator.hardwareConcurrency !== cfg.cores) {{
+    if (cfg.cores != null) {{
       defineGetter(WorkerNavigator.prototype, 'hardwareConcurrency', cfg.cores);
     }}
-    if (cfg.memory != null && g.navigator && g.navigator.deviceMemory !== cfg.memory) {{
+    if (cfg.memory != null && g.isSecureContext !== false) {{
       defineGetter(WorkerNavigator.prototype, 'deviceMemory', cfg.memory);
     }}
     if (cfg.chromeMajor != null && cfg.chromeMajor < 150) {{
       try {{ delete WorkerNavigator.prototype.cpuPerformance; }} catch (_) {{}}
+    }}
+  }}
+  if (cfg.timezone && typeof Intl !== 'undefined' && Intl.DateTimeFormat && Intl.DateTimeFormat.prototype) {{
+    let curTz = null;
+    try {{ curTz = new Intl.DateTimeFormat().resolvedOptions().timeZone; }} catch (_) {{}}
+    if (curTz && curTz !== cfg.timezone) {{
+      const OrigDTF = Intl.DateTimeFormat;
+      const withDefaultTz = (opts) => {{
+        if (opts === undefined) return {{ timeZone: cfg.timezone }};
+        if (opts && typeof opts === 'object' && opts.timeZone === undefined) {{
+          return Object.assign({{}}, opts, {{ timeZone: cfg.timezone }});
+        }}
+        return opts;
+      }};
+      const dtfApply = (t, s, a) => {{
+        try {{ return Reflect.apply(t, s, [a[0], withDefaultTz(a[1])]); }}
+        catch (e) {{ throw elideStack(e, dtfApply); }}
+      }};
+      const dtfConstruct = (t, a, nt) => {{
+        try {{ return Reflect.construct(t, [a[0], withDefaultTz(a[1])], nt); }}
+        catch (e) {{ throw elideStack(e, dtfConstruct); }}
+      }};
+      const ProxiedDTF = new Proxy(OrigDTF, {{ apply: dtfApply, construct: dtfConstruct }});
+      markNative(ProxiedDTF, 'DateTimeFormat');
+      Object.defineProperty(Intl, 'DateTimeFormat', {{
+        value: ProxiedDTF, writable: true, configurable: true, enumerable: false
+      }});
+      if (typeof Date !== 'undefined' && Date.prototype) {{
+        const OrigDate = Date;
+        const origGetTime = OrigDate.prototype.getTime;
+        let partsFmt = null;
+        try {{
+          partsFmt = new OrigDTF('en-US', {{
+            timeZone: cfg.timezone, hourCycle: 'h23',
+            year: 'numeric', month: '2-digit', day: '2-digit',
+            hour: '2-digit', minute: '2-digit', second: '2-digit'
+          }});
+        }} catch (_) {{}}
+        if (partsFmt) {{
+          wrapMethod(OrigDate.prototype, 'getTimezoneOffset', (_t, thisArg) => {{
+            const ms = Reflect.apply(origGetTime, thisArg, []);
+            if (Number.isNaN(ms)) return NaN;
+            const parts = partsFmt.formatToParts(ms);
+            let y = 0, mo = 0, d = 0, h = 0, mi = 0, s = 0;
+            for (let i = 0; i < parts.length; i++) {{
+              const p = parts[i];
+              if (p.type === 'year') y = +p.value;
+              else if (p.type === 'month') mo = +p.value;
+              else if (p.type === 'day') d = +p.value;
+              else if (p.type === 'hour') h = (+p.value) % 24;
+              else if (p.type === 'minute') mi = +p.value;
+              else if (p.type === 'second') s = +p.value;
+            }}
+            const wallMs = OrigDate.UTC(y, mo - 1, d, h, mi, s, ((ms % 1000) + 1000) % 1000);
+            return Math.round((ms - wallMs) / 60000);
+          }});
+        }}
+      }}
     }}
   }}
   if (cfg.webglVendor != null || cfg.webglRenderer != null) {{
@@ -3711,7 +4339,7 @@ mod tests {
     #[test]
     fn a_dropped_watch_signals_its_task() {
         let (stop, mut rx) = tokio::sync::watch::channel(false);
-        let watch = OverrideWatch { stop };
+        let watch = OverrideWatch { stop, done: None };
         drop(watch);
         // The sender signalled before closing, so the last seen value is the
         // stop signal rather than the initial `false`.
@@ -4239,9 +4867,15 @@ const vm = require('node:vm');
   win.globalThis = win;
   vm.runInNewContext({page_android_json}, win);
 
-  // Native userAgent & platform getters were NOT wrapped because they already matched cfg!
-  assert.equal(Object.getOwnPropertyDescriptor(FakeNavigator.prototype, 'userAgent').get, nativeUaGetter);
-  assert.equal(Object.getOwnPropertyDescriptor(FakeNavigator.prototype, 'platform').get, nativePlatformGetter);
+  // Navigator userAgent & platform getters are pinned unconditionally in Injected mode
+  // (preventing secondary DevTools socket disconnects from reverting platform) while
+  // preserving native `toString()` and receiver brand checks (`Illegal invocation`).
+  assert.equal(win.navigator.userAgent, {android_ua_json});
+  assert.equal(win.navigator.platform, 'Linux armv8l');
+  assert.throws(() => FakeNavigator.prototype.userAgent, TypeError);
+  assert.throws(() => FakeNavigator.prototype.platform, TypeError);
+  assert.equal(win.Function.prototype.toString.call(Object.getOwnPropertyDescriptor(FakeNavigator.prototype, 'userAgent').get), 'function get userAgent() {{ [native code] }}');
+  assert.equal(win.Function.prototype.toString.call(Object.getOwnPropertyDescriptor(FakeNavigator.prototype, 'platform').get), 'function get platform() {{ [native code] }}');
 
   // Overridden hardwareConcurrency returns 8 on instance and throws Illegal invocation on prototype!
   assert.equal(win.navigator.hardwareConcurrency, 8);

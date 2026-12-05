@@ -585,7 +585,20 @@ async fn apply_identity_overrides(
     tokio::time::sleep(Duration::from_millis(90)).await;
     apply_res.map_err(|e| e.to_string())?;
 
-    if mode == hollow_gateway::OverrideMode::Native && tap.is_none() && copilot.is_none() {
+    let needs_native_watch = mode == hollow_gateway::OverrideMode::Native
+        && (overrides.accept_languages.is_some()
+            || overrides.user_agent.as_deref().is_some_and(|ua| {
+                let l = ua.to_ascii_lowercase();
+                l.contains("android")
+                    || l.contains("iphone")
+                    || l.contains("ipad")
+                    || l.contains("ipod")
+            }));
+    if mode == hollow_gateway::OverrideMode::Native
+        && !needs_native_watch
+        && tap.is_none()
+        && copilot.is_none()
+    {
         return Ok(None);
     }
 
@@ -1191,6 +1204,18 @@ impl Launcher {
         };
 
         cleanup_stale_singleton_lock(&req.user_data_dir);
+        if let Err(e) = std::fs::create_dir_all(&req.user_data_dir) {
+            return Err(LaunchError::Spawn(format!(
+                "could not create the profile's data directory: {e}"
+            )));
+        }
+        if let Err(e) = hollow_profile::apply_fingerprint_prefs(
+            &req.user_data_dir,
+            resolved_overrides.accept_languages.as_deref(),
+            is_mobile,
+        ) {
+            tracing::warn!(%e, "could not write fingerprint Preferences before launch");
+        }
 
         let instance = self.spawn_after_port(&req).await?;
         let _ = lease.record_running(instance.pid, port, &req.user_data_dir);
@@ -1350,44 +1375,51 @@ impl Launcher {
         identity: Option<&GeoIdentity>,
     ) {
         self.reap().await;
-        let had_foreign_watch = self
-            .foreign_watches
-            .lock()
-            .await
-            .remove(&profile.id)
-            .is_some();
-        let target_state = {
+        let prev_foreign_watch = self.foreign_watches.lock().await.remove(&profile.id);
+        let (target_state, prev_local_watch) = {
             let mut running = self.running.lock().await;
             if let Some(tracked) = running.get_mut(&profile.id) {
-                // Drop the existing watch first so its browser-level CDP session
-                // closes and releases per-renderer locale/timezone/UA locks.
-                tracked._watch = None;
-                Some((
-                    true,
-                    tracked.instance.debug_port,
-                    tracked.attach_timeout,
-                    tracked.observed_egress.clone(),
-                    tracked.override_mode,
-                ))
+                // Take the existing watch so we can await its deterministic CDP
+                // socket close and release per-renderer locale/timezone/UA locks
+                // before attaching the replacement watcher.
+                let old_watch = tracked._watch.take();
+                (
+                    Some((
+                        true,
+                        tracked.instance.debug_port,
+                        tracked.attach_timeout,
+                        tracked.observed_egress.clone(),
+                        tracked.override_mode,
+                    )),
+                    old_watch,
+                )
             } else {
-                None
+                (None, None)
             }
         };
-        let (in_process, port, attach_timeout, cached_egress, override_mode) = match target_state {
-            Some(state) => state,
-            None => match self.debug_port(&profile.id).await {
-                Some(port) => {
-                    let mode = self
-                        .resolve_engine_for(profile.engine, false)
-                        .map(|e| hollow_gateway::OverrideMode::from_engine_kind(e.kind))
-                        .unwrap_or(hollow_gateway::OverrideMode::Injected);
-                    (false, port, Duration::from_secs(10), None, mode)
-                }
-                None => return,
-            },
-        };
-        if in_process || had_foreign_watch {
-            tokio::time::sleep(Duration::from_millis(100)).await;
+        let had_any_watch = prev_foreign_watch.is_some() || prev_local_watch.is_some();
+        if let Some(w) = prev_foreign_watch {
+            w.shutdown().await;
+        }
+        if let Some(w) = prev_local_watch {
+            w.shutdown().await;
+        }
+        let (in_process, port, attach_timeout, cached_egress, mut effective_mode) =
+            match target_state {
+                Some(state) => state,
+                None => match self.debug_port(&profile.id).await {
+                    Some(port) => {
+                        let mode = self
+                            .resolve_engine_for(profile.engine, false)
+                            .map(|e| hollow_gateway::OverrideMode::from_engine_kind(e.kind))
+                            .unwrap_or(hollow_gateway::OverrideMode::Injected);
+                        (false, port, Duration::from_secs(10), None, mode)
+                    }
+                    None => return,
+                },
+            };
+        if had_any_watch {
+            tokio::time::sleep(Duration::from_millis(60)).await;
         }
 
         let proxy_geo = hollow_core::ProxyGeoHint {
@@ -1406,13 +1438,33 @@ impl Launcher {
             &profile.id,
             &FingerprintSpec::from_overrides(&resolved_overrides),
         );
+        let is_mobile = resolved_overrides.user_agent.as_deref().is_some_and(|ua| {
+            let l = ua.to_ascii_lowercase();
+            l.contains("android")
+                || l.contains("iphone")
+                || l.contains("ipad")
+                || l.contains("ipod")
+                || l.contains("mobile")
+        });
+        let _ = hollow_profile::apply_fingerprint_prefs(
+            &self.user_data_dir(&profile.id),
+            resolved_overrides.accept_languages.as_deref(),
+            is_mobile,
+        );
         let tap = self.overlay_tap(profile).await;
         let copilot = self.copilot_tap(profile).await;
         // In `Injected` mode, attach `supervise_with_copilot_and_mode` directly
         // without opening a throwaway validation session first—otherwise closing
         // that validation session asynchronously triggers `EmulationAgent::Disable()`
         // in Chromium and reverts `navigator.platform` right after `supervise` runs.
-        let watch_res = match override_mode {
+        //
+        // In `Native` mode (`EngineKind::Hollow`), `fingerprint.json` was loaded
+        // into the C++ `ConfigStore` once at process startup. If `verify_native`
+        // detects that the user hot-switched blueprints while the browser is
+        // already open, seamlessly promote this live session to `OverrideMode::Injected`
+        // so open tabs immediately adopt the new blueprint without losing tabs,
+        // while the next cold launch uses `OverrideMode::Native` from disk.
+        let watch_res = match effective_mode {
             hollow_gateway::OverrideMode::Injected => {
                 if !hollow_gateway::has_any(&resolved_overrides)
                     && tap.is_none()
@@ -1425,7 +1477,7 @@ impl Launcher {
                         &resolved_overrides,
                         tap.as_ref(),
                         copilot.as_ref(),
-                        override_mode,
+                        effective_mode,
                     )
                     .await
                     .map(Some)
@@ -1433,15 +1485,36 @@ impl Launcher {
                 }
             }
             hollow_gateway::OverrideMode::Native => {
-                apply_identity_overrides(
+                match apply_identity_overrides(
                     port,
                     &resolved_overrides,
-                    override_mode,
+                    effective_mode,
                     tap.as_ref(),
                     copilot.as_ref(),
                     attach_timeout,
                 )
                 .await
+                {
+                    Ok(w) => Ok(w),
+                    Err(native_mismatch) => {
+                        tracing::info!(
+                            profile = %profile.id,
+                            reason = %native_mismatch,
+                            "live Hollow engine ConfigStore differs after hot-switch; applying updated blueprint over CDP until next relaunch"
+                        );
+                        effective_mode = hollow_gateway::OverrideMode::Injected;
+                        hollow_gateway::supervise_with_copilot_and_mode(
+                            port,
+                            &resolved_overrides,
+                            tap.as_ref(),
+                            copilot.as_ref(),
+                            effective_mode,
+                        )
+                        .await
+                        .map(Some)
+                        .map_err(|e| e.to_string())
+                    }
+                }
             }
         };
         let watch = match watch_res {
@@ -1458,11 +1531,12 @@ impl Launcher {
 
         let expected_os = infer_expected_os(&resolved_overrides, identity);
         let headless_expected = profile.settings.headless;
-        let fingerprint_applied_by = override_mode.applied_by(&resolved_overrides);
+        let fingerprint_applied_by = effective_mode.applied_by(&resolved_overrides);
         if in_process {
             if let Some(tracked) = self.running.lock().await.get_mut(&profile.id) {
                 tracked.expected_os = expected_os;
                 tracked.headless_expected = headless_expected;
+                tracked.override_mode = effective_mode;
                 tracked.fingerprint_applied_by = fingerprint_applied_by;
                 tracked._watch = watch;
             }
@@ -1496,6 +1570,14 @@ impl Launcher {
                     tracing::warn!(%e, "could not write window_placement Preferences");
                 }
             }
+        }
+        let downloads_dir = req
+            .user_data_dir
+            .parent()
+            .unwrap_or(&req.user_data_dir)
+            .join("task-downloads");
+        if let Err(e) = hollow_profile::apply_download_prefs(&req.user_data_dir, &downloads_dir) {
+            tracing::warn!(%e, "could not write download.default_directory Preferences");
         }
         self.supervisor
             .lock()

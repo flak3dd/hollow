@@ -212,7 +212,7 @@ pub struct AutofillPresetInput {
     pub require_known_psp_iframe: Option<bool>,
     #[serde(default)]
     pub allowed_origins: Vec<String>,
-    // Card fields (write-only)
+    // Card fields (write-only + non-secret G8..G10 metadata)
     #[serde(default)]
     pub card_number: Option<String>,
     #[serde(default)]
@@ -225,6 +225,16 @@ pub struct AutofillPresetInput {
     pub cardholder_name: Option<String>,
     #[serde(default)]
     pub billing_postal_code: Option<String>,
+    #[serde(default)]
+    pub billing_country: Option<String>,
+    #[serde(default)]
+    pub billing_region: Option<String>,
+    #[serde(default)]
+    pub billing_city: Option<String>,
+    #[serde(default)]
+    pub issuer_country: Option<String>,
+    #[serde(default)]
+    pub card_status: Option<String>,
     // Personal fields (write-only)
     #[serde(default)]
     pub full_name: Option<String>,
@@ -480,6 +490,47 @@ pub struct ExecuteFillResult {
     pub receipt: AutofillReceiptRecord,
 }
 
+/// Request body to record a checkout / card transaction outcome (`POST /cards/transactions`
+/// and `POST /autofill/transactions`) feeding gates `G9`, `G10`, and `CardTerm`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct CardTransactionInput {
+    /// Card preset UUID or `@vault:card:<alias>` / `<alias>`.
+    #[serde(default)]
+    pub card_preset_id: Option<String>,
+    #[serde(default)]
+    pub profile_id: Option<ProfileId>,
+    #[serde(default)]
+    pub task_id: Option<String>,
+    #[serde(default)]
+    pub receipt_id: Option<String>,
+    pub merchant_origin: String,
+    #[serde(default)]
+    pub amount_cents: Option<u64>,
+    #[serde(default)]
+    pub currency: Option<String>,
+    /// `'approved'` | `'soft_decline'` | `'hard_decline'` | `'3ds_failed'` | `'declined'`
+    /// | `'staged'` | `'aborted'` | `'blocked_coherence'`.
+    pub outcome: String,
+    #[serde(default)]
+    pub decline_code: Option<String>,
+    /// `'none'` | `'frictionless'` | `'challenge_passed'` | `'challenge_failed'`.
+    #[serde(default)]
+    pub three_ds_status: Option<String>,
+    #[serde(default)]
+    pub fill_to_submit_ms: Option<u64>,
+    #[serde(default)]
+    pub submitted_by_human: Option<bool>,
+}
+
+/// Returned after recording a card transaction outcome (`POST /cards/transactions`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CardTransactionOutcomeView {
+    pub transaction: hollow_store::CardTransactionRecord,
+    pub velocity: hollow_store::CardVelocitySummary,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_status: Option<String>,
+}
+
 // ---------------------------------------------------------------------------
 // Input Normalization, Sealing & Blind Masking
 // ---------------------------------------------------------------------------
@@ -515,7 +566,7 @@ pub fn build_sealed_preset(
         AutofillPresetKind::Card => {
             let prev = match existing {
                 Some((
-                    _,
+                    rec,
                     SealedAutofillPayload::Card {
                         number,
                         cvv,
@@ -523,14 +574,23 @@ pub fn build_sealed_preset(
                         exp_year,
                         cardholder_name,
                         billing_postal_code,
+                        billing_address_line1,
+                        billing_city,
+                        billing_region,
+                        billing_country,
                     },
                 )) => Some((
+                    rec,
                     number,
                     cvv,
                     *exp_month,
                     *exp_year,
                     cardholder_name,
                     billing_postal_code,
+                    billing_address_line1,
+                    billing_city,
+                    billing_region,
+                    billing_country,
                 )),
                 _ => None,
             };
@@ -539,7 +599,7 @@ pub fn build_sealed_preset(
                 .as_deref()
                 .map(digits_only)
                 .filter(|d| !d.is_empty())
-                .or_else(|| prev.map(|p| p.0.clone()))
+                .or_else(|| prev.map(|p| p.1.clone()))
                 .ok_or_else(|| ApiError::BadRequest("card_number is required".into()))?;
             if !(12..=19).contains(&raw_num.len()) {
                 return Err(ApiError::BadRequest(
@@ -553,14 +613,14 @@ pub fn build_sealed_preset(
             }
             let exp_month = input
                 .card_exp_month
-                .or_else(|| prev.map(|p| p.2))
+                .or_else(|| prev.map(|p| p.3))
                 .ok_or_else(|| ApiError::BadRequest("card_exp_month is required".into()))?;
             if !(1..=12).contains(&exp_month) {
                 return Err(ApiError::BadRequest("card_exp_month must be 1..=12".into()));
             }
             let raw_exp_year = input
                 .card_exp_year
-                .or_else(|| prev.map(|p| p.3))
+                .or_else(|| prev.map(|p| p.4))
                 .ok_or_else(|| ApiError::BadRequest("card_exp_year is required".into()))?;
             let exp_year = if (24..=99).contains(&raw_exp_year) {
                 2000 + raw_exp_year
@@ -573,14 +633,14 @@ pub fn build_sealed_preset(
                 ));
             }
             let cardholder_name = clean_opt(input.cardholder_name.as_deref())
-                .or_else(|| prev.map(|p| p.4.clone()))
+                .or_else(|| prev.map(|p| p.5.clone()))
                 .ok_or_else(|| ApiError::BadRequest("cardholder_name is required".into()))?;
             let cvv = input
                 .card_cvv
                 .as_deref()
                 .map(digits_only)
                 .filter(|d| !d.is_empty())
-                .or_else(|| prev.and_then(|p| p.1.clone()));
+                .or_else(|| prev.and_then(|p| p.2.clone()));
             if let Some(ref c) = cvv {
                 if !(3..=4).contains(&c.len()) {
                     return Err(ApiError::BadRequest(
@@ -589,10 +649,42 @@ pub fn build_sealed_preset(
                 }
             }
             let billing_postal_code = clean_opt(input.billing_postal_code.as_deref())
-                .or_else(|| prev.and_then(|p| p.5.clone()));
+                .or_else(|| clean_opt(input.postal_code.as_deref()))
+                .or_else(|| prev.and_then(|p| p.6.clone()));
+            let billing_address_line1 = clean_opt(input.address_line1.as_deref())
+                .or_else(|| prev.and_then(|p| p.7.clone()));
+            let billing_city = clean_opt(input.billing_city.as_deref())
+                .or_else(|| clean_opt(input.city.as_deref()))
+                .or_else(|| prev.and_then(|p| p.8.clone()))
+                .or_else(|| prev.and_then(|p| p.0.metadata.billing_city.clone()));
+            let billing_region = clean_opt(input.billing_region.as_deref())
+                .or_else(|| clean_opt(input.state.as_deref()))
+                .or_else(|| prev.and_then(|p| p.9.clone()))
+                .or_else(|| prev.and_then(|p| p.0.metadata.billing_region.clone()));
+            let billing_country = clean_opt(input.billing_country.as_deref())
+                .or_else(|| clean_opt(input.country_code.as_deref()))
+                .or_else(|| clean_opt(input.country.as_deref()))
+                .or_else(|| prev.and_then(|p| p.10.clone()))
+                .or_else(|| prev.and_then(|p| p.0.metadata.billing_country.clone()))
+                .or_else(|| prev.and_then(|p| p.0.country_code.clone()))
+                .map(|c| c.to_ascii_uppercase());
+            let issuer_country = clean_opt(input.issuer_country.as_deref())
+                .or_else(|| prev.and_then(|p| p.0.metadata.issuer_country.clone()))
+                .map(|c| c.to_ascii_uppercase());
+            let card_status = clean_opt(input.card_status.as_deref())
+                .map(|s| s.to_ascii_lowercase())
+                .or_else(|| prev.and_then(|p| p.0.metadata.card_status.clone()))
+                .or_else(|| Some("ready".into()));
+            let cooldown_until =
+                if card_status.as_deref() == Some("ready") && input.card_status.is_some() {
+                    None
+                } else {
+                    prev.and_then(|p| p.0.metadata.cooldown_until.clone())
+                };
 
             let brand = detect_card_brand(&raw_num).to_string();
             let last4 = raw_num[raw_num.len() - 4..].to_string();
+            let bin_prefix = (raw_num.len() >= 6).then(|| raw_num[..6].to_string());
             let mut available = vec![
                 "card_number".to_string(),
                 "card_exp_month".to_string(),
@@ -604,6 +696,18 @@ pub fn build_sealed_preset(
             }
             if billing_postal_code.is_some() {
                 available.push("billing_postal_code".to_string());
+            }
+            if billing_address_line1.is_some() {
+                available.push("billing_address_line1".to_string());
+            }
+            if billing_city.is_some() {
+                available.push("billing_city".to_string());
+            }
+            if billing_region.is_some() {
+                available.push("billing_region".to_string());
+            }
+            if billing_country.is_some() {
+                available.push("billing_country".to_string());
             }
 
             let meta = AutofillPresetMetadata {
@@ -628,6 +732,13 @@ pub fn build_sealed_preset(
                 allowed_origins,
                 masked_summary: Some(format!("{brand} •••• {last4} ({exp_month:02}/{exp_year})")),
                 available_fields: available,
+                billing_country: billing_country.clone(),
+                billing_region: billing_region.clone(),
+                billing_city: billing_city.clone(),
+                bin_prefix,
+                issuer_country,
+                card_status,
+                cooldown_until,
                 ..Default::default()
             };
             let payload = SealedAutofillPayload::Card {
@@ -637,6 +748,10 @@ pub fn build_sealed_preset(
                 exp_year,
                 cardholder_name,
                 billing_postal_code,
+                billing_address_line1,
+                billing_city,
+                billing_region,
+                billing_country,
             };
             // Cards are always Tier 2 (financial).
             Ok((kind, 2, meta, payload))
@@ -1031,6 +1146,7 @@ pub struct AutofillCoordinator {
     data_root: PathBuf,
     shield: RedactionShield,
     pending: Mutex<HashMap<String, PendingApprovalEntry>>,
+    last_card_fill_ts: Mutex<HashMap<(Option<ProfileId>, String), Instant>>,
 }
 
 impl AutofillCoordinator {
@@ -1046,7 +1162,24 @@ impl AutofillCoordinator {
             data_root,
             shield,
             pending: Mutex::new(HashMap::new()),
+            last_card_fill_ts: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// Returns elapsed milliseconds since the most recent card fill for `(profile_id, card_id)` (`G10`).
+    pub fn elapsed_since_card_fill_ms(
+        &self,
+        profile_id: Option<ProfileId>,
+        card_preset_id: &str,
+    ) -> Option<u64> {
+        let guard = self
+            .last_card_fill_ts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        guard
+            .get(&(profile_id, card_preset_id.to_string()))
+            .or_else(|| guard.get(&(None, card_preset_id.to_string())))
+            .map(|ts| ts.elapsed().as_millis() as u64)
     }
 
     pub fn shield(&self) -> &RedactionShield {
@@ -1141,8 +1274,85 @@ impl AutofillCoordinator {
             }
         }
 
-        // Card-specific guardrails: spend cap, currency, merchant allowlist, known PCI PSP iframe.
+        // Card-specific guardrails: CardTerm burn/expiry, G9 velocity cooldown, G8 billing geo, spend cap, currency, merchant allowlist, known PCI PSP iframe.
         if preset.kind == AutofillPresetKind::Card {
+            if preset.metadata.card_status.as_deref() == Some("burned") {
+                hard_blocked = true;
+                guardrails.push(AutofillGuardrail {
+                    code: "card_status_burned".into(),
+                    severity: "block".into(),
+                    message: format!(
+                        "Card {:?} is marked Burned (CardTerm=0.0) and cannot be submitted.",
+                        preset.label
+                    ),
+                });
+            }
+            if let Ok(vel) = self
+                .service
+                .summarize_card_velocity(
+                    Some(&preset.id),
+                    req.profile_id.as_ref(),
+                    preset.metadata.cooldown_until.as_deref(),
+                )
+                .await
+            {
+                if vel.hard_decline_seen {
+                    hard_blocked = true;
+                    guardrails.push(AutofillGuardrail {
+                        code: "card_hard_decline_burned".into(),
+                        severity: "block".into(),
+                        message: "Card has recorded an unrecoverable hard decline (CardTerm=0.0)."
+                            .into(),
+                    });
+                } else if vel.effective_failed_attempts_for_g9() >= 3 {
+                    hard_blocked = true;
+                    guardrails.push(AutofillGuardrail {
+                        code: "card_velocity_cooldown".into(),
+                        severity: "block".into(),
+                        message: format!(
+                            "Gate G9 velocity cooldown active ({} consecutive declines, {} attempts in 15m); reset cooldown or wait before retrying.",
+                            vel.consecutive_declines, vel.attempts_15m
+                        ),
+                    });
+                } else if vel.effective_failed_attempts_for_g9() >= 1 {
+                    guardrails.push(AutofillGuardrail {
+                        code: "card_velocity_elevated".into(),
+                        severity: "warning".into(),
+                        message: format!(
+                            "Gate G9 caution: {} recent decline(s) / {} attempts in 15m.",
+                            vel.consecutive_declines, vel.attempts_15m
+                        ),
+                    });
+                }
+                if vel.evaluate_g10_cadence() == Some(false) {
+                    guardrails.push(AutofillGuardrail {
+                        code: "card_g10_cadence_warning".into(),
+                        severity: "warning".into(),
+                        message: "Gate G10 caution: prior checkout showed <1.5s machine cadence or a failed 3DS step-up.".into(),
+                    });
+                }
+            }
+            if let Some(pid) = req.profile_id {
+                let card_cc = preset
+                    .metadata
+                    .billing_country
+                    .as_deref()
+                    .or(preset.country_code.as_deref());
+                if let Some(bcc) = card_cc {
+                    let egress_cc = self.service.resolve_profile_egress_country(&pid).await;
+                    if let Some(ref ecc) = egress_cc {
+                        if !ecc.eq_ignore_ascii_case(bcc) {
+                            guardrails.push(AutofillGuardrail {
+                                code: "billing_geo_mismatch".into(),
+                                severity: "warning".into(),
+                                message: format!(
+                                    "Gate G8 mismatch: card billing country ({bcc}) differs from profile egress geo ({ecc})."
+                                ),
+                            });
+                        }
+                    }
+                }
+            }
             let origin_host = extract_origin_host(&origin).unwrap_or_default();
             if !preset.metadata.allowed_merchants.is_empty() {
                 let matched = preset
@@ -1600,6 +1810,39 @@ impl AutofillCoordinator {
         };
         self.service.record_autofill_receipt(&receipt).await?;
 
+        if entry_view.preset_kind == AutofillPresetKind::Card {
+            {
+                let mut guard = self
+                    .last_card_fill_ts
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                guard.insert(
+                    (entry_view.profile_id, entry_view.preset_id.clone()),
+                    Instant::now(),
+                );
+            }
+            let _ = self
+                .service
+                .record_card_transaction(CardTransactionInput {
+                    card_preset_id: Some(entry_view.preset_id.clone()),
+                    profile_id: entry_view.profile_id,
+                    task_id: entry_view.task_id.clone(),
+                    receipt_id: Some(receipt.id.clone()),
+                    merchant_origin: entry_view.origin.clone(),
+                    amount_cents: entry_view
+                        .visible_total
+                        .as_deref()
+                        .and_then(parse_amount_cents),
+                    currency: entry_view.currency.clone(),
+                    outcome: "staged".into(),
+                    decline_code: None,
+                    three_ds_status: Some("none".into()),
+                    fill_to_submit_ms: None,
+                    submitted_by_human: Some(false),
+                })
+                .await;
+        }
+
         Ok(ExecuteFillResult {
             approval_id: approval_id.to_string(),
             status: "filled".into(),
@@ -1830,6 +2073,10 @@ pub fn build_fill_writes(
                     exp_year,
                     cardholder_name,
                     billing_postal_code,
+                    billing_address_line1,
+                    billing_city,
+                    billing_region,
+                    billing_country,
                 } => {
                     let exp_allowed = allowed_keys.contains("card_exp")
                         || (allowed_keys.contains("card_exp_month")
@@ -1838,6 +2085,7 @@ pub fn build_fill_writes(
                         || allowed_keys.contains("card_exp");
                     let exp_year_allowed =
                         allowed_keys.contains("card_exp_year") || allowed_keys.contains("card_exp");
+                    let billing_ok = field.section == "billing" || !any_section_marked;
                     match k {
                         "cc-number" if allowed_keys.contains("card_number") => Some(number.clone()),
                         "cc-csc" if allowed_keys.contains("card_cvv") => cvv.clone(),
@@ -1870,10 +2118,27 @@ pub fn build_fill_writes(
                             (!rest.is_empty()).then(|| rest.join(" "))
                         }
                         "postal-code"
-                            if allowed_keys.contains("billing_postal_code")
-                                && (field.section == "billing" || !any_section_marked) =>
+                            if allowed_keys.contains("billing_postal_code") && billing_ok =>
                         {
                             billing_postal_code.clone()
+                        }
+                        "address-line1"
+                            if allowed_keys.contains("billing_address_line1") && billing_ok =>
+                        {
+                            billing_address_line1.clone()
+                        }
+                        "address-level2" if allowed_keys.contains("billing_city") && billing_ok => {
+                            billing_city.clone()
+                        }
+                        "address-level1"
+                            if allowed_keys.contains("billing_region") && billing_ok =>
+                        {
+                            billing_region.clone()
+                        }
+                        "country" | "country-name"
+                            if allowed_keys.contains("billing_country") && billing_ok =>
+                        {
+                            billing_country.clone()
                         }
                         _ => None,
                     }
@@ -2209,6 +2474,10 @@ fn extract_decrypted_fields(payload: &SealedAutofillPayload) -> HashMap<String, 
             exp_year,
             cardholder_name,
             billing_postal_code,
+            billing_address_line1,
+            billing_city,
+            billing_region,
+            billing_country,
         } => {
             map.insert("card_number".into(), number.clone());
             map.insert("card_exp_month".into(), format!("{exp_month:02}"));
@@ -2223,6 +2492,18 @@ fn extract_decrypted_fields(payload: &SealedAutofillPayload) -> HashMap<String, 
             }
             if let Some(p) = billing_postal_code {
                 map.insert("billing_postal_code".into(), p.clone());
+            }
+            if let Some(a) = billing_address_line1 {
+                map.insert("billing_address_line1".into(), a.clone());
+            }
+            if let Some(ci) = billing_city {
+                map.insert("billing_city".into(), ci.clone());
+            }
+            if let Some(r) = billing_region {
+                map.insert("billing_region".into(), r.clone());
+            }
+            if let Some(co) = billing_country {
+                map.insert("billing_country".into(), co.clone());
             }
         }
         SealedAutofillPayload::Personal {
@@ -2709,6 +2990,10 @@ mod tests {
             exp_year: 2031,
             cardholder_name: "Jane Tester".into(),
             billing_postal_code: Some("94107".into()),
+            billing_address_line1: None,
+            billing_city: None,
+            billing_region: None,
+            billing_country: Some("US".into()),
         };
         let allowed_keys: HashSet<String> = [
             "card_number",

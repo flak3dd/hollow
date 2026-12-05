@@ -35,9 +35,9 @@ struct FirstRunTourView: View {
         ),
         (
             "brain.head.profile",
-            "AI AGENTS & 70 MCP TOOLS",
+            "AI AGENTS & 76 MCP TOOLS",
             "Automate visually or connect Claude, Cursor & Codex",
-            "Use the built-in Profile Agent with Ollama, vLLM, LM Studio, or hosted OpenAI-compatible models (with one-click endpoint health probes), or wire hollow-mcp over stdio for 70 native MCP browser tools."
+            "Use the built-in Profile Agent with Ollama, vLLM, LM Studio, or hosted OpenAI-compatible models (with one-click endpoint health probes), or wire hollow-mcp over stdio for 76 native MCP browser tools."
         ),
     ]
 

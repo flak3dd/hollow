@@ -71,8 +71,8 @@ Regular Google Chrome (`137+`) ignores custom theme extensions. To launch themed
    - **Model Provider (BYOM):** Choose **xAI / Grok**, **OpenRouter**, **OpenAI**, or **Local Ollama** (`http://127.0.0.1:11434/v1`). API keys remain sealed in Keychain and are injected strictly in-memory (`HOLLOW_MODEL_API_KEY`).
 2. Go to any profile → type what you want done (using `@tab` or `@vault:<alias>` chips) → click **Run**. Review or edit proposed steps in **Grok Plan-Mode Review**, approve high-stakes commits or OOPIF autofill fills, and inspect the final structured verdict and `ActionJournal` trail.
 
-### E. Connect Claude Desktop, Claude Code, or Cursor (70 MCP Tools)
-Hollow ships a native MCP server (`hollow-mcp`) exposing **70 native browser & automation tools** so external coding agents can list profiles, launch browsers, click, type, and audit fingerprints:
+### E. Connect Claude Desktop, Claude Code, or Cursor (76 MCP Tools)
+Hollow ships a native MCP server (`hollow-mcp`) exposing **76 native browser & automation tools** so external coding agents can list profiles, launch browsers, click, type, and audit fingerprints:
 1. Open **Agents → Setup** in the sidebar.
 2. Click **Add to Claude Desktop** / **Add to Cursor**, or copy the manual JSON snippet.
 

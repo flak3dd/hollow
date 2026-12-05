@@ -70,6 +70,12 @@ struct AutofillVaultSection: View {
     @State private var cardExpYear = ""
     @State private var cardholderName = ""
     @State private var billingPostal = ""
+    @State private var billingCity = ""
+    @State private var billingRegion = ""
+    @State private var issuerCountry = ""
+    @State private var txOrigin = "https://checkout.example"
+    @State private var txOutcome = "approved"
+    @State private var txThreeDs = "challenge_passed"
     @State private var maxAmountDollars = ""
     @State private var allowedCurrencies = ""
     @State private var allowedMerchants = ""
@@ -194,6 +200,11 @@ struct AutofillVaultSection: View {
                     if !model.autofillReceipts.isEmpty {
                         HairlineDivider()
                         receiptsList
+                    }
+
+                    if selectedTab == .card {
+                        HairlineDivider()
+                        cardTransactionsSection
                     }
                 }
             }
@@ -393,9 +404,29 @@ struct AutofillVaultSection: View {
                     if preset.profileId != nil {
                         PillBadge(text: "PROFILE LOCKED", tint: Palette.live)
                     }
+                    if preset.kind == "card" {
+                        let status = (preset.metadata.cardStatus ?? "ready").uppercased()
+                        let statusTint: Color = status == "BURNED" ? Palette.failed : (status == "COOLDOWN" ? Palette.starting : Palette.live)
+                        PillBadge(text: status, tint: statusTint)
+                        if let cc = preset.metadata.billingCountry ?? preset.countryCode, !cc.isEmpty {
+                            let reg = preset.metadata.billingRegion.map { "·\($0)" } ?? ""
+                            PillBadge(text: "GEO \(cc)\(reg)", tint: Palette.accent)
+                        }
+                        if let bin = preset.metadata.binPrefix {
+                            Text("BIN \(bin)")
+                                .font(Typo.monoMicro)
+                                .foregroundStyle(Palette.textFaint)
+                        }
+                    }
                 }
             }
             Spacer()
+            if preset.kind == "card", preset.metadata.cardStatus == "cooldown" {
+                Button("Reset Cooldown") {
+                    Task { await model.resetCardVelocityCooldown(cardId: preset.id, profileId: preset.profileId) }
+                }
+                .buttonStyle(SlabButtonStyle(tint: Palette.live, compact: true))
+            }
             Button("Edit") {
                 beginEditing(preset)
             }
@@ -417,21 +448,20 @@ struct AutofillVaultSection: View {
         alias = preset.alias
         label = preset.label
         profileId = preset.profileId
-        countryCode = preset.countryCode ?? ""
-        if let cents = preset.metadata.maxAmountCents {
-            maxAmountDollars = String(format: "%.2f", Double(cents) / 100.0)
-        } else {
-            maxAmountDollars = ""
+        countryCode = preset.countryCode ?? preset.metadata.billingCountry ?? ""
+        billingCity = preset.metadata.billingCity ?? ""
+        billingRegion = preset.metadata.billingRegion ?? ""
+        issuerCountry = preset.metadata.issuerCountry ?? ""
+        if let m = preset.metadata.effectiveExpMonth {
+            cardExpMonth = String(format: "%02d", m)
         }
+        if let y = preset.metadata.effectiveExpYear {
+            cardExpYear = "\(y)"
+        }
+        maxAmountDollars = preset.metadata.maxAmountCents.map { String(format: "%.2f", Double($0) / 100.0) } ?? ""
         allowedCurrencies = preset.metadata.allowedCurrencies.joined(separator: ", ")
         allowedMerchants = preset.metadata.allowedMerchants.joined(separator: ", ")
         requireKnownPsp = preset.metadata.requireKnownPspIframe
-        if let m = preset.metadata.cardExpMonth {
-            cardExpMonth = String(format: "%02d", m)
-        }
-        if let y = preset.metadata.cardExpYear {
-            cardExpYear = "\(y)"
-        }
         cardNumber = ""
         cardCvv = ""
         formValidationHint = nil
@@ -543,11 +573,15 @@ struct AutofillVaultSection: View {
                                     MonoField(placeholder: "Any site (or stripe.com, example.com)", text: $allowedMerchants)
                                 }
                             } trailing: {
-                                FieldRow(label: "Custom handle alias & country") {
+                                FieldRow(label: "Custom handle alias & billing geo (G8)") {
                                     HStack(spacing: 8) {
                                         MonoField(placeholder: "Auto handle (e.g. work_visa)", text: $alias)
-                                        MonoField(placeholder: "AU/US", text: $countryCode)
-                                            .frame(width: 72)
+                                        MonoField(placeholder: "Country (AU/US)", text: $countryCode)
+                                            .frame(width: 108)
+                                        MonoField(placeholder: "State (VIC/NY)", text: $billingRegion)
+                                            .frame(width: 98)
+                                        MonoField(placeholder: "BIN CC", text: $issuerCountry)
+                                            .frame(width: 74)
                                     }
                                 }
                             }
@@ -686,6 +720,79 @@ struct AutofillVaultSection: View {
         }
         .buttonStyle(SlabButtonStyle())
         .disabled(model.server.api == nil)
+    }
+
+    private var cardTransactionsSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Card Layer Ledger · Gates G8 (Billing Geo), G9 (Velocity) & G10 (3DS / Cadence)")
+                .font(Typo.value)
+                .foregroundStyle(Palette.text)
+
+            if let firstCard = filteredPresets.first {
+                HStack(spacing: 8) {
+                    MonoField(placeholder: "https://merchant.example", text: $txOrigin)
+                    Picker("Outcome", selection: $txOutcome) {
+                        Text("Approved").tag("approved")
+                        Text("Soft Decline").tag("soft_decline")
+                        Text("3DS Failed").tag("3ds_failed")
+                        Text("Hard Decline").tag("hard_decline")
+                    }
+                    .frame(width: 132)
+                    Picker("3DS", selection: $txThreeDs) {
+                        Text("3DS Passed").tag("challenge_passed")
+                        Text("Frictionless").tag("frictionless")
+                        Text("None").tag("none")
+                        Text("3DS Failed").tag("challenge_failed")
+                    }
+                    .frame(width: 132)
+                    Button("Log Outcome") {
+                        Task {
+                            await model.recordCardTransactionOutcome(
+                                CardTransactionInputModel(
+                                    cardPresetId: firstCard.id,
+                                    profileId: firstCard.profileId,
+                                    merchantOrigin: txOrigin,
+                                    outcome: txOutcome,
+                                    threeDsStatus: txThreeDs,
+                                    fillToSubmitMs: 3200,
+                                    submittedByHuman: true
+                                )
+                            )
+                        }
+                    }
+                    .buttonStyle(SlabButtonStyle(tint: Palette.accent, compact: true))
+                }
+            }
+
+            if model.cardTransactions.isEmpty {
+                Text("No card transactions recorded yet — approved card fills and logged checkout outcomes populate G9 velocity and G10 3DS/cadence telemetry.")
+                    .font(Typo.small)
+                    .foregroundStyle(Palette.textDim)
+            } else {
+                ForEach(model.cardTransactions.prefix(6)) { tx in
+                    HStack(spacing: 8) {
+                        let tint: Color = tx.outcome == "approved" ? Palette.live : (tx.outcome == "hard_decline" ? Palette.failed : Palette.starting)
+                        PillBadge(text: tx.outcome.uppercased(), tint: tint)
+                        Text(tx.cardLabel)
+                            .font(Typo.small)
+                            .foregroundStyle(Palette.text)
+                        Text(tx.merchantOrigin)
+                            .font(Typo.mono)
+                            .foregroundStyle(Palette.textDim)
+                            .lineLimit(1)
+                        Spacer()
+                        if tx.threeDsStatus != "none" {
+                            PillBadge(text: "3DS: \(tx.threeDsStatus.uppercased())", tint: Palette.accent)
+                        }
+                        if let ms = tx.fillToSubmitMs {
+                            Text("\(ms)ms")
+                                .font(Typo.monoMicro)
+                                .foregroundStyle(ms < 1500 ? Palette.startingInk : Palette.textFaint)
+                        }
+                    }
+                }
+            }
+        }
     }
 
     private var receiptsList: some View {
@@ -878,6 +985,18 @@ struct AutofillVaultSection: View {
             if !billingPostal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 input.billingPostalCode = billingPostal.trimmingCharacters(in: .whitespacesAndNewlines)
             }
+            if !countryCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                input.billingCountry = countryCode.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            }
+            if !billingRegion.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                input.billingRegion = billingRegion.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            if !billingCity.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                input.billingCity = billingCity.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            if !issuerCountry.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                input.issuerCountry = issuerCountry.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            }
             if let dollars = Double(maxAmountDollars.trimmingCharacters(in: .whitespaces)), dollars > 0 {
                 input.maxAmountCents = UInt64((dollars * 100.0).rounded())
             }
@@ -933,6 +1052,9 @@ struct AutofillVaultSection: View {
         alias = ""
         label = ""
         countryCode = ""
+        billingCity = ""
+        billingRegion = ""
+        issuerCountry = ""
         cardNumber = ""
         cardCvv = ""
         cardExpMonth = ""

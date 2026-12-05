@@ -69,6 +69,14 @@ pub enum SealedAutofillPayload {
         cardholder_name: String,
         #[serde(default)]
         billing_postal_code: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        billing_address_line1: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        billing_city: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        billing_region: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        billing_country: Option<String>,
     },
     Personal {
         #[serde(default)]
@@ -172,6 +180,21 @@ pub struct AutofillPresetMetadata {
     pub doc_bytes: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<String>,
+    // --- Card-Layer G8..G10 & CardTerm Non-Secret Metadata ---
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub billing_country: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub billing_region: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub billing_city: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bin_prefix: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issuer_country: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cooldown_until: Option<String>,
 }
 
 /// Public, non-sensitive record returned by list/get calls.
@@ -367,6 +390,40 @@ impl<'a> AutofillStore<'a> {
             label: label.to_string(),
             tier: tier.min(2),
             profile_id,
+            country_code: cc,
+            metadata: metadata.clone(),
+            created_at: existing.created_at,
+            updated_at: now,
+        })
+    }
+
+    pub fn update_metadata(
+        &self,
+        id: &str,
+        country_code: Option<String>,
+        metadata: &AutofillPresetMetadata,
+    ) -> Result<AutofillPresetRecord, StoreError> {
+        let existing = self.get_by_id(id)?;
+        let now = now_rfc3339();
+        let meta_json = serde_json::to_string(metadata)
+            .map_err(|e| StoreError::Validation(format!("serialize metadata: {e}")))?;
+        let cc = country_code
+            .map(|c| c.trim().to_ascii_uppercase())
+            .filter(|c| !c.is_empty())
+            .or(existing.country_code.clone());
+        self.conn.execute(
+            "UPDATE autofill_presets
+             SET country_code = ?1, metadata_json = ?2, updated_at = ?3
+             WHERE id = ?4",
+            params![cc, meta_json, now, id],
+        )?;
+        Ok(AutofillPresetRecord {
+            id: existing.id,
+            kind: existing.kind,
+            alias: existing.alias,
+            label: existing.label,
+            tier: existing.tier,
+            profile_id: existing.profile_id,
             country_code: cc,
             metadata: metadata.clone(),
             created_at: existing.created_at,
@@ -603,6 +660,10 @@ mod tests {
             exp_year: 2028,
             cardholder_name: "Alice Example".into(),
             billing_postal_code: Some("3000".into()),
+            billing_address_line1: None,
+            billing_city: Some("Melbourne".into()),
+            billing_region: Some("VIC".into()),
+            billing_country: Some("AU".into()),
         };
 
         let created = store

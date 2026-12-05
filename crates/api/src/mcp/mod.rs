@@ -948,7 +948,7 @@ impl Toolset {
             .observe(&args.session_id, args.options.unwrap_or_default())
             .await
             .map_err(session_mcp_error)?;
-        ok(json!(obs))
+        errors::ok_observation(json!(obs))
     }
 
     /// Executes one of the 14 typed browser verbs (`navigate`, `click`, `fill`, `press`, `select`, `toggle`, `hover`, `scroll`, `wait`, `switch_tab`, `new_tab`, `close_tab`, `upload_file`, `handle_dialog`, `extract`, `screenshot`) on a session.
@@ -1005,10 +1005,30 @@ impl Toolset {
         let entries = self
             .agents
             .sessions()
-            .read_network(&args.session_id, args.clear)
+            .read_network_filtered(
+                &args.session_id,
+                args.clear,
+                args.url_contains.as_deref(),
+                args.json_only,
+            )
             .await
             .map_err(session_mcp_error)?;
         ok(json!(entries))
+    }
+
+    /// Lists completed browser downloads in the session's `task-downloads/` directory with sizes and SHA-256 checksums.
+    #[tool]
+    pub async fn session_downloads(
+        &self,
+        Parameters(args): Parameters<BySessionId>,
+    ) -> Result<CallToolResult, McpError> {
+        let files = self
+            .agents
+            .sessions()
+            .list_downloads(&args.session_id)
+            .await
+            .map_err(session_mcp_error)?;
+        ok(json!(files))
     }
 
     /// Starts recording session actions into a reusable, secret-scrubbed Playbook.
@@ -1251,6 +1271,7 @@ impl Toolset {
         let id = profile_id(&args.id)?;
         let opts = crate::fingerprint::CoherenceAuditOptions {
             include_amiunique: args.include_amiunique.unwrap_or(true),
+            card_preset_id: args.card_id,
         };
         let report = crate::fingerprint::audit_coherence_with_options(
             &self.service,
@@ -1275,6 +1296,7 @@ impl Toolset {
         let id = profile_id(&args.id)?;
         let opts = crate::fingerprint::CoherenceAuditOptions {
             include_amiunique: args.include_amiunique.unwrap_or(true),
+            card_preset_id: args.card_id,
         };
         let result = crate::fingerprint::auto_fix_coherence_with_options(
             &self.service,
@@ -1285,6 +1307,100 @@ impl Toolset {
         .await
         .map_err(lookup)?;
         ok(serde_json::to_value(result).map_err(internal)?)
+    }
+
+    /// Lists metadata-only card transaction & attempt velocity records (`G8`–`G10` ledger).
+    #[tool]
+    pub async fn list_card_transactions(
+        &self,
+        Parameters(args): Parameters<ListCardTransactionsArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let pid = match args.profile_id.as_deref() {
+            Some(raw) if !raw.trim().is_empty() => Some(profile_id(raw)?),
+            _ => None,
+        };
+        let rows = self
+            .service
+            .list_card_transactions(
+                pid.as_ref(),
+                args.card_id.as_deref(),
+                args.limit.unwrap_or(50),
+            )
+            .await
+            .map_err(lookup)?;
+        ok(serde_json::to_value(rows).map_err(internal)?)
+    }
+
+    /// Records a metadata-only card checkout/transaction outcome (`approved`, `soft_decline`,
+    /// `hard_decline`, `3ds_failed`) and returns updated `G9`/`G10` velocity telemetry.
+    #[tool]
+    pub async fn record_card_transaction(
+        &self,
+        Parameters(input): Parameters<crate::autofill::CardTransactionInput>,
+    ) -> Result<CallToolResult, McpError> {
+        let res = self
+            .service
+            .record_card_transaction(input)
+            .await
+            .map_err(invalid)?;
+        ok(serde_json::to_value(res).map_err(internal)?)
+    }
+
+    /// Clears transient `G9` attempt velocity cooldown on a non-burned payment card preset.
+    #[tool]
+    pub async fn reset_card_cooldown(
+        &self,
+        Parameters(args): Parameters<ResetCardCooldownArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let pid = match args.profile_id.as_deref() {
+            Some(raw) if !raw.trim().is_empty() => Some(profile_id(raw)?),
+            _ => None,
+        };
+        let res = self
+            .service
+            .reset_card_cooldown(&args.card_id, pid)
+            .await
+            .map_err(invalid)?;
+        ok(serde_json::to_value(res).map_err(internal)?)
+    }
+
+    /// Compiles a completed task's recorded browser trace into a reusable `0`-token Playbook (`Tier 0`).
+    #[tool]
+    pub async fn compile_task_playbook(
+        &self,
+        Parameters(args): Parameters<CompileTaskPlaybookArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let tid = task_id(&args.task_id)?;
+        let pb = self
+            .agents
+            .compile_task_playbook(
+                &tid,
+                crate::harness::CompilePlaybookRequest {
+                    name: args.name,
+                    description: args.description,
+                },
+            )
+            .await
+            .map_err(agent_error)?;
+        ok(serde_json::to_value(pb).map_err(internal)?)
+    }
+
+    /// Reads or updates isolated per-profile persistent agent memory (`GROK.md`).
+    #[tool]
+    pub async fn profile_agent_notes(
+        &self,
+        Parameters(args): Parameters<ProfileAgentNotesArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let pid = profile_id(&args.profile_id)?;
+        let _ = self.service.get_profile(&pid).await.map_err(lookup)?;
+        let notes = match args.notes {
+            Some(new_notes) => {
+                crate::harness::write_profile_agent_notes(self.agents.data_root(), pid, &new_notes)
+                    .map_err(|e| McpError::internal_error(e.to_string(), None))?
+            }
+            None => crate::harness::read_profile_agent_notes(self.agents.data_root(), pid),
+        };
+        ok(json!({ "profile_id": pid, "notes": notes }))
     }
 
     /// Lists recent persisted Coherence Audit evaluations (`matrix_runs`) for a profile.

@@ -2,7 +2,7 @@
 //  LicenseLoginView.swift
 //  Hollow
 //
-//  Full-window login, 2-day free trial start, & Access Key activation gate shown
+//  Full-window login, 7-day free trial start, & Access Key activation gate shown
 //  on first launch (or as an activation sheet while trialling).
 //
 
@@ -92,7 +92,7 @@ struct LicenseLoginView: View {
                                     .keyboardShortcut(.cancelAction)
                                 }
                             }
-                            Text("Enter your billing email and Access Key to unlock Hollow, or start a 2-day free trial.")
+                            Text("Enter your billing email and Access Key to unlock Hollow, or start a 7-day free trial.")
                                 .font(Typo.small)
                                 .foregroundStyle(Palette.textDim)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -107,7 +107,7 @@ struct LicenseLoginView: View {
                                 Image(systemName: "hourglass")
                                     .font(.system(.subheadline, weight: .semibold))
                                     .foregroundStyle(Palette.liveInk)
-                                Text("TRY HOLLOW FREE FOR 2 DAYS")
+                                Text("TRY HOLLOW FREE FOR \(TrialPolicy.trialDays) DAYS")
                                     .font(Typo.monoSmall)
                                     .tracking(0.6)
                                     .foregroundStyle(Palette.liveInk)
@@ -131,7 +131,7 @@ struct LicenseLoginView: View {
                                     } else {
                                         Image(systemName: "sparkles")
                                             .font(.system(.subheadline))
-                                        Text("Start 2-day free trial")
+                                        Text("Start \(TrialPolicy.trialDays)-day free trial")
                                     }
                                     Spacer(minLength: 0)
                                 }

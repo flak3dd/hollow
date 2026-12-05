@@ -432,6 +432,15 @@ pub struct TaskSpec {
     pub proofs: Vec<crate::proofs::ProofSpec>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claim_schema: Option<serde_json::Value>,
+    /// Optional JSON Schema contract validated against the task's final structured JSON output.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_schema: Option<serde_json::Value>,
+    /// Optional HTTPS (or loopback HTTP) webhook URL notified with the final `TaskView` JSON when the task finishes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub webhook_url: Option<String>,
+    /// Captures compact viewport JPEG keyframes onto each recorded `StepRecord` for Flight Recorder scrubbing (default `true`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub record_flight_frames: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selected_text: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -509,6 +518,10 @@ impl TaskSpec {
         let mut copy = self.clone();
         copy.credentials.clear();
         copy
+    }
+
+    pub fn effective_output_schema(&self) -> Option<&serde_json::Value> {
+        self.output_schema.as_ref().or(self.claim_schema.as_ref())
     }
 
     pub fn resolved_input_realism(&self) -> InputRealismMode {
@@ -714,4 +727,111 @@ pub fn overlay_refusal_message(e: &AgentError) -> String {
         AgentError::BadRequest(message) => message.clone(),
         other => other.to_string(),
     }
+}
+
+/// Request body for `POST /tasks/{id}/compile-playbook` (`Tier 0` trace distillation).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct CompilePlaybookRequest {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+}
+
+/// Request body for `POST /tasks/{id}/pin` (live mid-flight `⌥Click` element steering).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct PinElementSteerRequest {
+    pub selector: String,
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+/// Extracts a JSON object or array from an agent reply (either bare JSON or inside a ```json fence).
+pub fn extract_json_value_from_text(raw: &str) -> Option<serde_json::Value> {
+    let trimmed = raw.trim();
+    if let Ok(v) = serde_json::from_str::<serde_json::Value>(trimmed) {
+        return Some(v);
+    }
+    if let Some(fence_start) = trimmed.find("```") {
+        let rest = &trimmed[fence_start + 3..];
+        let after_lang = rest
+            .strip_prefix("json")
+            .or_else(|| rest.strip_prefix("JSON"))
+            .unwrap_or(rest)
+            .trim_start();
+        if let Some(end) = after_lang.find("```") {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(after_lang[..end].trim()) {
+                return Some(v);
+            }
+        }
+    }
+    for (open, close) in [('{', '}'), ('[', ']')] {
+        if let (Some(s), Some(e)) = (trimmed.find(open), trimmed.rfind(close)) {
+            if e > s {
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(&trimmed[s..=e]) {
+                    return Some(v);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Lightweight deterministic JSON Schema validator (`type`, `required`, `properties`, `enum`, `items`)
+/// used to verify structured task verdicts without external crate bloat.
+pub fn validate_json_against_schema(
+    value: &serde_json::Value,
+    schema: &serde_json::Value,
+) -> Result<(), String> {
+    let Some(schema_obj) = schema.as_object() else {
+        return Ok(());
+    };
+    if let Some(allowed) = schema_obj.get("enum").and_then(|v| v.as_array()) {
+        if !allowed.iter().any(|item| item == value) {
+            return Err(format!("value {value} is not one of enum {allowed:?}"));
+        }
+    }
+    if let Some(expected_type) = schema_obj.get("type").and_then(|v| v.as_str()) {
+        let ok = match expected_type {
+            "object" => value.is_object(),
+            "array" => value.is_array(),
+            "string" => value.is_string(),
+            "boolean" => value.is_boolean(),
+            "integer" => value.as_i64().is_some() || value.as_u64().is_some(),
+            "number" => value.is_number(),
+            "null" => value.is_null(),
+            _ => true,
+        };
+        if !ok {
+            return Err(format!("expected JSON type `{expected_type}`, got {value}"));
+        }
+    }
+    if let Some(obj) = value.as_object() {
+        if let Some(req) = schema_obj.get("required").and_then(|v| v.as_array()) {
+            for r in req.iter().filter_map(|v| v.as_str()) {
+                if !obj.contains_key(r) {
+                    return Err(format!("missing required property `{r}`"));
+                }
+            }
+        }
+        if let Some(props) = schema_obj.get("properties").and_then(|v| v.as_object()) {
+            for (k, prop_schema) in props {
+                if let Some(prop_val) = obj.get(k) {
+                    validate_json_against_schema(prop_val, prop_schema)
+                        .map_err(|e| format!("property `{k}`: {e}"))?;
+                }
+            }
+        }
+    }
+    if let Some(arr) = value.as_array() {
+        if let Some(item_schema) = schema_obj.get("items") {
+            for (idx, item) in arr.iter().enumerate() {
+                validate_json_against_schema(item, item_schema)
+                    .map_err(|e| format!("items[{idx}]: {e}"))?;
+            }
+        }
+    }
+    Ok(())
 }

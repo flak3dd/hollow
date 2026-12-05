@@ -6,6 +6,22 @@ pub(super) fn ok(value: serde_json::Value) -> Result<CallToolResult, McpError> {
     Ok(CallToolResult::structured(value))
 }
 
+/// Emits a `session_observe` tool result where any `som_screenshot_base64` payload is
+/// stripped out of the JSON text representation and attached as a native MCP
+/// `ContentBlock::image` block, avoiding hundreds of thousands of base64 text tokens.
+pub(super) fn ok_observation(mut value: serde_json::Value) -> Result<CallToolResult, McpError> {
+    let som_b64 = value
+        .as_object_mut()
+        .and_then(|m| m.remove("som_screenshot_base64"))
+        .and_then(|v| v.as_str().map(str::to_string));
+    let mut res = CallToolResult::structured(value);
+    if let Some(b64) = som_b64.filter(|s| !s.is_empty()) {
+        res.content
+            .push(rmcp::model::ContentBlock::image(b64, "image/jpeg"));
+    }
+    Ok(res)
+}
+
 /// A store or service failure is the server's problem, not the caller's.
 pub(super) fn internal(e: impl std::fmt::Display) -> McpError {
     ErrorData::internal_error(format!("the store rejected this operation: {e}"), None)

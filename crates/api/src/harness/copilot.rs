@@ -147,11 +147,12 @@ pub fn render_workspace_agents_md(
     ctx.push_str(
         "You are operating inside an isolated Hollow browser profile via the `hollow` MCP server.\n\n\
          ## Mandatory Operating Rules\n\
-         1. Drive the browser strictly through `hollow` MCP tools (`session_observe`, `session_act`, `session_tabs`, `session_watch_network`, `session_read_network`, `list_vault_secrets`, `request_autofill`, `replay_trace`, `propose_playbook_heal`, `profile_coherence_audit`).\n\
+         1. Drive the browser strictly through `hollow` MCP tools (`session_observe`, `session_act`, `session_tabs`, `session_watch_network`, `session_read_network`, `session_downloads`, `list_vault_secrets`, `request_autofill`, `request_human`, `replay_trace`, `propose_playbook_heal`, `profile_coherence_audit`).\n\
          2. Do NOT attempt host shell execution, external curl/fetch calls, or reading files outside this workspace. All network activity must stay inside the profile's browser session.\n\
-         3. Prefer `session_observe` with `compact_delta = true` after the initial page snapshot to conserve context tokens.\n\
+         3. Prefer `session_observe` with `compact_delta = true` after the initial page snapshot to conserve context tokens, and only request `include_som = true` when visual layout coordinates are needed.\n\
          4. For site credentials, pass opaque `{{secret:<alias>.<field>}}` handles to `session_act` (`fill`) or call `request_autofill` for payment/identity frames. Never ask for or echo raw passwords.\n\
-         5. If repairing a broken playbook selector, submit repairs via `propose_playbook_heal` rather than editing `skills/*/SKILL.md`.\n\n",
+         5. If repairing a broken playbook selector, submit repairs via `propose_playbook_heal` rather than editing `skills/*/SKILL.md`.\n\
+         6. If `session_observe` returns a non-null `challenge` (Cloudflare Turnstile, reCAPTCHA, hCaptcha, 3D Secure, or 2FA/OTP) or any form is gated by a CAPTCHA or email/SMS verification code, NEVER attempt to click, wait out, or inspect the challenge widget via DOM/JS (probing CAPTCHA widgets is disabled and triggers upstream 403 policy refusals). Immediately call `request_human` so the operator can complete verification in the open browser window and click Resume.\n\n",
     );
     ctx.push_str("## Profile Identity Context\n");
     ctx.push_str(&format!("- Profile name: `{profile_name}`\n"));

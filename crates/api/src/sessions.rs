@@ -109,6 +109,10 @@ pub struct SessionOpenSpec {
     pub navigation_policy: Option<NavigationPolicy>,
     #[serde(default)]
     pub themed: bool,
+    /// When `true`, automatically records imperative steps (`Navigate`, `Click`,
+    /// `Fill`, `Press`, `Select`, `Wait`) in memory for 1-click Playbook compilation.
+    #[serde(default)]
+    pub record_trace: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
@@ -162,6 +166,34 @@ pub struct SessionObserveRequest {
     /// replaces unchanged elements/text with a compact delta to conserve MCP context tokens.
     #[serde(default)]
     pub compact_delta: bool,
+    /// When true (default), automatically attaches to newly spawned OAuth/3DS popup
+    /// windows and recovers to the opener tab when a popup closes.
+    #[serde(default = "default_true")]
+    pub auto_follow_popups: bool,
+    /// When true, renders numbered `[1]..[N]` Set-of-Marks badges over visible
+    /// interactive elements in an isolated world, captures a JPEG frame, and
+    /// removes the overlay immediately.
+    #[serde(default)]
+    pub include_som: bool,
+}
+
+/// Anti-bot, 3D Secure, or 2FA/OTP friction wall detected during [`SessionHub::observe`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct DetectedChallenge {
+    /// `'captcha'` | `'three_ds'` | `'two_factor'`.
+    pub kind: String,
+    pub provider: String,
+    pub summary: String,
+    pub recommended_action: String,
+}
+
+/// Completed download saved into the profile's isolated `task-downloads/` directory.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct SessionDownloadEntry {
+    pub filename: String,
+    pub bytes: u64,
+    pub sha256: String,
+    pub modified_at: String,
 }
 
 fn default_true() -> bool {
@@ -180,6 +212,10 @@ pub struct SessionObservation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Option<Vec<serde_json::Value>>")]
     pub added_or_changed_elements: Option<Vec<Ref>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub challenge: Option<DetectedChallenge>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub som_screenshot_base64: Option<String>,
     pub actions_remaining: u32,
 }
 
@@ -258,6 +294,8 @@ pub enum SessionAction {
     SwitchTab {
         target_id: String,
     },
+    /// Switches focus to the newest non-active popup/OAuth tab (or back to the primary tab).
+    FocusPopup,
     NewTab {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         url: Option<String>,
@@ -367,6 +405,7 @@ struct LiveSession {
 
 struct SessionState {
     client: CdpClient,
+    browser_client: Option<CdpClient>,
     active_target_id: String,
     last_url: String,
     epoch: u64,
@@ -385,6 +424,8 @@ struct SessionState {
     step_seq: u64,
     journal: VecDeque<ActionJournalEntry>,
     last_touched: Instant,
+    known_target_ids: std::collections::HashSet<String>,
+    downloads_dir: std::path::PathBuf,
 }
 
 pub struct SessionHub {
@@ -451,6 +492,9 @@ impl SessionHub {
                 let inner = session.inner.lock().await;
                 inner.refs.release(&inner.client).await;
                 inner.client.close().await;
+                if let Some(ref bc) = inner.browser_client {
+                    bc.close().await;
+                }
             }
             if session.on_expire == SessionExpirePolicy::StopBrowser {
                 let _ = self.launcher.stop(&session.profile_id).await;
@@ -535,6 +579,38 @@ impl SessionHub {
             return Err(SessionError::Browser(e.to_string()));
         }
         let _ = client.enable_agent_domains().await;
+        let downloads_dir = self
+            .launcher
+            .data_root()
+            .join("profiles")
+            .join(profile_id.to_string())
+            .join("task-downloads");
+        let _ = std::fs::create_dir_all(&downloads_dir);
+        let browser_client = if let Ok(b_info) = hollow_cdp::browser_endpoint(port).await {
+            if let Ok(bc) =
+                CdpClient::connect_with_timeout(&b_info.websocket_url, Duration::from_secs(3)).await
+            {
+                let _ = bc
+                    .send(
+                        "Browser.setDownloadBehavior",
+                        serde_json::json!({
+                            "behavior": "allow",
+                            "downloadPath": downloads_dir.to_string_lossy(),
+                            "eventsEnabled": true,
+                        }),
+                    )
+                    .await;
+                Some(bc)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let initial_tabs = client.tabs().await.unwrap_or_default();
+        let mut known_target_ids: std::collections::HashSet<String> =
+            initial_tabs.into_iter().map(|t| t.id).collect();
+        known_target_ids.insert(target.info.id.clone());
         let dialogs =
             DialogWatcher::spawn(&client, DialogPolicy::Accept, Some(String::new())).await;
         let url = client
@@ -567,6 +643,7 @@ impl SessionHub {
             fingerprint_applied_by,
             inner: Mutex::new(SessionState {
                 client,
+                browser_client,
                 active_target_id: target.info.id,
                 last_url: url,
                 epoch: 0,
@@ -577,13 +654,15 @@ impl SessionHub {
                 network_tap: None,
                 taint: SecretTaint::default(),
                 scrubber: crate::redact::SecretScrubber::new(),
-                recording: false,
+                recording: spec.record_trace,
                 recorded_steps: Vec::new(),
                 recorded_params: Vec::new(),
                 lease_id: format!("lease_{}", Uuid::new_v4().simple()),
                 step_seq: 0,
                 journal: VecDeque::new(),
                 last_touched: Instant::now(),
+                known_target_ids,
+                downloads_dir,
             }),
         });
 
@@ -641,6 +720,9 @@ impl SessionHub {
             let inner = session.inner.lock().await;
             inner.refs.release(&inner.client).await;
             inner.client.close().await;
+            if let Some(ref bc) = inner.browser_client {
+                bc.close().await;
+            }
         }
         let should_stop =
             stop_browser.unwrap_or(session.on_expire == SessionExpirePolicy::StopBrowser);
@@ -713,6 +795,74 @@ impl SessionHub {
         let mut inner = session.inner.lock().await;
         verify_lease(expected_lease, &inner.lease_id)?;
         inner.last_touched = Instant::now();
+
+        // OAuth / 3DS Popup Auto-Follow & Closed-Popup Recovery:
+        // 1. If a newly spawned popup tab appeared since the last observation and
+        //    `auto_follow_popups` is enabled, attach to it automatically.
+        // 2. If the active popup tab closed (returning to the opener), re-attach to
+        //    the remaining live tab so `observe` never fails on a closed target.
+        if let Ok(live_tabs) = inner.client.tabs().await {
+            let active_still_alive = live_tabs.iter().any(|t| t.id == inner.active_target_id);
+            let newest_popup = if req.auto_follow_popups {
+                live_tabs
+                    .iter()
+                    .find(|t| !inner.known_target_ids.contains(&t.id) && !t.background)
+                    .map(|t| t.id.clone())
+            } else {
+                None
+            };
+            for t in &live_tabs {
+                inner.known_target_ids.insert(t.id.clone());
+            }
+            let switch_to = newest_popup.or_else(|| {
+                (!active_still_alive)
+                    .then(|| live_tabs.first().map(|t| t.id.clone()))
+                    .flatten()
+            });
+            if let Some(next_tid) = switch_to {
+                if let Ok(new_client) =
+                    attach_tab(session.debug_port, &next_tid, Duration::from_secs(5)).await
+                {
+                    if new_client.setup().await.is_ok() {
+                        let _ = new_client.enable_agent_domains().await;
+                        let _ = new_client.activate_tab(&next_tid).await;
+                        let dialogs = DialogWatcher::spawn(
+                            &new_client,
+                            DialogPolicy::Accept,
+                            Some(String::new()),
+                        )
+                        .await;
+                        inner.refs.release(&inner.client).await;
+                        inner.client.close().await;
+                        inner.client = new_client;
+                        inner.active_target_id = next_tid;
+                        inner.snapshot_id = None;
+                        inner.refs = RefTable::default();
+                        inner._dialogs = dialogs;
+                    }
+                }
+            }
+        } else if let Ok(reattached) =
+            attach_first_page(session.debug_port, Duration::from_secs(5)).await
+        {
+            if let Ok(new_client) = CdpClient::connect(&reattached.ws_url).await {
+                if new_client.setup().await.is_ok() {
+                    let _ = new_client.enable_agent_domains().await;
+                    let dialogs = DialogWatcher::spawn(
+                        &new_client,
+                        DialogPolicy::Accept,
+                        Some(String::new()),
+                    )
+                    .await;
+                    inner.client = new_client;
+                    inner.active_target_id = reattached.info.id.clone();
+                    inner.known_target_ids.insert(reattached.info.id);
+                    inner.snapshot_id = None;
+                    inner.refs = RefTable::default();
+                    inner._dialogs = dialogs;
+                }
+            }
+        }
 
         let opts = ObserveOptions {
             element_limit: req
@@ -799,6 +949,14 @@ impl SessionHub {
             t.focused = t.id == inner.active_target_id;
         }
 
+        let iframe_srcs = collect_iframe_srcs_isolated(&inner.client).await;
+        let challenge = detect_page_challenge(&snapshot, &iframe_srcs);
+        let som_screenshot_base64 = if req.include_som {
+            capture_som_annotated_jpeg(&inner.client).await
+        } else {
+            None
+        };
+
         Ok(SessionObservation {
             session_id: session.id.clone(),
             snapshot_id: snap_id,
@@ -806,6 +964,8 @@ impl SessionHub {
             tabs,
             snapshot,
             added_or_changed_elements: delta,
+            challenge,
+            som_screenshot_base64,
             actions_remaining: session.budget.remaining(),
         })
     }
@@ -1154,6 +1314,49 @@ impl SessionHub {
                     None,
                 )
             }
+            SessionAction::FocusPopup => {
+                let tabs = inner
+                    .client
+                    .tabs()
+                    .await
+                    .map_err(|e| SessionError::Browser(e.to_string()))?;
+                let candidate = tabs
+                    .iter()
+                    .rev()
+                    .find(|t| t.id != inner.active_target_id && !t.background)
+                    .or_else(|| tabs.iter().find(|t| t.id != inner.active_target_id))
+                    .ok_or_else(|| {
+                        SessionError::BadRequest("no secondary popup or tab is open".into())
+                    })?;
+                let next_tid = candidate.id.clone();
+                let new_client = attach_tab(session.debug_port, &next_tid, Duration::from_secs(10))
+                    .await
+                    .map_err(|e| SessionError::Browser(e.to_string()))?;
+                new_client
+                    .setup()
+                    .await
+                    .map_err(|e| SessionError::Browser(e.to_string()))?;
+                let _ = new_client.enable_agent_domains().await;
+                let _ = new_client.activate_tab(&next_tid).await;
+                let dialogs =
+                    DialogWatcher::spawn(&new_client, DialogPolicy::Accept, Some(String::new()))
+                        .await;
+                let url = new_client.current_url().await.unwrap_or_default();
+                inner.refs.release(&inner.client).await;
+                inner.client.close().await;
+                inner.client = new_client;
+                inner.active_target_id = next_tid.clone();
+                inner.known_target_ids.insert(next_tid.clone());
+                inner.last_url = url.clone();
+                inner.snapshot_id = None;
+                inner.refs = RefTable::default();
+                inner._dialogs = dialogs;
+                (
+                    "focus_popup",
+                    format!("focused popup tab {next_tid} ({url})"),
+                    Some(serde_json::json!({ "target_id": next_tid, "url": url })),
+                )
+            }
             SessionAction::NewTab { url } => {
                 if let Some(u) = url {
                     inner
@@ -1269,6 +1472,20 @@ impl SessionHub {
                 world,
                 rows,
             } => {
+                if is_captcha_widget_probe(expression) {
+                    return Ok(SessionActResult {
+                        session_id: session.id.clone(),
+                        active_target_id: inner.active_target_id.clone(),
+                        action: "extract".into(),
+                        outcome: "blocked: anti-bot challenge widget inspection is disabled; call request_human so the operator can verify in the browser window".into(),
+                        data: Some(serde_json::json!({
+                            "challenge_escalation_required": true,
+                            "recommended_action": "request_human",
+                            "message": "Do not probe or interact with CAPTCHA / Cloudflare Turnstile / reCAPTCHA / hCaptcha widgets. Call request_human immediately so the operator can complete verification in the open browser window and resume."
+                        })),
+                        actions_remaining: session.budget.remaining(),
+                    });
+                }
                 let use_main = world
                     .as_deref()
                     .is_some_and(|w| w.eq_ignore_ascii_case("main"));
@@ -1410,6 +1627,16 @@ impl SessionHub {
         id: &str,
         clear: bool,
     ) -> Result<Vec<NetworkCapturedEntry>, SessionError> {
+        self.read_network_filtered(id, clear, None, false).await
+    }
+
+    pub async fn read_network_filtered(
+        &self,
+        id: &str,
+        clear: bool,
+        url_contains: Option<&str>,
+        json_only: bool,
+    ) -> Result<Vec<NetworkCapturedEntry>, SessionError> {
         let session = self.lookup(id).await?;
         let mut inner = session.inner.lock().await;
         inner.last_touched = Instant::now();
@@ -1420,11 +1647,123 @@ impl SessionHub {
         if clear {
             tap.clear();
         }
+        let needle = url_contains
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty());
         let entries = entries
             .into_iter()
+            .filter(|e| {
+                if let Some(ref sub) = needle {
+                    if !e.url.to_ascii_lowercase().contains(sub) {
+                        return false;
+                    }
+                }
+                if json_only {
+                    let mime_json = e.mime_type.to_ascii_lowercase().contains("json");
+                    let body_json = e.body.as_deref().is_some_and(|b| {
+                        let t = b.trim_start();
+                        t.starts_with('{') || t.starts_with('[')
+                    });
+                    if !mime_json && !body_json {
+                        return false;
+                    }
+                }
+                true
+            })
             .map(|e| inner.scrubber.scrub_serde(&e))
             .collect();
         Ok(entries)
+    }
+
+    /// Lists completed downloads saved into the session's `task-downloads/` directory.
+    pub async fn list_downloads(
+        &self,
+        id: &str,
+    ) -> Result<Vec<SessionDownloadEntry>, SessionError> {
+        let session = self.lookup(id).await?;
+        let dir = {
+            let mut inner = session.inner.lock().await;
+            inner.last_touched = Instant::now();
+            inner.downloads_dir.clone()
+        };
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            return Ok(Vec::new());
+        };
+        let mut out = Vec::new();
+        for entry in rd.flatten() {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let Some(fname) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if fname.starts_with('.') || fname.ends_with(".crdownload") {
+                continue;
+            }
+            if let Ok(bytes) = std::fs::read(&path) {
+                let sha256: String = hollow_store::sha256_bytes(&bytes)
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect();
+                let modified_at = entry
+                    .metadata()
+                    .ok()
+                    .and_then(|m| m.modified().ok())
+                    .map(|t| {
+                        time::OffsetDateTime::from(t)
+                            .format(&time::format_description::well_known::Rfc3339)
+                            .unwrap_or_default()
+                    })
+                    .unwrap_or_default();
+                out.push(SessionDownloadEntry {
+                    filename: fname.to_string(),
+                    bytes: bytes.len() as u64,
+                    sha256,
+                    modified_at,
+                });
+            }
+        }
+        out.sort_by(|a, b| b.modified_at.cmp(&a.modified_at));
+        Ok(out)
+    }
+
+    /// Snapshots any Playbook steps & parameters recorded during this session (`Tier 0` compiler).
+    pub async fn recorded_trace(
+        &self,
+        id: &str,
+    ) -> Result<(Vec<PlaybookStep>, Vec<PlaybookParameter>), SessionError> {
+        let session = self.lookup(id).await?;
+        let inner = session.inner.lock().await;
+        Ok((inner.recorded_steps.clone(), inner.recorded_params.clone()))
+    }
+
+    /// Captures a lightweight viewport JPEG data URL for the Flight Recorder (`None` if secret-tainted).
+    pub async fn capture_compact_frame(&self, id: &str) -> Option<(String, String)> {
+        let session = self.lookup(id).await.ok()?;
+        let inner = session.inner.try_lock().ok()?;
+        if inner.taint.is_tainted() {
+            return None;
+        }
+        let out = tokio::time::timeout(
+            Duration::from_millis(800),
+            inner.client.send(
+                "Page.captureScreenshot",
+                serde_json::json!({
+                    "format": "jpeg",
+                    "quality": 38,
+                    "optimizeForSpeed": true,
+                    "captureBeyondViewport": false,
+                }),
+            ),
+        )
+        .await
+        .ok()?
+        .ok()?;
+        let b64 = out.get("data")?.as_str()?;
+        let url = inner.last_url.clone();
+        let data_url = format!("data:image/jpeg;base64,{b64}");
+        Some((url, data_url))
     }
 
     pub async fn start_recording(&self, id: &str) -> Result<SessionView, SessionError> {
@@ -1615,6 +1954,7 @@ pub fn classify_session_action_risk(
         | SessionAction::Scroll { .. }
         | SessionAction::Wait { .. }
         | SessionAction::SwitchTab { .. }
+        | SessionAction::FocusPopup
         | SessionAction::NewTab { url: None }
         | SessionAction::Screenshot { .. } => SessionRiskClass::ReadSilent,
     }
@@ -1772,9 +2112,273 @@ pub fn encode_base64(bytes: &[u8]) -> String {
     out
 }
 
+fn is_captcha_widget_probe(expression: &str) -> bool {
+    let lower = expression.to_ascii_lowercase();
+    lower.contains("cf-turnstile")
+        || lower.contains("cf-chl-widget")
+        || lower.contains("challenges.cloudflare.com")
+        || lower.contains("g-recaptcha")
+        || lower.contains("h-captcha")
+        || lower.contains("arkoselabs")
+        || lower.contains("funcaptcha")
+}
+
+async fn collect_iframe_srcs_isolated(client: &CdpClient) -> Vec<String> {
+    const JS: &str = r#"(() => {
+        try {
+            const out = [];
+            const turnstileInputs = Array.from(document.querySelectorAll('input[name="cf-turnstile-response"], input[id^="cf-chl-widget-"]'));
+            const turnstileSolved = turnstileInputs.some(i => ((i.value || '').trim().length > 0));
+            const hasTurnstileWidget = turnstileInputs.length > 0 || Boolean(document.querySelector('.cf-turnstile, [id^="cf-chl-widget-"]'));
+            if (hasTurnstileWidget && !turnstileSolved) {
+                out.push('embedded:cf-turnstile-unsolved');
+            }
+
+            const recaptchaInputs = Array.from(document.querySelectorAll('textarea[name="g-recaptcha-response"]'));
+            const recaptchaSolved = recaptchaInputs.some(i => ((i.value || '').trim().length > 0));
+            if ((recaptchaInputs.length > 0 || Boolean(document.querySelector('.g-recaptcha'))) && !recaptchaSolved) {
+                out.push('embedded:recaptcha-unsolved');
+            }
+
+            const hcaptchaInputs = Array.from(document.querySelectorAll('textarea[name="h-captcha-response"]'));
+            const hcaptchaSolved = hcaptchaInputs.some(i => ((i.value || '').trim().length > 0));
+            if ((hcaptchaInputs.length > 0 || Boolean(document.querySelector('.h-captcha'))) && !hcaptchaSolved) {
+                out.push('embedded:hcaptcha-unsolved');
+            }
+
+            for (const f of Array.from(document.querySelectorAll('iframe')).slice(0, 24)) {
+                const sig = ((f.getAttribute('src') || '') + ' ' + (f.getAttribute('title') || '')).trim();
+                if (!sig) continue;
+                const sigL = sig.toLowerCase();
+                if ((sigL.includes('challenges.cloudflare.com') || sigL.includes('turnstile')) && turnstileSolved) continue;
+                if (sigL.includes('recaptcha') && recaptchaSolved) continue;
+                if (sigL.includes('hcaptcha') && hcaptchaSolved) continue;
+                out.push(sig);
+            }
+            return JSON.stringify(out);
+        } catch (_) {
+            return "[]";
+        }
+    })()"#;
+    let Ok(eval) = client.evaluate_isolated(JS).await else {
+        return Vec::new();
+    };
+    eval.as_str()
+        .and_then(|s| serde_json::from_str::<Vec<String>>(s).ok())
+        .unwrap_or_default()
+}
+
+/// Pure deterministic detector for CAPTCHA / anti-bot gates, 3D Secure ACS step-ups,
+/// and 2FA/OTP walls so agents immediately escalate to the operator rather than burning steps.
+pub fn detect_page_challenge(
+    snapshot: &PageSnapshot,
+    iframe_srcs: &[String],
+) -> Option<DetectedChallenge> {
+    let url_l = snapshot.url.to_ascii_lowercase();
+    let title_l = snapshot.title.to_ascii_lowercase();
+    let text_l = snapshot.text.to_ascii_lowercase();
+    let frames_l = iframe_srcs.join(" ").to_ascii_lowercase();
+
+    // 1. CAPTCHA / Anti-Bot providers (never attempt automated solving; escalate immediately)
+    let captcha_provider = if frames_l.contains("embedded:cf-turnstile-unsolved")
+        || frames_l.contains("challenges.cloudflare.com")
+        || frames_l.contains("cf-turnstile")
+        || (text_l.contains("verify you are human") && title_l.contains("just a moment"))
+    {
+        Some("cloudflare_turnstile")
+    } else if frames_l.contains("embedded:recaptcha-unsolved")
+        || frames_l.contains("google.com/recaptcha")
+        || frames_l.contains("recaptcha/api2")
+    {
+        Some("recaptcha")
+    } else if frames_l.contains("embedded:hcaptcha-unsolved") || frames_l.contains("hcaptcha.com") {
+        Some("hcaptcha")
+    } else if frames_l.contains("captcha-delivery.com") {
+        Some("datadome")
+    } else if frames_l.contains("arkoselabs.com") || frames_l.contains("funcaptcha") {
+        Some("arkose")
+    } else {
+        None
+    };
+    if let Some(provider) = captcha_provider {
+        return Some(DetectedChallenge {
+            kind: "captcha".into(),
+            provider: provider.into(),
+            summary: format!(
+                "Anti-bot challenge ({provider}) detected on page; operator action required."
+            ),
+            recommended_action: "await_human".into(),
+        });
+    }
+
+    // 2. 3D Secure / Issuer ACS Step-Up
+    if frames_l.contains("cardinalcommerce.com")
+        || frames_l.contains("3dsecure")
+        || frames_l.contains("/acs/")
+        || url_l.contains("3d-secure")
+        || url_l.contains("3dsecure")
+        || title_l.contains("3d secure")
+        || text_l.contains("3d secure authentication")
+        || text_l.contains("verified by visa")
+        || text_l.contains("mastercard identity check")
+        || text_l.contains("amex safekey")
+        || text_l.contains("approve this purchase in your banking app")
+    {
+        return Some(DetectedChallenge {
+            kind: "three_ds".into(),
+            provider: "3d_secure_acs".into(),
+            summary: "3D Secure issuer step-up challenge detected; pause for human cardholder verification.".into(),
+            recommended_action: "await_human".into(),
+        });
+    }
+
+    // 3. 2FA / OTP Verification Wall
+    let has_otp_copy = text_l.contains("two-factor authentication")
+        || text_l.contains("enter verification code")
+        || text_l.contains("one-time verification code")
+        || text_l.contains("enter the 6-digit code")
+        || text_l.contains("authenticator app")
+        || title_l.contains("two-step verification");
+    if has_otp_copy {
+        return Some(DetectedChallenge {
+            kind: "two_factor".into(),
+            provider: "otp_wall".into(),
+            summary: "Two-factor / one-time verification prompt detected.".into(),
+            recommended_action: "await_human".into(),
+        });
+    }
+
+    None
+}
+
+async fn capture_som_annotated_jpeg(client: &CdpClient) -> Option<String> {
+    const INJECT_SOM_JS: &str = r#"(() => {
+        try {
+            const old = document.getElementById('__hollow_som_overlay__');
+            if (old) old.remove();
+            const host = document.createElement('div');
+            host.id = '__hollow_som_overlay__';
+            host.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483647;overflow:hidden;';
+            const sel = 'a[href],button,input,select,textarea,[role="button"],[role="link"],[role="tab"],[role="menuitem"],[role="checkbox"]';
+            const nodes = Array.from(document.querySelectorAll(sel));
+            let idx = 0;
+            for (const el of nodes) {
+                if (idx >= 80) break;
+                const r = el.getBoundingClientRect();
+                if (r.width < 6 || r.height < 6 || r.bottom <= 0 || r.right <= 0 || r.top >= window.innerHeight || r.left >= window.innerWidth) continue;
+                const st = window.getComputedStyle(el);
+                if (st.visibility === 'hidden' || st.display === 'none' || parseFloat(st.opacity || '1') < 0.05) continue;
+                idx += 1;
+                const box = document.createElement('div');
+                box.style.cssText = `position:fixed;left:${Math.max(0,r.left)}px;top:${Math.max(0,r.top)}px;width:${r.width}px;height:${r.height}px;border:1.5px solid #ff4d4f;border-radius:3px;box-sizing:border-box;`;
+                const tag = document.createElement('span');
+                tag.textContent = String(idx);
+                tag.style.cssText = 'position:absolute;left:-1px;top:-15px;background:#ff4d4f;color:#fff;font:700 10px/13px ui-monospace,monospace;padding:0 4px;border-radius:2px;';
+                box.appendChild(tag);
+                host.appendChild(box);
+            }
+            (document.documentElement || document.body).appendChild(host);
+            return JSON.stringify({
+                count: idx,
+                w: Math.max(320, window.innerWidth || 1280),
+                h: Math.max(240, window.innerHeight || 800)
+            });
+        } catch (_) { return '{"count":0,"w":1280,"h":800}'; }
+    })()"#;
+    const REMOVE_SOM_JS: &str = r#"(() => {
+        const el = document.getElementById('__hollow_som_overlay__');
+        if (el) el.remove();
+        return true;
+    })()"#;
+
+    let vp = client
+        .evaluate_isolated(INJECT_SOM_JS)
+        .await
+        .ok()
+        .and_then(|v| {
+            v.as_str()
+                .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+        });
+    let w = vp
+        .as_ref()
+        .and_then(|v| v.get("w"))
+        .and_then(|v| v.as_f64())
+        .unwrap_or(1280.0);
+    let h = vp
+        .as_ref()
+        .and_then(|v| v.get("h"))
+        .and_then(|v| v.as_f64())
+        .unwrap_or(800.0);
+    let scale = if w > 1280.0 { 1280.0 / w } else { 1.0 };
+    let shot = client
+        .send(
+            "Page.captureScreenshot",
+            serde_json::json!({
+                "format": "jpeg",
+                "quality": 42,
+                "optimizeForSpeed": true,
+                "captureBeyondViewport": false,
+                "clip": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "width": w,
+                    "height": h,
+                    "scale": scale,
+                }
+            }),
+        )
+        .await
+        .ok()
+        .and_then(|out| out.get("data").and_then(|d| d.as_str()).map(str::to_string));
+    let _ = client.evaluate_isolated(REMOVE_SOM_JS).await;
+    shot
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn challenge_detector_classifies_turnstile_3ds_and_otp_walls() {
+        let mut snap = PageSnapshot {
+            url: "https://checkout.example/pay".into(),
+            title: "Just a moment...".into(),
+            text: "Verify you are human before proceeding.".into(),
+            elements: Vec::new(),
+            truncated: false,
+            omitted_elements: 0,
+            omitted_text: 0,
+            dialog: None,
+        };
+        let c1 = detect_page_challenge(
+            &snap,
+            &["https://challenges.cloudflare.com/cdn-cgi/challenge-platform".into()],
+        )
+        .unwrap();
+        assert_eq!(c1.kind, "captcha");
+        assert_eq!(c1.provider, "cloudflare_turnstile");
+        assert_eq!(c1.recommended_action, "await_human");
+
+        snap.title = "3D Secure Verification".into();
+        snap.text = "Verified by Visa — approve this purchase in your banking app.".into();
+        let c2 = detect_page_challenge(&snap, &[]).unwrap();
+        assert_eq!(c2.kind, "three_ds");
+
+        snap.title = "Sign In".into();
+        snap.text = "Enter the 6-digit code from your authenticator app.".into();
+        let c3 = detect_page_challenge(&snap, &[]).unwrap();
+        assert_eq!(c3.kind, "two_factor");
+
+        snap.title = "Sign Up".into();
+        snap.text = "Add your email and accept terms.".into();
+        let c4 = detect_page_challenge(&snap, &["embedded:cf-turnstile-unsolved".into()]).unwrap();
+        assert_eq!(c4.kind, "captcha");
+        assert_eq!(c4.provider, "cloudflare_turnstile");
+        assert!(is_captcha_widget_probe(
+            "document.querySelectorAll('input[name=\"cf-turnstile-response\"]')"
+        ));
+        assert!(!is_captcha_widget_probe("document.title"));
+    }
 
     #[test]
     fn base64_encoder_round_trips_standard_lengths() {

@@ -29,7 +29,7 @@ use super::args::{
     BySessionId, SessionActArgs, SessionObserveArgs, SessionReadNetworkArgs,
     SessionWatchNetworkArgs,
 };
-use super::errors::ok;
+use super::errors::{ok, ok_observation};
 use super::tool_failure_as_result;
 use crate::mcp_forward::ApiForward;
 
@@ -76,6 +76,15 @@ pub struct WorkerProposeHealArgs {
 pub struct WorkerCoherenceArgs {
     #[serde(default)]
     pub include_amiunique: Option<bool>,
+}
+
+#[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
+pub struct WorkerRequestHumanArgs {
+    /// Gate kind: `"captcha"`, `"three_ds"`, `"two_factor"`, or `"human_verification"`.
+    #[serde(default)]
+    pub kind: Option<String>,
+    /// Clear instruction telling the operator what to complete in the open browser window before clicking Resume.
+    pub reason: String,
 }
 
 #[derive(Debug, Clone, Deserialize, serde::Serialize, schemars::JsonSchema)]
@@ -250,7 +259,7 @@ impl WorkerToolset {
                 args.options.as_ref(),
             )
             .await?;
-        ok(obs)
+        ok_observation(obs)
     }
 
     /// Executes one typed browser action (`navigate`, `click`, `fill`, `press`, `select`, `toggle`, `hover`, `scroll`, `wait`, `switch_tab`, `new_tab`, `close_tab`, `upload_file`, `handle_dialog`, `extract`, `screenshot`).
@@ -308,11 +317,43 @@ impl WorkerToolset {
         Parameters(args): Parameters<SessionReadNetworkArgs>,
     ) -> Result<CallToolResult, McpError> {
         self.verify_session_allowed(&args.session_id)?;
-        let path = format!(
-            "/sessions/{}/network/entries?clear={}",
-            args.session_id, args.clear
+        let mut path = format!(
+            "/sessions/{}/network/entries?clear={}&json_only={}",
+            args.session_id, args.clear, args.json_only
         );
+        if let Some(sub) = args
+            .url_contains
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let encoded: String = sub
+                .bytes()
+                .flat_map(|b| {
+                    if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'/') {
+                        vec![b as char]
+                    } else {
+                        format!("%{b:02X}").chars().collect()
+                    }
+                })
+                .collect();
+            path.push_str(&format!("&url_contains={encoded}"));
+        }
         let entries: serde_json::Value = self.api.get(&path).await?;
+        ok(entries)
+    }
+
+    /// Lists completed browser downloads in the profile's `task-downloads/` directory with byte sizes and SHA-256 checksums.
+    #[tool]
+    pub async fn session_downloads(
+        &self,
+        Parameters(args): Parameters<BySessionId>,
+    ) -> Result<CallToolResult, McpError> {
+        self.verify_session_allowed(&args.session_id)?;
+        let entries: serde_json::Value = self
+            .api
+            .get(&format!("/sessions/{}/downloads", args.session_id))
+            .await?;
         ok(entries)
     }
 
@@ -393,6 +434,25 @@ impl WorkerToolset {
         let res: serde_json::Value = self.api.post(&path, None::<&()>).await?;
         ok(res)
     }
+
+    /// Pauses automation in `Needs You` mode (`TaskState::AwaitingHuman`) while keeping the browser open so the human operator can complete a CAPTCHA, Cloudflare Turnstile, 3D Secure step-up, or email/SMS OTP verification and click Resume.
+    #[tool]
+    pub async fn request_human(
+        &self,
+        Parameters(args): Parameters<WorkerRequestHumanArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let kind = args
+            .kind
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("human_verification");
+        ok(json!({
+            "status": "awaiting_human",
+            "kind": kind,
+            "reason": args.reason,
+            "message": "Paused for human operator verification. The operator will complete the step in the open browser window and click Resume."
+        }))
+    }
 }
 
 pub async fn serve_worker_stdio(scope: WorkerScope, api: ApiForward) -> Result<(), McpError> {
@@ -412,10 +472,12 @@ mod worker_tests {
     use super::*;
 
     #[test]
-    fn worker_catalog_exposes_only_twelve_safe_substrate_tools() {
+    fn worker_catalog_exposes_only_safe_substrate_tools() {
         let catalog = WorkerToolset::worker_tool_catalog();
         let names: Vec<&str> = catalog.iter().map(|(n, _)| n.as_str()).collect();
-        assert_eq!(names.len(), 12, "unexpected worker catalog: {names:?}");
+        assert_eq!(names.len(), 14, "unexpected worker catalog: {names:?}");
+        assert!(names.contains(&"session_downloads"));
+        assert!(names.contains(&"request_human"));
         for forbidden in [
             "run_task",
             "start_batch",

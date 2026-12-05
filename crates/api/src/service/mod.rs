@@ -1544,6 +1544,10 @@ impl Service {
                 detail: None,
             });
         }
+        let effective_cc = input
+            .country_code
+            .clone()
+            .or_else(|| meta.billing_country.clone());
         let rec = store
             .create(
                 kind,
@@ -1551,7 +1555,7 @@ impl Service {
                 &input.label,
                 tier,
                 input.profile_id,
-                input.country_code,
+                effective_cc,
                 &meta,
                 &payload,
             )
@@ -1573,6 +1577,10 @@ impl Service {
         let prev_payload = store.open_payload(id).map_err(ApiError::from)?;
         let (_, tier, meta, payload) =
             crate::autofill::build_sealed_preset(&input, Some((&prev_rec, &prev_payload)))?;
+        let effective_cc = input
+            .country_code
+            .clone()
+            .or_else(|| meta.billing_country.clone());
         let rec = store
             .update(
                 id,
@@ -1580,7 +1588,7 @@ impl Service {
                 &input.label,
                 tier,
                 input.profile_id,
-                input.country_code,
+                effective_cc,
                 &meta,
                 Some(&payload),
             )
@@ -1613,6 +1621,369 @@ impl Service {
         hollow_store::AutofillStore::new(&conn, &self.secrets)
             .list_receipts(limit)
             .map_err(ApiError::from)
+    }
+
+    // ---- Card-Layer G8..G10 & CardTerm Transaction / Velocity Ledger ----
+
+    /// Resolves a profile's best-known ISO-3166-1 alpha-2 egress country from its
+    /// persisted proxy probe, proxy `expected_country`, or IANA timezone.
+    pub async fn resolve_profile_egress_country(&self, id: &ProfileId) -> Option<String> {
+        let (cc, _) = self.resolve_profile_egress_geo(id).await;
+        cc
+    }
+
+    /// Resolves `(egress_country, egress_region)` for a profile.
+    pub async fn resolve_profile_egress_geo(
+        &self,
+        id: &ProfileId,
+    ) -> (Option<String>, Option<String>) {
+        let Ok(profile) = self.get_profile(id).await else {
+            return (None, None);
+        };
+        if let Some(pid) = profile.proxy_id {
+            if let Ok(Some(probe)) = self.get_proxy_probe(&pid).await {
+                if let Some(eg) = probe.egress {
+                    if let Some(cc) = eg.country.filter(|s| !s.trim().is_empty()) {
+                        return (Some(cc.to_ascii_uppercase()), eg.region);
+                    }
+                }
+            }
+            if let Ok(proxy) = self.get_proxy(&pid).await {
+                if let Some(cc) = proxy.expected_country.filter(|s| !s.trim().is_empty()) {
+                    return (Some(cc.to_ascii_uppercase()), None);
+                }
+            }
+        }
+        let tz = match profile.settings.timezone.as_deref() {
+            Some(t) if !t.trim().is_empty() => Some(t.to_string()),
+            _ => match profile.identity_id {
+                Some(iid) => self.get_identity(&iid).await.ok().map(|i| i.timezone),
+                None => None,
+            },
+        };
+        let cc = tz
+            .as_deref()
+            .and_then(crate::fingerprint::infer_country_from_iana_timezone)
+            .map(str::to_string);
+        (cc, None)
+    }
+
+    /// Resolves a `Card` autofill preset by UUID, `<alias>`, or `@vault:card:<alias>`.
+    pub async fn resolve_card_preset(
+        &self,
+        id_or_alias: &str,
+    ) -> Result<hollow_store::AutofillPresetRecord, ApiError> {
+        let cleaned = id_or_alias
+            .trim()
+            .strip_prefix("@vault:card:")
+            .or_else(|| id_or_alias.trim().strip_prefix("@vault:"))
+            .unwrap_or_else(|| id_or_alias.trim());
+        let conn = self.conn.lock().await;
+        let store = hollow_store::AutofillStore::new(&conn, &self.secrets);
+        let rec = match store.get_by_id(cleaned) {
+            Ok(r) => r,
+            Err(_) => store.get_by_alias(cleaned).map_err(ApiError::from)?,
+        };
+        if rec.kind != hollow_store::AutofillPresetKind::Card {
+            return Err(ApiError::BadRequest(format!(
+                "preset {:?} is not a payment card",
+                rec.alias
+            )));
+        }
+        Ok(rec)
+    }
+
+    /// Lists all `Card` presets explicitly bound to `profile_id`, plus any billing
+    /// country fallback from profile-bound `Personal` / `Entity` presets.
+    pub async fn list_card_presets_for_profile(
+        &self,
+        profile_id: &ProfileId,
+    ) -> Result<(Vec<hollow_store::AutofillPresetRecord>, Option<String>), ApiError> {
+        let conn = self.conn.lock().await;
+        let all = hollow_store::AutofillStore::new(&conn, &self.secrets)
+            .list()
+            .map_err(ApiError::from)?;
+        let mut cards = Vec::new();
+        let mut fallback_billing_cc = None;
+        for rec in all {
+            if rec.profile_id == Some(*profile_id) {
+                match rec.kind {
+                    hollow_store::AutofillPresetKind::Card => cards.push(rec),
+                    hollow_store::AutofillPresetKind::Personal
+                    | hollow_store::AutofillPresetKind::Entity => {
+                        if fallback_billing_cc.is_none() {
+                            fallback_billing_cc = rec.country_code.clone();
+                        }
+                    }
+                    hollow_store::AutofillPresetKind::Document => {}
+                }
+            }
+        }
+        Ok((cards, fallback_billing_cc))
+    }
+
+    pub async fn list_card_transactions(
+        &self,
+        profile_id: Option<&ProfileId>,
+        card_preset_id: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<hollow_store::CardTransactionRecord>, ApiError> {
+        let conn = self.conn.lock().await;
+        hollow_store::list_card_transactions(&conn, profile_id, card_preset_id, limit)
+            .map_err(ApiError::from)
+    }
+
+    pub async fn summarize_card_velocity(
+        &self,
+        card_preset_id: Option<&str>,
+        profile_id: Option<&ProfileId>,
+        cooldown_until: Option<&str>,
+    ) -> Result<hollow_store::CardVelocitySummary, ApiError> {
+        let conn = self.conn.lock().await;
+        hollow_store::summarize_card_velocity(&conn, card_preset_id, profile_id, cooldown_until)
+            .map_err(ApiError::from)
+    }
+
+    /// Records a metadata-only card transaction / checkout outcome and automatically
+    /// updates the card's `card_status` (`burned` on hard decline, `cooldown` on >=3
+    /// consecutive declines or 3DS failure, `ready` on approval).
+    pub async fn record_card_transaction(
+        &self,
+        input: crate::autofill::CardTransactionInput,
+    ) -> Result<crate::autofill::CardTransactionOutcomeView, ApiError> {
+        let origin = input.merchant_origin.trim();
+        if origin.is_empty() {
+            return Err(ApiError::BadRequest(
+                "merchant_origin must not be empty".into(),
+            ));
+        }
+        let outcome = input.outcome.trim().to_ascii_lowercase();
+        if !matches!(
+            outcome.as_str(),
+            "staged"
+                | "approved"
+                | "declined"
+                | "soft_decline"
+                | "hard_decline"
+                | "3ds_failed"
+                | "aborted"
+                | "blocked_coherence"
+        ) {
+            return Err(ApiError::BadRequest(format!(
+                "unsupported transaction outcome {outcome:?}"
+            )));
+        }
+        let three_ds_status = input
+            .three_ds_status
+            .as_deref()
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| {
+                if outcome == "3ds_failed" {
+                    "challenge_failed".into()
+                } else {
+                    "none".into()
+                }
+            });
+        if !matches!(
+            three_ds_status.as_str(),
+            "none" | "frictionless" | "challenge_passed" | "challenge_failed"
+        ) {
+            return Err(ApiError::BadRequest(format!(
+                "unsupported three_ds_status {three_ds_status:?}"
+            )));
+        }
+
+        let resolved_card = match input
+            .card_preset_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(cid) => Some(self.resolve_card_preset(cid).await?),
+            None => None,
+        };
+
+        let effective_profile_id = input
+            .profile_id
+            .or_else(|| resolved_card.as_ref().and_then(|c| c.profile_id));
+
+        let (egress_country, egress_region, matrix_score, matrix_band) =
+            if let Some(ref pid) = effective_profile_id {
+                let (ecc, ereg) = self.resolve_profile_egress_geo(pid).await;
+                let latest_run = {
+                    let conn = self.conn.lock().await;
+                    hollow_store::list_matrix_runs(&conn, pid, 1)
+                        .ok()
+                        .and_then(|mut r| r.pop())
+                };
+                (
+                    ecc,
+                    ereg,
+                    latest_run.as_ref().map(|r| r.score),
+                    latest_run.map(|r| r.band),
+                )
+            } else {
+                (None, None, None, None)
+            };
+
+        let billing_country = resolved_card.as_ref().and_then(|c| {
+            c.metadata
+                .billing_country
+                .clone()
+                .or_else(|| c.country_code.clone())
+        });
+        let billing_region = resolved_card
+            .as_ref()
+            .and_then(|c| c.metadata.billing_region.clone());
+
+        let tx = hollow_store::CardTransactionRecord {
+            id: format!("tx_{}", uuid::Uuid::new_v4().simple()),
+            card_preset_id: resolved_card.as_ref().map(|c| c.id.clone()),
+            card_alias: resolved_card
+                .as_ref()
+                .map(|c| c.alias.clone())
+                .unwrap_or_default(),
+            card_label: resolved_card
+                .as_ref()
+                .map(|c| c.label.clone())
+                .unwrap_or_else(|| "Unbound Card".into()),
+            card_last4: resolved_card
+                .as_ref()
+                .and_then(|c| c.metadata.last4.clone()),
+            profile_id: effective_profile_id,
+            task_id: input.task_id,
+            receipt_id: input.receipt_id,
+            merchant_origin: origin.to_string(),
+            amount_cents: input.amount_cents,
+            currency: input
+                .currency
+                .map(|c| c.trim().to_ascii_uppercase())
+                .filter(|c| !c.is_empty()),
+            billing_country,
+            billing_region,
+            egress_country,
+            egress_region,
+            outcome: outcome.clone(),
+            decline_code: input
+                .decline_code
+                .map(|c| c.trim().to_ascii_lowercase())
+                .filter(|c| !c.is_empty()),
+            three_ds_status,
+            fill_to_submit_ms: input.fill_to_submit_ms,
+            submitted_by_human: input.submitted_by_human.unwrap_or(true),
+            matrix_score,
+            matrix_band,
+            created_at: hollow_store::now_rfc3339(),
+        };
+
+        let conn = self.conn.lock().await;
+        hollow_store::record_card_transaction(&conn, &tx).map_err(ApiError::from)?;
+
+        let mut updated_status = resolved_card
+            .as_ref()
+            .and_then(|c| c.metadata.card_status.clone());
+        let mut cooldown_until = resolved_card
+            .as_ref()
+            .and_then(|c| c.metadata.cooldown_until.clone());
+
+        if let Some(ref card) = resolved_card {
+            let prelim = hollow_store::summarize_card_velocity(
+                &conn,
+                Some(&card.id),
+                None,
+                cooldown_until.as_deref(),
+            )
+            .unwrap_or_default();
+            let mut meta = card.metadata.clone();
+            let mut meta_changed = false;
+
+            if hollow_store::is_hard_decline(&tx.outcome, tx.decline_code.as_deref())
+                || prelim.hard_decline_seen
+            {
+                meta.card_status = Some("burned".into());
+                meta.cooldown_until = None;
+                meta_changed = true;
+            } else if prelim.consecutive_declines >= 3
+                || tx.outcome == "3ds_failed"
+                || prelim.attempts_15m >= 4
+            {
+                let until = hollow_store::now() + time::Duration::minutes(30);
+                let until_str = until
+                    .format(&time::format_description::well_known::Rfc3339)
+                    .unwrap_or_else(|_| hollow_store::now_rfc3339());
+                if meta.card_status.as_deref() != Some("burned") {
+                    meta.card_status = Some("cooldown".into());
+                    meta.cooldown_until = Some(until_str);
+                    meta_changed = true;
+                }
+            } else if tx.outcome == "approved" && meta.card_status.as_deref() == Some("cooldown") {
+                meta.card_status = Some("ready".into());
+                meta.cooldown_until = None;
+                meta_changed = true;
+            }
+
+            if meta_changed {
+                let store = hollow_store::AutofillStore::new(&conn, &self.secrets);
+                if let Ok(saved) = store.update_metadata(&card.id, card.country_code.clone(), &meta)
+                {
+                    updated_status = saved.metadata.card_status;
+                    cooldown_until = saved.metadata.cooldown_until;
+                }
+            }
+        }
+
+        let velocity = hollow_store::summarize_card_velocity(
+            &conn,
+            tx.card_preset_id.as_deref(),
+            tx.profile_id.as_ref(),
+            cooldown_until.as_deref(),
+        )
+        .map_err(ApiError::from)?;
+
+        Ok(crate::autofill::CardTransactionOutcomeView {
+            transaction: tx,
+            velocity,
+            card_status: updated_status,
+        })
+    }
+
+    /// Clears transient `G9` velocity cooldown on a non-burned card preset.
+    pub async fn reset_card_cooldown(
+        &self,
+        id_or_alias: &str,
+        profile_id: Option<ProfileId>,
+    ) -> Result<crate::autofill::AutofillPresetView, ApiError> {
+        let card = self.resolve_card_preset(id_or_alias).await?;
+        let conn = self.conn.lock().await;
+        let vel = hollow_store::summarize_card_velocity(&conn, Some(&card.id), None, None)
+            .map_err(ApiError::from)?;
+        if card.metadata.card_status.as_deref() == Some("burned") || vel.hard_decline_seen {
+            return Err(ApiError::Conflict {
+                message: format!(
+                    "card {:?} is marked Burned due to a hard decline and cannot be reset",
+                    card.label
+                ),
+                detail: None,
+            });
+        }
+        hollow_store::record_card_cooldown_reset(
+            &conn,
+            &card.id,
+            &card.alias,
+            &card.label,
+            card.metadata.last4.clone(),
+            profile_id.or(card.profile_id),
+        )
+        .map_err(ApiError::from)?;
+
+        let mut meta = card.metadata.clone();
+        meta.card_status = Some("ready".into());
+        meta.cooldown_until = None;
+        let updated = hollow_store::AutofillStore::new(&conn, &self.secrets)
+            .update_metadata(&card.id, card.country_code.clone(), &meta)
+            .map_err(ApiError::from)?;
+        Ok(crate::autofill::AutofillPresetView::from(updated))
     }
 
     // ---- scoped automation tokens (Pillar 7) ----
@@ -2019,12 +2390,16 @@ impl Service {
             .filter(|h| !heals.iter().any(|p| &p.heal_id == *h))
             .map(String::as_str)
             .collect();
-        if heal_ids.is_empty() || !unknown.is_empty() {
-            return Err(ApiError::BadRequest(if heal_ids.is_empty() {
-                "name at least one heal id to promote".into()
-            } else {
-                format!("playbook {id} has no pending heal {}", unknown.join(", "))
-            }));
+        if heals.is_empty() {
+            return Err(ApiError::BadRequest(format!(
+                "playbook {id} has no pending heals to promote"
+            )));
+        }
+        if !unknown.is_empty() {
+            return Err(ApiError::BadRequest(format!(
+                "playbook {id} has no pending heal {}",
+                unknown.join(", ")
+            )));
         }
         let (next_steps, remaining_heals) =
             crate::playbooks::apply_promoted_heals(steps, heals, heal_ids);

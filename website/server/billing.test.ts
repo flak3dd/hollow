@@ -13,6 +13,7 @@ import {
   handleCheckoutStatus,
   handleResendKeyEmail,
   mintAccessKey,
+  TRIAL_DAYS,
   verifyStripeWebhookSignature,
 } from "../worker/billing";
 
@@ -194,7 +195,7 @@ describe("Stripe billing worker integration", () => {
       taxInclusive: false,
       automaticTax: false,
       portalLoginUrl: null,
-      trialDays: 2,
+      trialDays: TRIAL_DAYS,
     });
     expect(JSON.stringify(json)).not.toContain("sk_test_");
     expect(JSON.stringify(json)).not.toContain("whsec_");

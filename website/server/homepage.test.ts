@@ -43,15 +43,15 @@ describe("homepage release information", () => {
     expect(markup).toContain("Sign-In &amp; 2FA");
     expect(markup).toContain("Downloading Invoices");
     expect(markup).toContain("Multi-Country Store Check");
-    expect(markup).toContain("70 Native MCP Tools");
+    expect(markup).toContain("76 Native MCP Tools");
     expect(markup).toContain("Contents/Resources/hollow-mcp");
     expect(markup).toContain(
       "Device presets, custom hardware, and Hollow Engine."
     );
     expect(markup).toContain("Hollow Engine (Optional)");
     expect(markup).toContain("48 Chrome 146 Presets");
-    expect(markup).toContain("Local &amp; Cloud AI Models");
-    expect(markup).toContain("1-Click Connection Test");
+    expect(markup).toContain("Four-tier agent harness");
+    expect(markup).toContain("One Repair Turn · Spend Caps");
     expect(markup).toContain("Pre-launch checks, one-click fixes");
     expect(markup).toContain("Portable backups.");
     expect(markup).toContain("Encrypted Vault &amp; Wallet.");
@@ -106,7 +106,7 @@ describe("homepage release information", () => {
       "Encrypted Vault &amp; Wallet.",
       "Guided agent &amp; limits.",
       "Sessions &amp; Workflows.",
-      "70 MCP tools &amp; Batches.",
+      "76 MCP tools &amp; Batches.",
       "DEVICE PRESETS",
       "HOLLOW ENGINE",
       "CONSISTENT NOISE",
@@ -140,7 +140,7 @@ describe("homepage release information", () => {
       "/manus-storage/screen-profile-agent.webp"
     );
     expect(automationSection).toContain(
-      "Use your own local or cloud AI models"
+      "A four-tier harness, then your own model"
     );
     expect(automationSection).toContain("/manus-storage/screen-model-hub.webp");
     expect(automationSection).toContain(

@@ -3296,6 +3296,7 @@
             </div>
             <div class="activity-actions">
               <button type="button" class="ghost-action" id="copy-result-btn">Copy</button>
+              <button type="button" class="ghost-action" id="compile-playbook-btn">Save Playbook</button>
               <button type="button" class="ghost-action" id="edit-task-btn">Edit</button>
               <button type="button" class="ghost-action" id="rerun-task-btn">Re-run</button>
               <button type="button" class="ghost-action" id="toggle-steps-btn" aria-expanded="false" aria-controls="activity-details">Show steps &#9662;</button>
@@ -3440,6 +3441,7 @@
         <div class="hub-tabs" role="tablist" aria-label="Agent sections">
           <button type="button" class="hub-tab active" role="tab" aria-selected="true" data-hub="models">Models &amp; Playbooks</button>
           <button type="button" class="hub-tab" role="tab" aria-selected="false" data-hub="harness">Automation Harness</button>
+          <button type="button" class="hub-tab" role="tab" aria-selected="false" data-hub="cards">Card Layer &amp; 3DS</button>
           <button type="button" class="hub-tab" role="tab" aria-selected="false" data-hub="vault">Cloud Vault</button>
         </div>
 
@@ -3512,6 +3514,37 @@
               </div>
             </div>
             <div id="harness-status-summary"><p class="empty">Inspecting harness status&hellip;</p></div>
+          </div>
+
+          <div class="calm-card">
+            <div class="calm-card-head">
+              <h2>Profile Agent Memory (GROK.md)</h2>
+              <button type="button" class="sm" id="save-grok-notes-btn">Save Notes</button>
+            </div>
+            <div class="field">
+              <label for="grok-notes-input">Persistent instructions &amp; site learnings for active profile</label>
+              <textarea id="grok-notes-input" class="mono" rows="4" placeholder="# Hollow Agent Memory..."></textarea>
+            </div>
+          </div>
+        </div>
+
+        <!-- Card Layer G8-G10 & 3DS Ledger -->
+        <div class="hub-section" id="hub-cards">
+          <div class="status-gap">
+            <p class="status" id="card-layer-status" role="status" aria-live="polite"></p>
+          </div>
+          <div class="calm-card">
+            <div class="calm-card-head">
+              <h2>Saved Cards (G8 Billing Geo &middot; G9 Velocity)</h2>
+              <button type="button" class="ghost sm" id="refresh-cards-btn">Refresh</button>
+            </div>
+            <div id="cards-layer-list"><p class="empty">No saved cards in vault.</p></div>
+          </div>
+          <div class="calm-card">
+            <div class="calm-card-head">
+              <h2>Card Transactions &amp; G10 3DS Cadence Ledger</h2>
+            </div>
+            <div id="cards-tx-list"><p class="empty">No card transactions recorded yet.</p></div>
           </div>
         </div>
 
@@ -7000,6 +7033,7 @@
       renderPlaybooksAndVault(playbooks || [], secrets || []);
       renderHarnessStatus(harnessStatus);
       renderCloudVault(cloudSt);
+      await refreshCardLayerAndNotes();
       await refreshMirrorViewport();
 
       if (!profilesRes.ok && !proxiesRes.ok && profilesRes.e && profilesRes.e.message === "Authentication failed.") {
@@ -7487,6 +7521,123 @@
       }
     });
 
+    document.getElementById("compile-playbook-btn").addEventListener("click", async () => {
+      const p = getActiveProfile();
+      const targetTask = (p && cachedTasks.find((t) => t.profile_id === p.id)) || cachedTasks[0];
+      if (!targetTask) {
+        say(document.getElementById("task-status"), "No task available to compile.", true);
+        return;
+      }
+      try {
+        const pb = await api("POST", "/tasks/" + encodeURIComponent(targetTask.id) + "/compile-playbook", {
+          name: (targetTask.task || "Compiled Playbook").slice(0, 48),
+        });
+        say(document.getElementById("task-status"), "Saved Tier-0 playbook: " + pb.name, false, true);
+        await refresh();
+      } catch (e) {
+        say(document.getElementById("task-status"), e.message, true);
+      }
+    });
+
+    async function refreshCardLayerAndNotes() {
+      const pid = selectedProfileId;
+      if (pid) {
+        try {
+          const notesRes = await api("GET", "/profiles/" + encodeURIComponent(pid) + "/agent-notes");
+          const inp = document.getElementById("grok-notes-input");
+          if (inp && document.activeElement !== inp) inp.value = (notesRes && notesRes.notes) || "";
+        } catch (_) { /* ignore */ }
+      }
+      try {
+        const [presets, txs] = await Promise.all([
+          api("GET", "/autofill/presets").catch(() => []),
+          api("GET", "/cards/transactions").catch(() => []),
+        ]);
+        const cards = (presets || []).filter((c) => c.kind === "card");
+        const cardsHost = document.getElementById("cards-layer-list");
+        cardsHost.textContent = "";
+        if (!cards.length) {
+          cardsHost.append(el("p", { class: "empty" }, ["No saved cards in vault."]));
+        } else {
+          for (const c of cards) {
+            const meta = c.metadata || {};
+            const st = (meta.card_status || "ready").toUpperCase();
+            const geo = meta.billing_country || c.country_code || "—";
+            const reg = meta.billing_region ? ("·" + meta.billing_region) : "";
+            const bin = meta.bin_prefix ? (" · BIN " + meta.bin_prefix) : "";
+            const actions = [];
+            if (meta.card_status === "cooldown") {
+              const rst = el("button", { type: "button", class: "ghost xs" }, ["Reset Cooldown"]);
+              rst.addEventListener("click", async () => {
+                rst.disabled = true;
+                try {
+                  await api("POST", "/cards/" + encodeURIComponent(c.id) + "/reset-cooldown", { profile_id: c.profile_id || selectedProfileId });
+                  say(document.getElementById("card-layer-status"), "Reset velocity cooldown for " + c.label + ".", false, true);
+                  await refreshCardLayerAndNotes();
+                } catch (err) {
+                  say(document.getElementById("card-layer-status"), err.message, true);
+                  rst.disabled = false;
+                }
+              });
+              actions.push(rst);
+            }
+            cardsHost.append(el("div", { class: "list-row" }, [
+              el("div", { class: "list-row-main" }, [
+                el("div", { class: "list-row-title" }, [
+                  c.label + " ({{" + "card:" + c.alias + "}})",
+                  el("span", { class: "list-row-tag " + (st === "READY" ? "ok" : "warn") }, [st]),
+                  el("span", { class: "list-row-tag" }, ["GEO " + geo + reg]),
+                ]),
+                el("div", { class: "list-row-meta" }, [
+                  (meta.card_brand || "card") + " •••• " + (meta.last4 || meta.card_last4 || "????") + bin,
+                ]),
+              ]),
+              el("div", { class: "list-row-actions" }, actions),
+            ]));
+          }
+        }
+        const txHost = document.getElementById("cards-tx-list");
+        txHost.textContent = "";
+        if (!(txs || []).length) {
+          txHost.append(el("p", { class: "empty" }, ["No card transactions recorded yet."]));
+        } else {
+          for (const tx of txs.slice(0, 12)) {
+            const cadMs = tx.fill_to_submit_ms != null ? tx.fill_to_submit_ms : tx.elapsed_since_fill_ms;
+            const cad = cadMs != null ? (" · " + cadMs + "ms") : "";
+            const cardTag = tx.card_label
+              ? (tx.card_label + (tx.card_last4 ? (" •••• " + tx.card_last4) : ""))
+              : ("Card " + (tx.card_preset_id || tx.id || "").slice(0, 8));
+            txHost.append(el("div", { class: "list-row" }, [
+              el("div", { class: "list-row-main" }, [
+                el("div", { class: "list-row-title" }, [
+                  tx.merchant_origin || tx.origin || "checkout",
+                  el("span", { class: "list-row-tag " + (tx.outcome === "approved" ? "ok" : "warn") }, [tx.outcome]),
+                  el("span", { class: "list-row-tag" }, ["3DS: " + (tx.three_ds_status || "none")]),
+                ]),
+                el("div", { class: "list-row-meta" }, [
+                  cardTag + cad + " · " + tx.created_at,
+                ]),
+              ]),
+            ]));
+          }
+        }
+      } catch (_) { /* ignore */ }
+    }
+
+    document.getElementById("save-grok-notes-btn").addEventListener("click", async () => {
+      const pid = selectedProfileId;
+      if (!pid) return;
+      const notes = document.getElementById("grok-notes-input").value || "";
+      try {
+        await api("PUT", "/profiles/" + encodeURIComponent(pid) + "/agent-notes", { notes });
+        say(document.getElementById("harness-status-msg"), "Saved profile GROK.md memory.", false, true);
+      } catch (e) {
+        say(document.getElementById("harness-status-msg"), e.message, true);
+      }
+    });
+
+    document.getElementById("refresh-cards-btn").addEventListener("click", refreshCardLayerAndNotes);
+
     // Agents Hub Tabs
     function selectAgentsHub(hub) {
       for (const tab of document.querySelectorAll(".hub-tab[data-hub]")) {
@@ -7494,8 +7645,9 @@
         tab.classList.toggle("active", on);
         tab.setAttribute("aria-selected", String(on));
       }
-      for (const sec of ["models", "memory", "vault"]) {
-        document.getElementById("hub-" + sec).classList.toggle("active", sec === hub);
+      for (const sec of ["models", "harness", "cards", "vault"]) {
+        const sectionEl = document.getElementById("hub-" + sec);
+        if (sectionEl) sectionEl.classList.toggle("active", sec === hub);
       }
     }
 

@@ -840,7 +840,104 @@ struct APIClient: Sendable {
     }
 
     func listAutofillReceipts(limit: Int = 50) async throws -> [AutofillReceiptViewModel] {
-        try await send(path: "/autofill/receipts?limit=\(limit)", method: "GET", body: Optional<Data>.none)
+        try await send(
+            path: "/autofill/receipts",
+            method: "GET",
+            body: Optional<Data>.none,
+            query: [URLQueryItem(name: "limit", value: String(limit))]
+        )
+    }
+
+    func listCardTransactions(
+        profileId: String? = nil,
+        cardId: String? = nil,
+        limit: Int = 50
+    ) async throws -> [CardTransactionViewModel] {
+        var q = [URLQueryItem(name: "limit", value: String(limit))]
+        if let profileId, !profileId.isEmpty {
+            q.append(URLQueryItem(name: "profile_id", value: profileId))
+        }
+        if let cardId, !cardId.isEmpty {
+            q.append(URLQueryItem(name: "card_id", value: cardId))
+        }
+        return try await send(
+            path: "/cards/transactions",
+            method: "GET",
+            body: Optional<Data>.none,
+            query: q
+        )
+    }
+
+    func recordCardTransaction(_ input: CardTransactionInputModel) async throws -> CardTransactionOutcomeModel {
+        try await send(
+            path: "/cards/transactions",
+            method: "POST",
+            body: try encoder.encode(input)
+        )
+    }
+
+    func resetCardCooldown(cardId: String, profileId: String? = nil) async throws -> AutofillPresetViewModel {
+        struct ResetBody: Encodable { let profileId: String? }
+        return try await send(
+            path: "/cards/\(cardId)/reset-cooldown",
+            method: "POST",
+            body: try encoder.encode(ResetBody(profileId: profileId))
+        )
+    }
+
+    func compileTaskPlaybook(
+        taskId: String,
+        name: String? = nil,
+        description: String? = nil
+    ) async throws -> PlaybookSummaryView {
+        struct CompileBody: Encodable {
+            let name: String?
+            let description: String?
+        }
+        return try await send(
+            path: "/tasks/\(taskId)/compile-playbook",
+            method: "POST",
+            body: try encoder.encode(CompileBody(name: name, description: description))
+        )
+    }
+
+    func pinElementOnTask(
+        taskId: String,
+        selector: String,
+        label: String? = nil,
+        note: String? = nil
+    ) async throws -> AgentTaskView {
+        struct PinBody: Encodable {
+            let selector: String
+            let label: String?
+            let note: String?
+        }
+        return try await send(
+            path: "/tasks/\(taskId)/pin",
+            method: "POST",
+            body: try encoder.encode(PinBody(selector: selector, label: label, note: note))
+        )
+    }
+
+    func getProfileAgentNotes(profileId: String) async throws -> String {
+        struct NotesView: Decodable { let notes: String }
+        let res: NotesView = try await send(
+            path: "/profiles/\(profileId)/agent-notes",
+            method: "GET",
+            body: Optional<Data>.none
+        )
+        return res.notes
+    }
+
+    func saveProfileAgentNotes(profileId: String, notes: String) async throws -> String {
+        struct NotesBody: Encodable { let notes: String }
+        struct NotesView: Decodable { let notes: String }
+        let res: NotesView = try await send(
+            path: "/profiles/\(profileId)/agent-notes",
+            method: "PUT",
+            body: try encoder.encode(NotesBody(notes: notes))
+        )
+        return res.notes
     }
 
     func listBatches() async throws -> [BatchViewModel] {

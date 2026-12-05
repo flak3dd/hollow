@@ -244,6 +244,21 @@ pub struct Snapshot {
     /// Major Chromium version reported in `navigator.userAgentData.brands`.
     #[serde(default)]
     pub ua_brand_chrome_major: Option<u32>,
+    /// `Intl.DateTimeFormat().resolvedOptions().locale`.
+    #[serde(default)]
+    pub intl_locale: Option<String>,
+    /// Whether `window.isSecureContext` was true when the snapshot ran.
+    #[serde(default)]
+    pub is_secure_context: Option<bool>,
+    /// Whether `window.matchMedia('(pointer: coarse)').matches` was true.
+    #[serde(default)]
+    pub pointer_coarse: Option<bool>,
+    /// Whether `window.matchMedia('(hover: none)').matches` was true.
+    #[serde(default)]
+    pub hover_none: Option<bool>,
+    /// Whether `Date.prototype.getTimezoneOffset()` agrees with `Intl.DateTimeFormat().resolvedOptions().timeZone`.
+    #[serde(default)]
+    pub tz_offset_matches_intl: Option<bool>,
 }
 
 /// What the browser ought to look like, for this host.
@@ -626,6 +641,18 @@ fn gpu(s: &Snapshot, expect: &Expectation, out: &mut Vec<Finding>) {
     }
 }
 
+fn is_mobile_snapshot(s: &Snapshot) -> bool {
+    s.ua_mobile == Some(true)
+        || s.user_agent
+            .as_deref()
+            .and_then(ua_os_token)
+            .is_some_and(|os| matches!(os, "android" | "ios"))
+}
+
+fn is_ios_webkit_safari_ua(ua: &str) -> bool {
+    ua_os_token(ua) == Some("ios") && !ua.contains("CriOS") && !ua.contains("Chrome/")
+}
+
 fn plugins(s: &Snapshot, out: &mut Vec<Finding>) {
     let names = match &s.plugins {
         Some(n) => n,
@@ -636,15 +663,31 @@ fn plugins(s: &Snapshot, out: &mut Vec<Finding>) {
                     Severity::Warning,
                     "navigator.plugins is undefined",
                 )
-                .expected("the standard PDF viewer plugin entries")
-                .remedy("a real Chrome always has a non-empty plugin list"),
+                .expected("a defined PluginArray instance")
+                .remedy("real browsers always define navigator.plugins (5 PDF entries on desktop Chrome, 0 entries on mobile)"),
             );
             return;
         }
     };
 
-    // A plugin list of exactly zero is a well-known headless tell; the modern PDF
-    // list is non-empty even though the entries are fake to a detector's eyes.
+    if is_mobile_snapshot(s) {
+        if !names.is_empty() {
+            out.push(
+                Finding::new(
+                    "os.mobile_pdf_plugins_leak",
+                    Severity::Warning,
+                    "navigator.plugins exposes desktop PDF viewer entries under a mobile User-Agent",
+                )
+                .observed(format!("{} plugins ({})", names.len(), names.join(", ")))
+                .expected("0 plugins on Android and iOS browsers")
+                .remedy("disable desktop PDF viewer plugins on mobile blueprints (plugins.always_open_pdf_externally=true)"),
+            );
+        }
+        return;
+    }
+
+    // A plugin list of exactly zero on desktop is a well-known headless tell; the
+    // modern desktop PDF list has 5 entries.
     if names.is_empty() {
         out.push(
             Finding::new(
@@ -660,6 +703,35 @@ fn plugins(s: &Snapshot, out: &mut Vec<Finding>) {
 }
 
 fn chrome_object(s: &Snapshot, out: &mut Vec<Finding>) {
+    if let Some(ua) = s.user_agent.as_deref() {
+        if is_ios_webkit_safari_ua(ua) {
+            if s.chrome_object {
+                out.push(
+                    Finding::new(
+                        "os.ios_safari_chrome_object",
+                        Severity::Warning,
+                        "window.chrome is present under an iOS Mobile Safari User-Agent",
+                    )
+                    .observed("window.chrome present")
+                    .expected("window.chrome undefined on Mobile Safari")
+                    .remedy("remove window.chrome when emulating non-CriOS Mobile Safari on iOS"),
+                );
+            }
+            if s.vendor.as_deref() == Some("Google Inc.") {
+                out.push(
+                    Finding::new(
+                        "os.ios_vendor_mismatch",
+                        Severity::Warning,
+                        "navigator.vendor reports 'Google Inc.' under an iOS User-Agent",
+                    )
+                    .observed("Google Inc.")
+                    .expected("Apple Computer, Inc.")
+                    .remedy("align navigator.vendor to 'Apple Computer, Inc.' for iOS WebKit blueprints"),
+                );
+            }
+            return;
+        }
+    }
     if !s.chrome_object {
         out.push(
             Finding::new(
@@ -829,6 +901,26 @@ fn ua_brand_version_parity(s: &Snapshot, out: &mut Vec<Finding>) {
 /// `navigator.userAgentData.platform` against `navigator.userAgent`. An override that changes
 /// the user agent string without providing matching client hints causes an immediate mismatch.
 fn client_hints_platform(s: &Snapshot, out: &mut Vec<Finding>) {
+    if let Some(ua) = s.user_agent.as_deref() {
+        if ua_os_token(ua) == Some("ios")
+            && (s.ua_platform.is_some() || s.ua_brands.is_some() || s.ua_mobile.is_some())
+        {
+            out.push(
+                Finding::new(
+                    "os.ios_client_hints_leak",
+                    Severity::Fatal,
+                    "navigator.userAgentData is exposed under an iOS User-Agent (WebKit never exposes UA-CH)",
+                )
+                .observed(format!(
+                    "ua_platform={:?}, ua_mobile={:?}",
+                    s.ua_platform, s.ua_mobile
+                ))
+                .expected("navigator.userAgentData undefined on iOS")
+                .remedy("omit userAgentMetadata and remove Navigator.prototype.userAgentData on iOS blueprints"),
+            );
+            return;
+        }
+    }
     let (Some(ua_plat), Some(ua)) = (&s.ua_platform, &s.user_agent) else {
         return;
     };
@@ -998,7 +1090,31 @@ fn languages(s: &Snapshot, out: &mut Vec<Finding>) {
             .observed("[]")
             .expected("at least one language tag"),
         ),
-        _ => {}
+        Some(v) => {
+            if let (Some(primary_nav), Some(intl_loc)) = (v.first(), s.intl_locale.as_deref()) {
+                let nav_base = primary_nav
+                    .split(['-', '_'])
+                    .next()
+                    .unwrap_or_default()
+                    .trim();
+                let intl_base = intl_loc.split(['-', '_']).next().unwrap_or_default().trim();
+                if !nav_base.is_empty()
+                    && !intl_base.is_empty()
+                    && !nav_base.eq_ignore_ascii_case(intl_base)
+                {
+                    out.push(
+                        Finding::new(
+                            "locale.intl_navigator_mismatch",
+                            Severity::Warning,
+                            "Intl.DateTimeFormat().resolvedOptions().locale disagrees with navigator.languages",
+                        )
+                        .observed(format!("Intl locale={intl_loc}, navigator.languages[0]={primary_nav}"))
+                        .expected("matching primary BCP-47 language subtags across Intl and navigator.languages")
+                        .remedy("apply Emulation.setLocaleOverride alongside Accept-Language / navigator.languages"),
+                    );
+                }
+            }
+        }
     }
 }
 
@@ -1255,6 +1371,35 @@ fn dpr_and_media_coherence(s: &Snapshot, out: &mut Vec<Finding>) {
             return;
         }
     }
+    if let (Some(vw), Some(sw)) = (s.visual_viewport_width, s.screen_width) {
+        if sw > 0 && vw > sw {
+            out.push(
+                Finding::new(
+                    "os.viewport_exceeds_screen",
+                    Severity::Fatal,
+                    "visualViewport.width exceeds screen.width (impossible on un-zoomed hardware)",
+                )
+                .observed(format!("visualViewport.width={vw} > screen.width={sw}"))
+                .expected(format!("visualViewport.width <= {sw}"))
+                .remedy("apply Emulation.setDeviceMetricsOverride or resize the browser window inside screen.width"),
+            );
+        }
+    }
+    if is_mobile_snapshot(s) && (s.pointer_coarse == Some(false) || s.hover_none == Some(false)) {
+        out.push(
+            Finding::new(
+                "os.mobile_pointer_mismatch",
+                Severity::Warning,
+                "CSS pointer/hover media queries report a fine desktop mouse under a mobile User-Agent",
+            )
+            .observed(format!(
+                "pointer_coarse={:?}, hover_none={:?}",
+                s.pointer_coarse, s.hover_none
+            ))
+            .expected("(pointer: coarse)=true and (hover: none)=true on mobile devices")
+            .remedy("enable Emulation.setTouchEmulationEnabled and mobile Emulation.setDeviceMetricsOverride"),
+        );
+    }
     if s.css_device_width_matches_screen == Some(false) {
         out.push(
             Finding::new(
@@ -1270,8 +1415,20 @@ fn dpr_and_media_coherence(s: &Snapshot, out: &mut Vec<Finding>) {
 }
 
 fn media_and_pdf_surface(s: &Snapshot, out: &mut Vec<Finding>) {
-    if s.pdf_viewer_enabled == Some(false)
-        && s.ua_mobile != Some(true)
+    if is_mobile_snapshot(s) {
+        if s.pdf_viewer_enabled == Some(true) {
+            out.push(
+                Finding::new(
+                    "os.mobile_pdf_viewer_enabled",
+                    Severity::Warning,
+                    "navigator.pdfViewerEnabled is true under a mobile User-Agent",
+                )
+                .observed("pdfViewerEnabled=true")
+                .expected("pdfViewerEnabled=false on Android and iOS browsers")
+                .remedy("set plugins.always_open_pdf_externally=true on mobile blueprints"),
+            );
+        }
+    } else if s.pdf_viewer_enabled == Some(false)
         && s.plugins.as_ref().is_some_and(|p| !p.is_empty())
     {
         out.push(
@@ -1308,6 +1465,18 @@ fn media_and_pdf_surface(s: &Snapshot, out: &mut Vec<Finding>) {
                 .remedy("strip ';q=' weights before passing acceptLanguage to CDP"),
             );
         }
+    }
+    if s.tz_offset_matches_intl == Some(false) {
+        out.push(
+            Finding::new(
+                "tz.offset_intl_mismatch",
+                Severity::Fatal,
+                "Date.prototype.getTimezoneOffset() contradicts Intl.DateTimeFormat().resolvedOptions().timeZone",
+            )
+            .observed(format!("timezone={:?}, getTimezoneOffset mismatch", s.timezone))
+            .expected("matching UTC offset between Date and Intl.DateTimeFormat")
+            .remedy("synchronize Date.prototype and Intl.DateTimeFormat or apply Emulation.setTimezoneOverride"),
+        );
     }
 }
 
@@ -1915,5 +2084,129 @@ mod tests {
         ok.canvas_solid_invariant = Some(true);
         ok.ua_brand_chrome_major = Some(120);
         assert!(report(&ok).is_clean(), "aligned snapshot must be clean");
+    }
+
+    #[test]
+    fn mobile_viewport_pdf_pointer_intl_and_ios_uach_leaks_are_detected() {
+        let mut android = clean();
+        android.user_agent = Some(
+            "Mozilla/5.0 (Linux; Android 15; Pixel 8 Pro) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Mobile Safari/537.36".into(),
+        );
+        android.app_version = Some(
+            "5.0 (Linux; Android 15; Pixel 8 Pro) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Mobile Safari/537.36".into(),
+        );
+        android.platform = Some("Linux armv8l".into());
+        android.iframe_platform = Some("Linux armv8l".into());
+        android.ua_platform = Some("Android".into());
+        android.ua_mobile = Some(true);
+        android.ua_brand_chrome_major = Some(146);
+        android.max_touch_points = Some(5);
+        android.webgl_vendor = Some("Google Inc. (ARM)".into());
+        android.webgl_renderer = Some("ANGLE (ARM, Mali-G715-Immortalis MC7, OpenGL ES 3.2)".into());
+        android.screen_width = Some(412);
+        android.screen_height = Some(915);
+        android.screen_avail_width = Some(412);
+        // Leaks: desktop viewport 1512 > 412, desktop PDF plugins, fine mouse pointer, en-GB Intl under de-DE nav!
+        android.visual_viewport_width = Some(1512);
+        android.pdf_viewer_enabled = Some(true);
+        android.plugins = Some(vec!["PDF Viewer".into()]);
+        android.pointer_coarse = Some(false);
+        android.hover_none = Some(false);
+        android.languages = Some(vec!["de-DE".into(), "de".into()]);
+        android.intl_locale = Some("en-GB".into());
+
+        let r = check(
+            &android,
+            &Expectation {
+                host_os: "android".into(),
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            severity_of(&r, "os.viewport_exceeds_screen"),
+            Some(Severity::Fatal)
+        );
+        assert!(has(&r, "os.mobile_pdf_plugins_leak"));
+        assert!(has(&r, "os.mobile_pdf_viewer_enabled"));
+        assert!(has(&r, "os.mobile_pointer_mismatch"));
+        assert!(has(&r, "locale.intl_navigator_mismatch"));
+
+        // Fix all mobile leaks -> clean!
+        android.visual_viewport_width = Some(412);
+        android.pdf_viewer_enabled = Some(false);
+        android.plugins = Some(vec![]);
+        android.pointer_coarse = Some(true);
+        android.hover_none = Some(true);
+        android.intl_locale = Some("de-DE".into());
+        let r_clean = check(
+            &android,
+            &Expectation {
+                host_os: "android".into(),
+                ..Default::default()
+            },
+        );
+        assert!(
+            r_clean.is_clean(),
+            "coherent mobile snapshot must be clean: {:?}",
+            r_clean.findings
+        );
+
+        // iOS WebKit UA-CH leak check
+        let mut ios = android.clone();
+        ios.user_agent = Some(
+            "Mozilla/5.0 (iPhone; CPU iPhone OS 18_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Mobile/15E148 Safari/604.1".into(),
+        );
+        ios.app_version = Some(
+            "5.0 (iPhone; CPU iPhone OS 18_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Mobile/15E148 Safari/604.1".into(),
+        );
+        ios.platform = Some("iPhone".into());
+        ios.iframe_platform = Some("iPhone".into());
+        ios.webgl_vendor = Some("Apple Inc.".into());
+        ios.webgl_renderer = Some("Apple GPU".into());
+        // Leave ua_platform = Some("Android") -> triggers ios_client_hints_leak!
+        let r_ios_leak = check(
+            &ios,
+            &Expectation {
+                host_os: "ios".into(),
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            severity_of(&r_ios_leak, "os.ios_client_hints_leak"),
+            Some(Severity::Fatal)
+        );
+
+        // Clean iOS Safari surface -> 0 findings!
+        ios.ua_platform = None;
+        ios.ua_brands = None;
+        ios.ua_mobile = None;
+        ios.ua_brand_chrome_major = None;
+        ios.chrome_object = false;
+        ios.vendor = Some("Apple Computer, Inc.".into());
+        let r_ios_clean = check(
+            &ios,
+            &Expectation {
+                host_os: "ios".into(),
+                ..Default::default()
+            },
+        );
+        assert!(
+            r_ios_clean.is_clean(),
+            "coherent iOS Safari snapshot must be clean: {:?}",
+            r_ios_clean.findings
+        );
+
+        ios.tz_offset_matches_intl = Some(false);
+        let r_tz = check(
+            &ios,
+            &Expectation {
+                host_os: "ios".into(),
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            severity_of(&r_tz, "tz.offset_intl_mismatch"),
+            Some(Severity::Fatal)
+        );
     }
 }

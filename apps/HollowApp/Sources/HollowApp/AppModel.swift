@@ -473,7 +473,7 @@ final class AppModel {
         persistTrial(record, updateBackup: false)
     }
 
-    /// Starts the 2-day trial (no card). The local start is written first so
+    /// Starts the free trial (`TrialPolicy.trialDays` days) (no card). The local start is written first so
     /// the trial works offline; the server's first-seen time for this Mac then
     /// wins if it is earlier, which is what stops a reinstall restarting it.
     @discardableResult
@@ -535,7 +535,7 @@ final class AppModel {
         touchTrial()
         guard trialRecord != nil, !trialState.isActive else { return }
         if licenseError == nil {
-            licenseError = "Your 2-day free trial has ended. Your profiles and data are kept. Buy Hollow or enter your Access Key to continue."
+            licenseError = "Your \(TrialPolicy.trialDays)-day free trial has ended. Your profiles and data are kept. Buy Hollow or enter your Access Key to continue."
         }
         if serverState.isRunning {
             await shutdown()
@@ -1822,6 +1822,7 @@ final class AppModel {
     private(set) var autofillPresets: [AutofillPresetViewModel] = []
     private(set) var pendingFillApprovals: [PendingFillApprovalViewModel] = []
     private(set) var autofillReceipts: [AutofillReceiptViewModel] = []
+    private(set) var cardTransactions: [CardTransactionViewModel] = []
     private(set) var savedPlaybooks: [PlaybookSummaryView] = []
     private(set) var fleetBatches: [BatchViewModel] = []
     private(set) var agentSchedules: [ScheduleViewModel] = []
@@ -2032,6 +2033,37 @@ final class AppModel {
         }
         if let receipts = try? await api.listAutofillReceipts() {
             autofillReceipts = receipts
+        }
+        if let txs = try? await api.listCardTransactions() {
+            cardTransactions = txs
+        }
+    }
+
+    func recordCardTransactionOutcome(_ input: CardTransactionInputModel) async {
+        guard let api = server.api else {
+            banner = Banner(level: .failure, text: "hollow-api is not connected.")
+            return
+        }
+        do {
+            let res = try await api.recordCardTransaction(input)
+            await refreshAutofillVault()
+            banner = Banner(
+                level: res.transaction.outcome == "approved" ? .success : .info,
+                text: "Recorded card outcome (\(res.transaction.outcome)) · status: \(res.cardStatus ?? "ready")."
+            )
+        } catch {
+            report(error, doing: "record card transaction")
+        }
+    }
+
+    func resetCardVelocityCooldown(cardId: String, profileId: String? = nil) async {
+        guard let api = server.api else { return }
+        do {
+            let updated = try await api.resetCardCooldown(cardId: cardId, profileId: profileId)
+            await refreshAutofillVault()
+            banner = Banner(level: .success, text: "Cleared G9 velocity cooldown on \(updated.label).")
+        } catch {
+            report(error, doing: "reset card cooldown")
         }
     }
 

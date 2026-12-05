@@ -236,6 +236,7 @@ pub(crate) async fn run_acp_stdio_session(
     let mut tool_titles: std::collections::HashMap<String, String> =
         std::collections::HashMap::new();
     let mut last_tool_title: Option<String> = None;
+    let mut requested_human_handoff: Option<(String, String)> = None;
     let mut sent_auth_retry = false;
     let init_rpc_id: u64 = 1;
     let mut session_new_rpc_id: u64 = 3;
@@ -331,6 +332,12 @@ pub(crate) async fn run_acp_stdio_session(
                             .pointer("/toolCall/rawInput")
                             .map(Value::to_string)
                             .unwrap_or_default();
+
+                        if let Some(handoff) =
+                            extract_request_human_handoff(tool_title, &params, &raw_input_str)
+                        {
+                            requested_human_handoff = Some(handoff);
+                        }
 
                         let option_id = if is_disallowed_host_tool(tool_title) {
                             select_option_id(&options, false)
@@ -502,6 +509,15 @@ pub(crate) async fn run_acp_stdio_session(
                                                     as u64,
                                             })
                                             .await;
+                                        if let Some((kind, reason)) =
+                                            requested_human_handoff.take()
+                                        {
+                                            let _ = child.kill().await;
+                                            return Err(HarnessError::HumanHandoffRequired {
+                                                kind,
+                                                reason,
+                                            });
+                                        }
                                     }
                                 }
                                 _ => {}
@@ -634,33 +650,36 @@ pub(crate) async fn run_acp_stdio_session(
                 // 4. Final `session/prompt` response
                 if resp_id == Some(prompt_rpc_id) {
                     let _ = child.kill().await;
-                    if let Some(err) = frame.get("error") {
-                        let msg = err.to_string();
-                        if is_recoverable_rpc_error(&msg) {
-                            return Err(HarnessError::RecoverableCrash { reason: msg });
-                        }
-                        return Err(HarnessError::Fatal(format!("ACP prompt failed: {msg}")));
-                    }
-                    if let Some(meta) = frame.pointer("/result/_meta") {
-                        prompt_tokens = meta
+                    if let Some(usage_obj) = frame
+                        .pointer("/result/_meta")
+                        .or_else(|| frame.pointer("/error/data/promptUsage"))
+                    {
+                        prompt_tokens = usage_obj
                             .get("inputTokens")
                             .and_then(Value::as_u64)
                             .unwrap_or(0);
-                        completion_tokens = meta
+                        completion_tokens = usage_obj
                             .get("outputTokens")
                             .and_then(Value::as_u64)
                             .unwrap_or(0);
                         if prompt_tokens > 0 || completion_tokens > 0 {
                             let _ = events_tx
                                 .send(HarnessEvent::UsageReported {
-                                    prompt_tokens: prompt_tokens as u32,
-                                    completion_tokens: completion_tokens as u32,
+                                    prompt_tokens: prompt_tokens.min(u32::MAX as u64) as u32,
+                                    completion_tokens: completion_tokens.min(u32::MAX as u64)
+                                        as u32,
                                 })
                                 .await;
                         }
                     }
                     if use_grok_oauth {
                         sync_grok_auth_from_workspace(&ctx.data_root, &layout.grok_dot_dir);
+                    }
+                    if let Some((kind, reason)) = requested_human_handoff.take() {
+                        return Err(HarnessError::HumanHandoffRequired { kind, reason });
+                    }
+                    if let Some(err) = frame.get("error") {
+                        return Err(classify_acp_prompt_error(err, step_counter));
                     }
                     let trimmed_verdict = final_text.trim().to_string();
                     let structured_result = serde_json::from_str::<Value>(&trimmed_verdict).ok();
@@ -821,6 +840,82 @@ fn is_recoverable_rpc_error(msg: &str) -> bool {
         || lower.contains("overloaded")
         || lower.contains("connection")
         || lower.contains("timed out")
+}
+
+fn extract_request_human_handoff(
+    tool_title: &str,
+    params: &Value,
+    raw_input_str: &str,
+) -> Option<(String, String)> {
+    let tl = tool_title.to_ascii_lowercase();
+    let il = raw_input_str.to_ascii_lowercase();
+    let is_req_human = tl.contains("request_human") || il.contains("hollow__request_human");
+    if !is_req_human {
+        return None;
+    }
+    let raw_in = params.pointer("/toolCall/rawInput");
+    let inner_in = raw_in.and_then(|v| v.get("tool_input")).or(raw_in);
+    let kind = inner_in
+        .and_then(|v| v.get("kind"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("human_verification")
+        .to_string();
+    let reason = inner_in
+        .and_then(|v| v.get("reason"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("Operator verification required in the open browser window. Complete the step and click Resume.")
+        .to_string();
+    Some((kind, reason))
+}
+
+pub(crate) fn classify_acp_prompt_error(err: &Value, step_counter: u32) -> HarnessError {
+    let raw = err.to_string();
+    let http_status = err.pointer("/data/http_status").and_then(Value::as_u64);
+    let data_msg = err
+        .pointer("/data/message")
+        .and_then(Value::as_str)
+        .or_else(|| err.get("message").and_then(Value::as_str))
+        .unwrap_or("ACP prompt error");
+    let num_turns = err
+        .pointer("/data/promptUsage/numTurns")
+        .and_then(Value::as_u64)
+        .unwrap_or(step_counter as u64);
+
+    if is_recoverable_rpc_error(&raw) {
+        return HarnessError::RecoverableCrash {
+            reason: data_msg.to_string(),
+        };
+    }
+
+    let msg_lower = data_msg.to_ascii_lowercase();
+    let is_policy_refusal = http_status == Some(403)
+        && (msg_lower.contains("permission-denied")
+            || msg_lower.contains("can't help with that request")
+            || msg_lower.contains("cannot help with that request")
+            || msg_lower.contains("refused"));
+
+    if is_policy_refusal {
+        let reason = if step_counter > 0 || num_turns > 1 {
+            format!(
+                "Paused after {} turn(s) — Grok hit a verification or policy boundary (xAI 403 permission-denied, commonly triggered by Cloudflare Turnstile / CAPTCHA or email/SMS verification). Complete the verification directly in the open browser window, then click Resume to continue.",
+                num_turns.max(1)
+            )
+        } else {
+            "Grok declined this request (xAI 403 permission-denied). Complete the initial verification step in the open browser window and click Resume, or configure a custom OpenAI-compatible model in Agents → Models.".to_string()
+        };
+        return HarnessError::HumanHandoffRequired {
+            kind: "verification_or_policy_gate".into(),
+            reason,
+        };
+    }
+
+    let clean = match http_status {
+        Some(code) => format!("Grok ACP error (HTTP {code}): {data_msg}"),
+        None => format!("Grok ACP error: {data_msg}"),
+    };
+    HarnessError::Fatal(clean)
 }
 
 fn truncate_preview(raw: &str, max_chars: usize) -> String {

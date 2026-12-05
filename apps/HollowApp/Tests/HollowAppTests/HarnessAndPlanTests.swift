@@ -262,4 +262,87 @@ struct PlanApprovalCardTests {
         #expect(task.steps[0].plainTitle == "use_tool")
         #expect(task.steps[1].action.action == "session_act")
     }
+
+    @Test("Card Layer G8-G10 models decode metadata and transaction outcomes")
+    func cardLayerModelsDecodeWirePayloads() throws {
+        let decoder = HollowWireCoding.makeDecoder()
+        let presetJSON = """
+        {
+          "id": "b77b5472-5eb7-41b3-b97d-2f4be0e91111",
+          "kind": "card",
+          "alias": "corp-visa",
+          "handle": "{{card:corp-visa}}",
+          "tier": 2,
+          "label": "Corp Visa",
+          "profile_id": "1d6f832f-2e63-41c4-893c-7158af6ca8f6",
+          "country_code": "AU",
+          "metadata": {
+            "card_brand": "visa",
+            "last4": "4242",
+            "exp_month": 11,
+            "exp_year": 2029,
+            "billing_country": "AU",
+            "billing_region": "NSW",
+            "billing_city": "Sydney",
+            "bin_prefix": "424242",
+            "issuer_country": "AU",
+            "card_status": "cooldown",
+            "cooldown_until": "2026-12-05T18:30:00Z",
+            "allowed_currencies": ["AUD", "USD"],
+            "allowed_merchants": ["checkout.example"],
+            "require_known_psp_iframe": true
+          },
+          "created_at": "2026-12-05T07:00:00Z",
+          "updated_at": "2026-12-05T07:05:00Z"
+        }
+        """
+        let preset = try decoder.decode(AutofillPresetViewModel.self, from: Data(presetJSON.utf8))
+        #expect(preset.metadata.billingCountry == "AU")
+        #expect(preset.metadata.billingRegion == "NSW")
+        #expect(preset.metadata.binPrefix == "424242")
+        #expect(preset.metadata.cardStatus == "cooldown")
+
+        let txJSON = """
+        {
+          "transaction": {
+            "id": "c88c5472-5eb7-41b3-b97d-2f4be0e92222",
+            "card_preset_id": "b77b5472-5eb7-41b3-b97d-2f4be0e91111",
+            "card_alias": "corp-visa",
+            "card_label": "Corp Visa",
+            "card_last4": "4242",
+            "profile_id": "1d6f832f-2e63-41c4-893c-7158af6ca8f6",
+            "merchant_origin": "https://checkout.example",
+            "amount_cents": 1999,
+            "currency": "AUD",
+            "outcome": "approved",
+            "three_ds_status": "challenge_passed",
+            "fill_to_submit_ms": 4200,
+            "submitted_by_human": true,
+            "egress_country": "AU",
+            "billing_country": "AU",
+            "created_at": "2026-12-05T07:06:00Z"
+          },
+          "velocity": {
+            "total_transactions": 1,
+            "attempts_15m": 1,
+            "attempts_1h": 1,
+            "attempts_24h": 1,
+            "declines_1h": 0,
+            "declines_24h": 0,
+            "consecutive_declines": 0,
+            "hard_decline_seen": false,
+            "in_cooldown": false,
+            "last_outcome": "approved",
+            "last_three_ds_status": "challenge_passed",
+            "last_fill_to_submit_ms": 4200
+          },
+          "card_status": "ready"
+        }
+        """
+        let outcome = try decoder.decode(CardTransactionOutcomeModel.self, from: Data(txJSON.utf8))
+        #expect(outcome.cardStatus == "ready")
+        #expect(outcome.transaction.threeDsStatus == "challenge_passed")
+        #expect(outcome.transaction.merchantOrigin == "https://checkout.example")
+        #expect(outcome.velocity.lastFillToSubmitMs == 4200)
+    }
 }

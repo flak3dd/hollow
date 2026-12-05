@@ -33,7 +33,8 @@ pub use manager::{
     fingerprint_spec_path_at, write_fingerprint_spec_at, ProfileError, ProfileManager,
 };
 pub use prefs::{
-    apply_homepage_prefs, apply_window_prefs, fit_profile_window_size, resolve_profile_work_area,
+    apply_download_prefs, apply_fingerprint_prefs, apply_homepage_prefs, apply_window_prefs,
+    fit_profile_window_size, resolve_profile_work_area,
 };
 
 use serde::{Deserialize, Serialize};

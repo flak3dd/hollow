@@ -148,6 +148,125 @@ pub fn apply_window_prefs(user_data_dir: &Path, width: u32, height: u32) -> std:
     write_atomic(&path, &root)
 }
 
+/// Pins a profile's default download directory in `<user_data_dir>/Default/Preferences`
+/// before spawn so downloads stay isolated inside `<profile>/task-downloads` rather
+/// than leaking into the host user's `~/Downloads`.
+pub fn apply_download_prefs(user_data_dir: &Path, download_dir: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(download_dir)?;
+    let default_dir = user_data_dir.join("Default");
+    std::fs::create_dir_all(&default_dir)?;
+    let path = default_dir.join("Preferences");
+
+    let mut root = read_object(&path).unwrap_or_else(|| json!({}));
+    let dl_str = download_dir.to_string_lossy().to_string();
+
+    let download = root
+        .as_object_mut()
+        .expect("root is object")
+        .entry("download")
+        .or_insert_with(|| json!({}));
+    if !download.is_object() {
+        *download = json!({});
+    }
+    download["default_directory"] = Value::String(dl_str.clone());
+    download["prompt_for_download"] = Value::Bool(false);
+    download["directory_upgrade"] = Value::Bool(true);
+
+    let savefile = root
+        .as_object_mut()
+        .expect("root is object")
+        .entry("savefile")
+        .or_insert_with(|| json!({}));
+    if !savefile.is_object() {
+        *savefile = json!({});
+    }
+    savefile["default_directory"] = Value::String(dl_str);
+
+    write_atomic(&path, &root)
+}
+
+/// Synchronises fingerprint-sensitive Blink/Network preferences in
+/// `<user_data_dir>/Default/Preferences` before spawn:
+///
+/// 1. `plugins.always_open_pdf_externally`: set to `true` on mobile (`Android` /
+///    `iOS`) blueprints so Blink natively disables the built-in desktop PDF viewer
+///    (`navigator.pdfViewerEnabled == false`, `navigator.plugins.length == 0`,
+///    `navigator.mimeTypes.length == 0`) with zero JavaScript wrappers, and set to
+///    `false` on desktop blueprints so switching a profile back to desktop restores
+///    the 5 standard Chrome PDF plugin entries.
+/// 2. `intl.accept_languages`: populated with unweighted, base-tag-expanded BCP-47
+///    tags (e.g. `"de-DE,de,en-US,en"`) when `accept_languages` is configured so
+///    Chromium's `ProfileNetworkContextService` initializes with the profile's
+///    language list from byte 0.
+pub fn apply_fingerprint_prefs(
+    user_data_dir: &Path,
+    accept_languages: Option<&str>,
+    is_mobile: bool,
+) -> std::io::Result<()> {
+    let default_dir = user_data_dir.join("Default");
+    std::fs::create_dir_all(&default_dir)?;
+    let path = default_dir.join("Preferences");
+
+    let mut root = read_object(&path).unwrap_or_else(|| json!({}));
+
+    let plugins = root
+        .as_object_mut()
+        .expect("root is object")
+        .entry("plugins")
+        .or_insert_with(|| json!({}));
+    if !plugins.is_object() {
+        *plugins = json!({});
+    }
+    plugins["always_open_pdf_externally"] = Value::Bool(is_mobile);
+
+    if let Some(raw_langs) = accept_languages.map(str::trim).filter(|s| !s.is_empty()) {
+        let normalized = normalize_prefs_accept_languages(raw_langs);
+        if !normalized.is_empty() {
+            let intl = root
+                .as_object_mut()
+                .expect("root is object")
+                .entry("intl")
+                .or_insert_with(|| json!({}));
+            if !intl.is_object() {
+                *intl = json!({});
+            }
+            intl["accept_languages"] = Value::String(normalized);
+        }
+    }
+
+    write_atomic(&path, &root)
+}
+
+fn normalize_prefs_accept_languages(header: &str) -> String {
+    let mut tags: Vec<String> = Vec::new();
+    for entry in header.split(',') {
+        let tag = entry.split(';').next().unwrap_or(entry).trim();
+        if tag.is_empty() {
+            continue;
+        }
+        if !tags.iter().any(|t| t.eq_ignore_ascii_case(tag)) {
+            tags.push(tag.to_string());
+        }
+    }
+    let mut normalized: Vec<String> = Vec::with_capacity(tags.len() + 2);
+    for (idx, tag) in tags.iter().enumerate() {
+        normalized.push(tag.clone());
+        if let Some((base, _)) = tag.split_once('-') {
+            let base = base.trim();
+            if !base.is_empty() {
+                let next_is_base = tags
+                    .get(idx + 1)
+                    .is_some_and(|next| next.eq_ignore_ascii_case(base));
+                let already_present = normalized.iter().any(|t| t.eq_ignore_ascii_case(base));
+                if !next_is_base && !already_present {
+                    normalized.push(base.to_ascii_lowercase());
+                }
+            }
+        }
+    }
+    normalized.join(",")
+}
+
 fn read_object(path: &Path) -> Option<Value> {
     let bytes = std::fs::read(path).ok()?;
     let value: Value = serde_json::from_slice(&bytes).ok()?;
@@ -287,6 +406,27 @@ mod tests {
         let (fw, fh) = fit_profile_window_size(&dir, 1920, 1080);
         assert_eq!(right - left, i64::from(fw));
         assert_eq!(bottom - top, i64::from(fh));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fingerprint_prefs_toggle_mobile_pdf_viewer_and_normalize_accept_languages() {
+        let dir = temp_dir();
+        apply_fingerprint_prefs(&dir, Some("de-DE,de;q=0.9,en-US;q=0.8"), true).unwrap();
+        let v_mob: Value = serde_json::from_str(
+            &std::fs::read_to_string(dir.join("Default/Preferences")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(v_mob["plugins"]["always_open_pdf_externally"], true);
+        assert_eq!(v_mob["intl"]["accept_languages"], "de-DE,de,en-US,en");
+
+        apply_fingerprint_prefs(&dir, None, false).unwrap();
+        let v_desk: Value = serde_json::from_str(
+            &std::fs::read_to_string(dir.join("Default/Preferences")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(v_desk["plugins"]["always_open_pdf_externally"], false);
+        assert_eq!(v_desk["intl"]["accept_languages"], "de-DE,de,en-US,en");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

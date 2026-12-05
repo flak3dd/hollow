@@ -58,7 +58,7 @@ export const SUBSCRIPTION_INTERVAL = "month";
 /** One-off licence price in cents when HOLLOW_BILLING_MODE === "payment". */
 export const ONE_TIME_UNIT_AMOUNT = 1999;
 export const ONE_TIME_CURRENCY = "usd";
-export const TRIAL_DAYS = 2;
+export const TRIAL_DAYS = 7;
 export const TRIAL_MS = TRIAL_DAYS * 24 * 60 * 60 * 1000;
 export const DEFAULT_PORTAL_CONFIG_ID = "bpc_1UfSidLsKXnQofxZDy01gtDX";
 export const DEFAULT_PUBLIC_ORIGIN = "https://hollowbrowser.com";
@@ -1147,7 +1147,7 @@ export async function handleCreateCheckout(
     return jsonResponse(
       {
         error:
-          "Checkout isn't open yet. You can download Hollow and use the 2-day free trial in the meantime.",
+          "Checkout isn't open yet. You can download Hollow and use the 7-day free trial in the meantime.",
       },
       503
     );
@@ -1771,7 +1771,7 @@ export async function handleVerifyLicense(
 /**
  * Records the first trial start for a Mac and returns it. The row is written
  * once and never moved forward, so reinstalling the app or wiping its data
- * folder does not restart the 2-day trial. The app also keeps its own copy and
+ * folder does not restart the 7-day trial. The app also keeps its own copy and
  * uses whichever start is earlier, so it still works offline.
  */
 export async function handleTrialStart(

@@ -12,6 +12,7 @@ use time::OffsetDateTime;
 
 mod autofill;
 mod automation;
+pub mod card_layer;
 mod cloud_crypto;
 mod cookies;
 mod crypto;
@@ -40,6 +41,11 @@ pub use automation::{
     StoredScheduleRow, StoredStepRow, StoredTaskRow, StoredTaskWorkspaceRow, TaskJournalStore,
     TaskWorkspaceStore, TokenCapabilities, VaultSecretRecord, VaultStore, WorkspaceEntityFact,
     WorkspaceMilestone,
+};
+pub use card_layer::{
+    is_attempt_outcome, is_decline_outcome, is_hard_decline, list_card_transactions,
+    record_card_cooldown_reset, record_card_transaction, summarize_card_velocity,
+    CardTransactionRecord, CardVelocitySummary, MIN_HUMAN_CADENCE_MS,
 };
 pub use cookies::{CookieStagingStore, StagedCookieImport};
 pub use crypto::{CryptoError, MasterKey, SecretBox};
@@ -770,7 +776,40 @@ const MIGRATIONS: &[Migration] = &[
         "drop_retired_automation_tables",
         V19_DROP_RETIRED_AUTOMATION_TABLES,
     ),
+    Migration::sql_only(20, "card_transactions_ledger", V20_CARD_TRANSACTIONS),
 ];
+
+const V20_CARD_TRANSACTIONS: &str = r#"
+CREATE TABLE IF NOT EXISTS card_transactions (
+    id                  TEXT PRIMARY KEY NOT NULL,
+    card_preset_id      TEXT,
+    card_alias          TEXT NOT NULL DEFAULT '',
+    card_label          TEXT NOT NULL DEFAULT '',
+    card_last4          TEXT,
+    profile_id          TEXT,
+    task_id             TEXT,
+    receipt_id          TEXT,
+    merchant_origin     TEXT NOT NULL,
+    amount_cents        INTEGER,
+    currency            TEXT,
+    billing_country     TEXT,
+    billing_region      TEXT,
+    egress_country      TEXT,
+    egress_region       TEXT,
+    outcome             TEXT NOT NULL,
+    decline_code        TEXT,
+    three_ds_status     TEXT NOT NULL DEFAULT 'none',
+    fill_to_submit_ms   INTEGER,
+    submitted_by_human  INTEGER NOT NULL DEFAULT 0,
+    matrix_score        REAL,
+    matrix_band         TEXT,
+    created_at          TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_card_tx_card_created
+    ON card_transactions(card_preset_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_card_tx_profile_created
+    ON card_transactions(profile_id, created_at DESC);
+"#;
 
 const V17_COGNITIVE_AUTONOMY_COLLABORATION: &str = r#"
 CREATE TABLE IF NOT EXISTS agent_episodic_logs (
@@ -2194,7 +2233,7 @@ mod tests {
     fn v19_drops_retired_cognitive_and_orchestrator_tables_while_preserving_substrate() {
         let secrets = test_secrets();
         let conn = open_in_memory(&secrets).unwrap();
-        assert_eq!(schema_version(&conn).unwrap(), 19);
+        assert_eq!(schema_version(&conn).unwrap(), migrate::latest_version());
 
         for retired in [
             "agent_worker_messages",
@@ -2223,6 +2262,7 @@ mod tests {
             "vault_secrets",
             "autofill_presets",
             "autofill_receipts",
+            "card_transactions",
             "automation_playbooks",
             "automation_schedules",
             "automation_batches",

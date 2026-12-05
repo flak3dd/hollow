@@ -107,6 +107,44 @@ pub const PROBE: &str = r#"
 
   try { out.timezone = str(Intl.DateTimeFormat().resolvedOptions().timeZone); }
   catch (e) { out.timezone = null; }
+  try {
+    if (out.timezone) {
+      const refMs = 1704067200000;
+      const dOff = new Date(refMs).getTimezoneOffset();
+      const parts = new Intl.DateTimeFormat("en-US", {
+        timeZone: out.timezone, hourCycle: "h23",
+        year: "numeric", month: "2-digit", day: "2-digit",
+        hour: "2-digit", minute: "2-digit", second: "2-digit"
+      }).formatToParts(refMs);
+      let y = 0, mo = 0, d = 0, h = 0, mi = 0, s = 0;
+      for (const p of parts) {
+        if (p.type === "year") y = +p.value;
+        else if (p.type === "month") mo = +p.value;
+        else if (p.type === "day") d = +p.value;
+        else if (p.type === "hour") h = (+p.value) % 24;
+        else if (p.type === "minute") mi = +p.value;
+        else if (p.type === "second") s = +p.value;
+      }
+      const intlOff = Math.round((refMs - Date.UTC(y, mo - 1, d, h, mi, s)) / 60000);
+      out.tz_offset_matches_intl = bool(dOff === intlOff);
+    } else {
+      out.tz_offset_matches_intl = null;
+    }
+  } catch (e) { out.tz_offset_matches_intl = null; }
+  try { out.intl_locale = str(Intl.DateTimeFormat().resolvedOptions().locale); }
+  catch (e) { out.intl_locale = null; }
+  try { out.is_secure_context = typeof window.isSecureContext === "boolean" ? bool(window.isSecureContext) : null; }
+  catch (e) { out.is_secure_context = null; }
+  try {
+    out.pointer_coarse = typeof window.matchMedia === "function"
+      ? bool(window.matchMedia("(pointer: coarse)").matches)
+      : null;
+  } catch (e) { out.pointer_coarse = null; }
+  try {
+    out.hover_none = typeof window.matchMedia === "function"
+      ? bool(window.matchMedia("(hover: none)").matches)
+      : null;
+  } catch (e) { out.hover_none = null; }
 
   // Enumerating own property names of the window is the cheapest way to find
   // injected globals. getOwnPropertyNames rather than a hard-coded list of the
@@ -230,7 +268,9 @@ pub const PROBE: &str = r#"
   try { out.device_pixel_ratio = num(window.devicePixelRatio); }
   catch (e) { out.device_pixel_ratio = null; }
   try {
-    out.visual_viewport_width = window.visualViewport ? int(window.visualViewport.width) : null;
+    out.visual_viewport_width = window.visualViewport
+      ? int(Math.round(window.visualViewport.width * (window.visualViewport.scale || 1)))
+      : null;
   } catch (e) { out.visual_viewport_width = null; }
   try {
     out.screen_is_extended = typeof screen.isExtended === "boolean" ? bool(screen.isExtended) : null;

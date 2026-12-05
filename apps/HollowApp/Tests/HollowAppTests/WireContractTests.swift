@@ -673,12 +673,12 @@ struct WireContractTests {
         #expect(mcpBinary?.lastPathComponent == "hollow-mcp")
     }
 
-    @Test("MCP tool catalogue lists all 70 server tools")
+    @Test("MCP tool catalogue lists all 76 operator server tools")
     @MainActor
     func mcpToolsCatalogueParity() {
         let names = Set(AgentsView.mcpTools.map(\.0))
-        #expect(AgentsView.mcpTools.count == 70)
-        #expect(names.count == 70)
+        #expect(AgentsView.mcpTools.count == 76)
+        #expect(names.count == 76)
         for expected in [
             "list_profiles", "get_profile", "create_profile", "update_profile", "delete_profile",
             "launch_profile", "stop_profile", "list_running", "fingerprint_profile",
@@ -1714,7 +1714,7 @@ struct WireContractTests {
         let stageAction = try decoder.decode(AgentAction.self, from: Data(stageStepJSON.utf8))
         #expect(stageAction.fields?.first?.reference == "e4")
         #expect(stageAction.targetSummary == "1 field diff(s)")
-        #expect(AgentsView.mcpTools.count == 70)
+        #expect(AgentsView.mcpTools.count == 76)
 
         let cloudStatusJSON = """
         {

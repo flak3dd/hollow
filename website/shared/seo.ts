@@ -49,7 +49,7 @@ export const INDEXABLE_PATHS = ["/", "/terms", "/privacy", MAC_PATH] as const;
 
 const HOME_TITLE = "Hollow — Isolated Browser Profiles for macOS";
 const HOME_DESCRIPTION =
-  "Run separate browser profiles on your Mac with Chrome 146 presets, proxies, cookies, AI agents, and 70 MCP tools.";
+  "Run separate browser profiles on your Mac with Chrome 146 presets, a 53-check coherence audit, proxies, cookies, a four-tier AI harness, and 76 MCP tools.";
 
 export const homepageJsonLd = {
   "@context": "https://schema.org",
@@ -86,12 +86,12 @@ export const homepageJsonLd = {
 
 const HOME_FALLBACK = `<main class="fallback">
         <a href="#inside">Hollow</a>
-        <h1>Undetectable Autonomous AI Browser</h1>
+        <h1>Separate browser profiles you can actually verify.</h1>
         <p>
           Hollow gives your Mac separate browser profiles—each with its own
           Chrome 146 device preset, optional Hollow Engine build, proxy, and
-          encrypted cookies—plus a built-in AI assistant and 70 MCP tools.
-          Windows is coming later.
+          encrypted cookies—plus a four-tier AI harness and 76 MCP tools.
+          A 7-day trial needs no card. Windows is coming later.
         </p>
         <nav>
           <a href="#inside">Inside Hollow</a> ·
@@ -130,10 +130,11 @@ const HOME_FALLBACK = `<main class="fallback">
             alt="Hollow macOS Profile Agent running live"
           />
           <p>
-            Run multi-step tasks inside any profile using local models (Ollama,
-            vLLM, LM Studio) or cloud APIs (OpenRouter, OpenAI), connect Claude
-            Desktop, Cursor, or Codex with 70 MCP tools (hollow-mcp), or script
-            everything over the local API (127.0.0.1:8787).
+            Run multi-step tasks inside any profile. Hollow tries a recorded
+            playbook, then Grok, then Claude, Codex, or OpenCode, then your own
+            model (Ollama, vLLM, LM Studio, OpenRouter, or OpenAI). Connect
+            Claude Desktop, Cursor, or Codex with 76 MCP tools (hollow-mcp), or
+            script everything over the local API (127.0.0.1:8787).
           </p>
         </section>
         <section id="availability">
@@ -253,7 +254,7 @@ const NOTFOUND_FALLBACK = `<main class="fallback">
 
 const MAC_TITLE = "Anti-detect browser for Mac | Hollow";
 const MAC_DESCRIPTION =
-  "Hollow is a Mac anti-detect browser for Apple silicon (macOS 14+): unlimited separate profiles on your disk, device and proxy controls, a built-in AI assistant, and 70 MCP tools, for US$9.99 a month.";
+  "Hollow is a Mac anti-detect browser for Apple silicon (macOS 14+): unlimited separate profiles on your disk, a 53-check coherence audit, a four-tier AI harness, and 76 MCP tools. 7-day trial, then US$9.99 a month.";
 
 const MAC_FALLBACK = `<main class="fallback">
         <p><a href="/">Hollow</a></p>
@@ -261,8 +262,8 @@ const MAC_FALLBACK = `<main class="fallback">
         <p>
           Hollow is an anti-detect browser made for Apple silicon Macs:
           unlimited separate profiles with device and proxy controls, an
-          optional Hollow Engine build, a built-in AI assistant, and 70 MCP
-          tools, for US$9.99 a month.
+          optional Hollow Engine build, a four-tier AI harness, and 76 MCP
+          tools. Start a 7-day trial with no card, then US$9.99 a month.
         </p>
         <p><a href="/downloads/Hollow-macOS.dmg">Download for macOS</a></p>
         <p><a href="/">Back to Hollow</a></p>
@@ -273,7 +274,7 @@ const HOME_SEO: RouteSeo = {
   kind: "home",
   title: HOME_TITLE,
   description: HOME_DESCRIPTION,
-  h1: "Undetectable Autonomous AI Browser",
+  h1: "Separate browser profiles you can actually verify.",
   canonical: `${SITE_ORIGIN}/`,
   indexable: true,
   jsonLd: homepageJsonLd,
@@ -788,12 +789,12 @@ function macJsonLd() {
           "Isolated browser profiles",
           "48 Chrome 146 hardware blueprints and 30 crowd presets",
           "Opt-in Hollow Engine Chromium 146 native startup fingerprinting",
-          "27-check fingerprint inspector",
+          "53-check coherence audit",
           "4-pillar, 10-gate coherence audit with 1-click auto-fix",
           "Cookie Studio",
           "Proxy route locks and geo identities",
-          "Adaptive Profile Agent with Stall & Cycle recovery",
-          "70 native stdio MCP tools",
+          "Four-tier agent harness: playbook, Grok, external ACP, bring-your-own model",
+          "76 native stdio MCP tools",
           "Loopback API at 127.0.0.1:8787",
         ],
       },

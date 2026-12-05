@@ -738,3 +738,152 @@ async fn grok_xai_oauth_status_workspace_sync_and_config_toml_isolation() {
     let sb = render_seatbelt_profile(&env.root, profile.id, None);
     assert!(sb.contains("/grok-auth\""));
 }
+
+#[tokio::test]
+async fn workspace_skills_grok_md_memory_and_json_schema_validator_work() {
+    use super::engine::{
+        prepare_profile_workspace, read_profile_agent_notes, write_profile_agent_notes,
+    };
+    use super::types::validate_json_against_schema;
+
+    let env = build_test_env("memory-schema");
+    let profile = env
+        .service
+        .create_profile("Memory & Schema Profile".into())
+        .await
+        .unwrap();
+
+    // 1. Workspace seeds default GROK.md + browser skills.
+    let ws = prepare_profile_workspace(&env.root, profile.id).unwrap();
+    assert!(ws.skills_dir.join("hollow-browser-perception.md").is_file());
+    assert!(ws
+        .skills_dir
+        .join("hollow-checkout-guardrails.md")
+        .is_file());
+
+    let default_notes = read_profile_agent_notes(&env.root, profile.id);
+    assert!(default_notes.contains("GROK.md"));
+
+    // 2. Writing custom GROK.md persists and injects into `expand_mentions`.
+    write_profile_agent_notes(
+        &env.root,
+        profile.id,
+        "# Learned Quirks\n- Always click 'View Invoices' tab before scraping table.",
+    )
+    .unwrap();
+    let updated = read_profile_agent_notes(&env.root, profile.id);
+    assert!(updated.contains("View Invoices"));
+    assert_ne!(
+        updated.trim(),
+        super::engine::DEFAULT_PROFILE_GROK_MD.trim()
+    );
+
+    let expanded = expand_mentions(
+        &env.service,
+        &env.launcher,
+        profile.id,
+        "Fetch latest invoice",
+        None,
+        Some("@e14 (button 'View Invoices')"),
+        None,
+    )
+    .await;
+    assert!(expanded.contains("View Invoices"));
+
+    // 3. JSON Schema validator enforces required properties, types, and enums.
+    let schema = json!({
+        "type": "object",
+        "required": ["order_id", "amount", "currency"],
+        "properties": {
+            "order_id": { "type": "string" },
+            "amount": { "type": "number" },
+            "currency": { "type": "string", "enum": ["USD", "AUD"] }
+        }
+    });
+
+    assert!(validate_json_against_schema(
+        &json!({"order_id": "ORD-101", "amount": 42.5, "currency": "AUD"}),
+        &schema
+    )
+    .is_ok());
+
+    let missing_err =
+        validate_json_against_schema(&json!({"order_id": "ORD-101", "amount": 42.5}), &schema)
+            .unwrap_err();
+    assert!(missing_err.contains("currency"));
+
+    let enum_err = validate_json_against_schema(
+        &json!({"order_id": "ORD-101", "amount": 42.5, "currency": "EUR"}),
+        &schema,
+    )
+    .unwrap_err();
+    assert!(enum_err.contains("enum"));
+}
+
+/// The 1-turn schema repair path must emit a directive that names the violation and
+/// the schema, and must drop any stale structured result so the repair turn is
+/// re-parsed from scratch.
+#[test]
+fn repair_directive_names_violation_and_clears_stale_structured_result() {
+    let schema = json!({
+        "type": "object",
+        "required": ["order_id"],
+        "properties": { "order_id": { "type": "string" } }
+    });
+    let bad = super::driver::HarnessOutcome {
+        final_text: "I could not find the order.".into(),
+        structured_result: Some(json!({"amount": 42.5})),
+        tier_used: super::driver::HarnessKind::Tier3MinimalBuiltin,
+        prompt_tokens: 11,
+        completion_tokens: 7,
+    };
+
+    let directive = bad.with_repair_directive(&schema, "missing required property `order_id`");
+
+    // Stale structured result must not survive into the repair turn.
+    assert!(directive.structured_result.is_none());
+
+    // The directive must carry the concrete violation and the schema itself.
+    assert!(directive
+        .final_text
+        .contains("missing required property `order_id`"));
+    assert!(directive.final_text.contains("order_id"));
+    assert!(directive.final_text.contains("output_schema"));
+
+    // Usage accounting is carried over so the repair turn's cost is additive.
+    assert_eq!(directive.prompt_tokens, 11);
+    assert_eq!(directive.completion_tokens, 7);
+    assert_eq!(directive.tier_used, bad.tier_used);
+}
+
+#[test]
+fn acp_403_permission_denied_classifies_as_resumable_human_handoff_without_raw_json() {
+    use super::grok_acp::classify_acp_prompt_error;
+
+    let err = json!({
+        "code": -32603,
+        "data": {
+            "http_status": 403,
+            "message": "API error (status 403 Forbidden): permission-denied: I'm sorry, I can't help with that request.",
+            "promptUsage": {
+                "apiDurationMs": 157858,
+                "inputTokens": 1204664,
+                "numTurns": 27,
+                "outputTokens": 9086,
+                "totalTokens": 1213750
+            }
+        },
+        "message": "Internal error"
+    });
+
+    match classify_acp_prompt_error(&err, 27) {
+        HarnessError::HumanHandoffRequired { kind, reason } => {
+            assert_eq!(kind, "verification_or_policy_gate");
+            assert!(reason.contains("27 turn(s)"));
+            assert!(reason.contains("Resume"));
+            assert!(!reason.contains("costUsdTicks"));
+            assert!(!reason.contains("-32603"));
+        }
+        other => panic!("expected HumanHandoffRequired, got {other:?}"),
+    }
+}

@@ -48,7 +48,7 @@ const DOWNLOADS = {
     filename: "Hollow-macOS.dmg",
     label: "Download for macOS",
     subtitle:
-      "For Macs with Apple silicon (M1 or later). After installing, sign in with your billing email and the Access Key from your receipt.",
+      "For Macs with Apple silicon (M1 or later). Open the app for a 7-day trial with no card, or sign in with your billing email and Access Key.",
     packageLabel: "Hollow.app (.dmg), Apple silicon",
   },
   Windows: {
@@ -175,7 +175,7 @@ const profileSettingScreens = [
       "Pre-Launch Health Check",
       "1-Click Auto-fix",
       "Keep Login Cookies",
-      "27 Live Browser Checks",
+      "53 Coherence Checks",
     ],
   },
   {
@@ -337,7 +337,7 @@ const automationScreens = [
     name: "Checkout Autofill",
     title: "Fill addresses and cards with your approval—never auto-buy.",
     description:
-      "Watch an agent apply a discount code, fill in a saved shipping address and card (seeing only the card nickname and last four digits) after you approve on your Mac or with Face ID on your iPhone, and then stop so you click Pay yourself.",
+      "Watch an agent apply a discount code, fill in a saved shipping address and card (seeing only the card nickname and last four digits) after you approve on your Mac, and then stop so you click Pay yourself.",
     video: "/manus-storage/hollow-agent-demo.mp4",
     captions: "/captions/hollow-agent-demo.en.vtt",
     poster: "/manus-storage/hollow-agent-demo-poster.webp",
@@ -348,7 +348,7 @@ const automationScreens = [
       "Saved Cards & Addresses",
       "Approve Every Fill",
       "Stops Before Paying",
-      "iPhone Face ID",
+      "Card Cooldown Gates",
     ],
   },
   {
@@ -441,13 +441,13 @@ const automationSpotlights = [
     n: "02",
     icon: Activity,
     eyebrow: "02 · LOCAL & CLOUD AI MODELS",
-    title: "Use your own local or cloud AI models",
-    text: "Connect free local models through Ollama, LM Studio, or vLLM alongside OpenRouter and OpenAI. Switch models anytime, test the connection in one click, and set token or dollar limits before starting a task.",
+    title: "A four-tier harness, then your own model",
+    text: "Hollow tries a recorded playbook first, then Grok over the Agent Client Protocol, then Claude, Codex, or OpenCode, then a model you choose. Connect Ollama, LM Studio, or vLLM on your Mac, or OpenRouter and OpenAI. Test the connection in one click and set a spend limit before a task. If a reply does not match the expected result, Hollow asks once to repair it, then stops.",
     chips: [
-      "Ollama · LM Studio · vLLM",
-      "OpenRouter · OpenAI",
-      "1-Click Connection Test",
-      "Per-Task Spend Caps",
+      "Playbook · Grok · ACP",
+      "Claude · Codex · OpenCode",
+      "Ollama · OpenRouter · OpenAI",
+      "One Repair Turn · Spend Caps",
     ],
     chromeLabel: "HOLLOW · AI MODELS & SPEND LIMITS",
     image: "/manus-storage/screen-model-hub.webp",
@@ -464,7 +464,7 @@ const automationSpotlights = [
     icon: CreditCard,
     eyebrow: "03 · ENCRYPTED AUTOFILL WALLET",
     title: "Saved cards and addresses, filled only when you say yes",
-    text: "Keep payment cards and address presets encrypted on your Mac with XChaCha20-Poly1305. AI agents only ever see a card's nickname and last four digits, every fill asks for your approval (with optional spend limits), and Hollow stops before submitting payment so you stay in charge.",
+    text: "Keep payment cards and address presets encrypted on your Mac with XChaCha20-Poly1305. AI agents only ever see a card's nickname and last four digits. Every fill asks for your approval. Hollow also refuses a fill when the card is on cooldown, the charge pattern is too fast, or the billing country does not match the profile, and it never presses Pay.",
     chips: [
       "Cards Show Last 4 Only",
       "Saved Address Presets",
@@ -477,7 +477,7 @@ const automationSpotlights = [
     height: 1760,
     alt: "Hollow on macOS showing the encrypted Autofill Wallet with per-fill card approval and saved addresses",
     caption:
-      "Approve every card or address fill on your Mac or iPhone—Hollow fills the fields and leaves the final Pay button to you.",
+      "Approve every card or address fill on your Mac. Hollow fills the fields and leaves the final Pay button to you.",
     reversed: false,
   },
 ];
@@ -492,13 +492,13 @@ const automationLayers = [
   {
     n: "02",
     icon: Activity,
-    title: "Local & Cloud AI Models",
-    text: "Use Ollama, LM Studio, or vLLM on your Mac, or connect OpenRouter and OpenAI with encrypted API keys and per-task spend limits.",
+    title: "Four-tier agent harness",
+    text: "Replay a saved playbook with no model call, then Grok, then Claude, Codex, or OpenCode over ACP, then your own OpenAI-compatible model. One repair turn, then Hollow stops.",
   },
   {
     n: "03",
     icon: Workflow,
-    title: "70 Native MCP Tools",
+    title: "76 Native MCP Tools",
     text: "Connect Claude Desktop, Cursor, or Codex in one click to manage profiles, proxies, cookies, health checks, and browser tabs.",
   },
   {
@@ -511,7 +511,7 @@ const automationLayers = [
     n: "05",
     icon: Layers3,
     title: "Saved Workflows & Batch Runs",
-    text: "Record browser steps once to replay later, review suggested selector fixes before keeping them, and run tasks across several profiles at once.",
+    text: "Record browser steps once to replay later. Split one job across profiles, substitute a shard value per profile, get a webhook when the task finishes, and collect files in that profile's download folder with a checksum.",
   },
   {
     n: "06",
@@ -645,8 +645,8 @@ const capabilityGroups = [
       },
       {
         icon: TerminalSquare,
-        title: "70 MCP tools & Batches.",
-        text: "Connect Claude Desktop, Cursor, or Codex over MCP, run batch jobs across profiles, or call the local API.",
+        title: "76 MCP tools & Batches.",
+        text: "Connect Claude Desktop, Cursor, or Codex over MCP. Split one job across profiles with a shard value, a completion webhook, and checksummed downloads, or call the local API.",
       },
     ],
   },
@@ -663,15 +663,19 @@ const faqs = [
   },
   {
     q: "Which AI models can I use?",
-    a: "Any OpenAI-compatible model works. You can run free local models on your Mac with Ollama, LM Studio, or vLLM, or connect cloud APIs like OpenRouter and OpenAI with encrypted keys and optional spend limits.",
+    a: "Hollow runs a four-tier harness: a recorded playbook, then Grok, then Claude, Codex, or OpenCode over the Agent Client Protocol, then any OpenAI-compatible model. Local options are Ollama, LM Studio, and vLLM. Cloud options are OpenRouter and OpenAI, with encrypted keys and optional spend limits.",
   },
   {
     q: "How do billing, Access Keys, and cancellation work?",
-    a: "Subscriptions are US$9.99 a month through Stripe Checkout (plus any local tax calculated at checkout). You get your Access Key right after payment, and you can view invoices or cancel anytime in the Stripe Billing Portal.",
+    a: "Start with a 7-day trial, no card required. After that, Hollow is US$9.99 a month through Stripe Checkout (plus any local tax calculated at checkout), with unlimited profiles. You get your Access Key right after payment, and you can view invoices or cancel anytime in the Stripe Billing Portal.",
   },
   {
     q: "Can I import cookies or move profiles to another Mac?",
     a: "Yes. You can import Netscape or JSON cookie files into open or closed profiles, and export any closed profile as a backup file to move it to another Mac.",
+  },
+  {
+    q: "Does Hollow promise I will not be detected?",
+    a: "No. Hollow keeps profiles separate and shows a 53-check coherence audit so you can see mismatches before you open a site. It does not guarantee anonymity, and it does not promise that another website will fail to link accounts. The Mac page states that limit in full.",
   },
   {
     q: "Are the screenshots on this site from the real app?",
@@ -1766,7 +1770,7 @@ function UnifiedAutomationStudio({
                 </span>
                 <h3>Connect Claude Desktop, Cursor, or Codex in seconds.</h3>
                 <p>
-                  Add <code>hollow-mcp</code> to your MCP client for 70 built-in
+                  Add <code>hollow-mcp</code> to your MCP client for 76 built-in
                   tools, or call <code>http://127.0.0.1:8787</code> directly
                   with per-profile API tokens (<code>hlw_tok_…</code>).
                 </p>
@@ -2013,6 +2017,10 @@ function Availability() {
             <strong>US$9.99 / month</strong>
           </div>
           <div className="purchase-line">
+            <span>Trial</span>
+            <strong>7 days, no card</strong>
+          </div>
+          <div className="purchase-line">
             <span>App sign-in</span>
             <strong>Email + Access key</strong>
           </div>
@@ -2114,14 +2122,14 @@ function Home() {
                 MAC
               </span>
               <h1>
-                Undetectable Autonomous <br />
-                <span>AI Browser</span>
+                Separate browser profiles <br />
+                <span>you can actually verify.</span>
               </h1>
               <p>
-                Run separate browser profiles on your Mac—each with its own
-                device settings, proxy, and cookies. Check your setup before you
-                open a site, and let AI assistants work inside the same profiles
-                when you want a hand.
+                Each profile gets its own device fingerprint, proxy, cookies,
+                and browser window, on your Mac. Run a 53-check coherence audit
+                before you open a site, fix drift in one click, and hand the
+                profile to an agent when you want to.
               </p>
               <div className="hero-actions">
                 <a
@@ -2136,8 +2144,8 @@ function Home() {
                 </a>
               </div>
               <div className="hero-note">
-                <span className="status-dot" /> Apple silicon (M1+) · Access key
-                required after install <span className="note-separator" />{" "}
+                <span className="status-dot" /> Apple silicon (M1+) · 7-day
+                trial, no card <span className="note-separator" />{" "}
                 <a
                   href="#open-unsigned"
                   onClick={() => {
@@ -2161,7 +2169,7 @@ function Home() {
               AI AUTOMATION
             </span>
             <span className="signal-right">
-              48 BLUEPRINTS <i /> HOLLOW ENGINE <i /> PROFILE AGENTS <i /> 70
+              48 BLUEPRINTS <i /> HOLLOW ENGINE <i /> PROFILE AGENTS <i /> 76
               MCP TOOLS
             </span>
           </div>
@@ -2190,8 +2198,12 @@ function Home() {
                 guarantee anonymity or bypass detection on other websites, so
                 always test your setup first.
               </p>
-              <a href="#questions" className="text-link bright">
-                Read FAQ <ArrowUpRight size={16} />
+              <a
+                href="/antidetect-browser-for-mac#limits"
+                className="text-link bright"
+              >
+                Why Hollow does not promise undetectable{" "}
+                <ArrowUpRight size={16} />
               </a>
             </div>
           </section>

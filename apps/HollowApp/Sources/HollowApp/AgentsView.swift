@@ -724,7 +724,7 @@ struct AgentsView: View {
         "'\(value.replacingOccurrences(of: "'", with: "'\\''"))'"
     }
 
-    // MARK: - 70-Tool Operator MCP Catalog (Verified by WireContractTests)
+    // MARK: - 76-Tool Operator MCP Catalog (Verified by WireContractTests)
 
     static let mcpTools: [(String, String)] = [
         ("list_profiles", "List all browser profiles"),
@@ -797,6 +797,12 @@ struct AgentsView: View {
         ("profile_purge_waf_cookies", "Purge stale WAF clearance cookies selectively"),
         ("inspect_cookies", "Grade a cookie jar (A–D) before import"),
         ("set_profile_lifecycle", "Update profile lifecycle state or cooldown"),
+        ("session_downloads", "List a session's downloads with sizes and SHA-256"),
+        ("compile_task_playbook", "Compile a finished task's trace into a zero-token playbook"),
+        ("profile_agent_notes", "Read or update a profile's persistent agent notes"),
+        ("list_card_transactions", "List metadata-only card attempt records (G8–G10)"),
+        ("record_card_transaction", "Record a card checkout outcome and update velocity gates"),
+        ("reset_card_cooldown", "Clear a card preset's attempt-velocity cooldown"),
     ]
 }
 

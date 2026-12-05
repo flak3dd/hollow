@@ -99,6 +99,25 @@ extension AppModel {
         }
     }
 
+    /// Compiles a completed task's recorded browser trace into a 0-token Playbook (`POST /tasks/{id}/compile-playbook`),
+    /// falling back to `savePlaybookFromPrompt` when the task only exists in archived history.
+    func compileTaskToPlaybook(taskId: String, name: String, fallbackPrompt: String) async {
+        guard let api = server.api else {
+            banner = Banner(level: .failure, text: "hollow-api is not connected — start the server from the Server tab.")
+            return
+        }
+        do {
+            let compiled = try await api.compileTaskPlaybook(taskId: taskId, name: name)
+            if let playbooks = try? await api.listPlaybooks() {
+                updateSavedPlaybooks(playbooks)
+            }
+            let stepCount = compiled.steps?.count ?? 0
+            banner = Banner(level: .success, text: "Compiled trace playbook “\(compiled.name)” (\(stepCount) step(s)).")
+        } catch {
+            await savePlaybookFromPrompt(name: name, prompt: fallbackPrompt)
+        }
+    }
+
     func scheduleAgentTask(
         name: String,
         profileId: String,

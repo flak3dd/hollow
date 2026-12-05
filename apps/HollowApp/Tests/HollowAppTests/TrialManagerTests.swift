@@ -26,7 +26,7 @@ private final class StubTrialURLProtocol: URLProtocol, @unchecked Sendable {
     override func stopLoading() {}
 }
 
-@Suite("2-day free trial policy, persistence, and AppModel enforcement", .serialized)
+@Suite("7-day free trial policy, persistence, and AppModel enforcement", .serialized)
 struct TrialManagerTests {
     @Test("TrialPolicy evaluates active, expired, rolled-back clock, and tampered future start")
     func trialPolicyStateAndMerge() {
@@ -38,7 +38,7 @@ struct TrialManagerTests {
         #expect(activeState.isActive)
         #expect(activeState == .active(expiresAt: t0.addingTimeInterval(TrialPolicy.duration)))
 
-        // Elapsed beyond 2 days expires the trial.
+        // Elapsed beyond the trial window (7 days) expires the trial.
         #expect(TrialPolicy.state(record: fresh, now: t0.addingTimeInterval(TrialPolicy.duration + 1)) == .expired)
 
         // Rolling the system clock backward does not buy extra time once lastSeenAt passed expiry.
@@ -133,7 +133,7 @@ struct TrialManagerTests {
               "startedAt": "\(fmt.string(from: earlierStart))",
               "expiresAt": "\(fmt.string(from: earlierStart.addingTimeInterval(TrialPolicy.duration)))",
               "serverTime": "\(fmt.string(from: currentClock))",
-              "trialDays": 2,
+              "trialDays": 7,
               "active": true
             }
             """
@@ -144,7 +144,7 @@ struct TrialManagerTests {
         #expect(model.trialRecord?.startedAt == earlierStart)
         #expect(model.canUseApp)
 
-        // 3. Advance clock past 2-day window -> enforceTrial marks expired and gates workspace.
+        // 3. Advance clock past the trial window -> enforceTrial marks expired and gates workspace.
         currentClock = earlierStart.addingTimeInterval(TrialPolicy.duration + 120)
         await model.enforceTrial()
         #expect(model.trialState == .expired)

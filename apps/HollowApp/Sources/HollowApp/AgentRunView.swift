@@ -367,6 +367,15 @@ struct AgentRunView: View {
                             .scaledToFit()
                             .frame(maxHeight: 96)
                             .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    } else if let dataUrl = step.screenshotDataUrl,
+                              let commaIdx = dataUrl.firstIndex(of: ","),
+                              let rawData = Data(base64Encoded: String(dataUrl[dataUrl.index(after: commaIdx)...])),
+                              let img = NSImage(data: rawData) {
+                        Image(nsImage: img)
+                            .resizable()
+                            .scaledToFit()
+                            .frame(maxHeight: 96)
+                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                     }
                 }
                 .padding(.vertical, 4)
@@ -420,7 +429,11 @@ struct AgentRunView: View {
                         let name = recipeName.trimmingCharacters(in: .whitespacesAndNewlines)
                         guard !name.isEmpty else { return }
                         Task {
-                            await model.savePlaybookFromPrompt(name: name, prompt: task.task)
+                            await model.compileTaskToPlaybook(
+                                taskId: task.id,
+                                name: name,
+                                fallbackPrompt: task.task
+                            )
                             showingSaveRecipe = false
                         }
                     }

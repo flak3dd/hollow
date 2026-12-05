@@ -60,6 +60,10 @@ pub struct BatchSpec {
     pub stagger_ms: u64,
     #[serde(default)]
     pub closure_tier: ClosureTier,
+    /// Optional sharded work items (e.g. rows of `{ "url": "...", "query": "..." }`)
+    /// dynamically distributed across `profile_ids` with `{{shard.<key>}}` substitution.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shard_inputs: Vec<HashMap<String, String>>,
 }
 
 fn default_true() -> bool {
@@ -94,6 +98,8 @@ pub struct BatchPartitionView {
     pub output: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shard: Option<HashMap<String, String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
@@ -181,7 +187,7 @@ impl BatchCoordinator {
 
         // Validate profiles and preflight unique expected egress IP when requested.
         let mut claimed_ips = HashSet::new();
-        let mut partitions = Vec::with_capacity(spec.profile_ids.len());
+        let mut profile_egress: HashMap<ProfileId, Option<String>> = HashMap::new();
         let batch_id = format!("bat_{}", Uuid::new_v4().simple());
 
         for pid in &spec.profile_ids {
@@ -215,15 +221,37 @@ impl BatchCoordinator {
                     }
                 }
             }
-            partitions.push(BatchPartitionView {
-                profile_id: *pid,
-                partition_idempotency_key: format!("{batch_id}:{pid}"),
-                state: PartitionState::Queued,
-                task_id: None,
-                expected_egress_ip: expected_ip,
-                output: None,
-                error: None,
-            });
+            profile_egress.insert(*pid, expected_ip);
+        }
+
+        let mut partitions = Vec::new();
+        if spec.shard_inputs.is_empty() {
+            for pid in &spec.profile_ids {
+                partitions.push(BatchPartitionView {
+                    profile_id: *pid,
+                    partition_idempotency_key: format!("{batch_id}:{pid}"),
+                    state: PartitionState::Queued,
+                    task_id: None,
+                    expected_egress_ip: profile_egress.get(pid).cloned().flatten(),
+                    output: None,
+                    error: None,
+                    shard: None,
+                });
+            }
+        } else {
+            for (s_idx, shard_row) in spec.shard_inputs.iter().enumerate() {
+                let pid = spec.profile_ids[s_idx % spec.profile_ids.len()];
+                partitions.push(BatchPartitionView {
+                    profile_id: pid,
+                    partition_idempotency_key: format!("{batch_id}:{pid}:shard{s_idx}"),
+                    state: PartitionState::Queued,
+                    task_id: None,
+                    expected_egress_ip: profile_egress.get(&pid).cloned().flatten(),
+                    output: None,
+                    error: None,
+                    shard: Some(shard_row.clone()),
+                });
+            }
         }
 
         if let BatchWorkload::Playbook {
@@ -339,6 +367,54 @@ impl BatchCoordinator {
         Ok(self.live.lock().await.get(id).map(|h| h.events.subscribe()))
     }
 
+    /// Exports a batch's partition results as JSONL (`application/x-ndjson`) or CSV (`text/csv`).
+    pub async fn export(&self, id: &str, format: &str) -> Result<(String, String), ApiError> {
+        let view = self.get(id).await?;
+        if format.trim().eq_ignore_ascii_case("csv") {
+            let mut csv =
+                String::from("batch_id,partition_index,profile_id,state,task_id,output,error\n");
+            for (idx, p) in view.partitions.iter().enumerate() {
+                let out_str = p
+                    .output
+                    .as_ref()
+                    .map(|v| match v {
+                        serde_json::Value::String(s) => s.clone(),
+                        other => other.to_string(),
+                    })
+                    .unwrap_or_default();
+                let err_str = p.error.clone().unwrap_or_default();
+                csv.push_str(&format!(
+                    "{},{},{},{:?},{},{},{}\n",
+                    csv_cell(&view.id),
+                    idx,
+                    p.profile_id,
+                    p.state,
+                    csv_cell(p.task_id.as_deref().unwrap_or("")),
+                    csv_cell(&out_str),
+                    csv_cell(&err_str),
+                ));
+            }
+            Ok(("text/csv; charset=utf-8".into(), csv))
+        } else {
+            let mut lines = String::new();
+            for (idx, p) in view.partitions.iter().enumerate() {
+                let line = serde_json::json!({
+                    "batch_id": view.id,
+                    "partition_index": idx,
+                    "profile_id": p.profile_id,
+                    "state": p.state,
+                    "task_id": p.task_id,
+                    "shard": p.shard,
+                    "output": p.output,
+                    "error": p.error,
+                });
+                lines.push_str(&line.to_string());
+                lines.push('\n');
+            }
+            Ok(("application/x-ndjson; charset=utf-8".into(), lines))
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     async fn run_batch_loop(
         self: Arc<Self>,
@@ -362,24 +438,56 @@ impl BatchCoordinator {
         });
 
         let sem = Arc::new(Semaphore::new(concurrency));
+        let mut profile_locks: HashMap<ProfileId, Arc<Mutex<()>>> = HashMap::new();
+        for pid in &spec.profile_ids {
+            profile_locks.insert(*pid, Arc::new(Mutex::new(())));
+        }
+        type PartitionItem = (usize, ProfileId, String, Option<HashMap<String, String>>);
+        let partition_plan: Vec<PartitionItem> = {
+            let guard = shared_parts.lock().await;
+            guard
+                .iter()
+                .enumerate()
+                .map(|(i, p)| {
+                    (
+                        i,
+                        p.profile_id,
+                        p.partition_idempotency_key.clone(),
+                        p.shard.clone(),
+                    )
+                })
+                .collect()
+        };
         let mut join_handles = Vec::new();
 
-        for (idx, pid) in spec.profile_ids.iter().copied().enumerate() {
+        for (idx, pid, part_idem, shard_opt) in partition_plan {
             if cancelled.load(Ordering::SeqCst) {
                 break;
             }
             if idx > 0 && spec.stagger_ms > 0 {
-                tokio::time::sleep(Duration::from_millis(spec.stagger_ms.min(5_000))).await;
+                let mut rem = spec.stagger_ms.min(5_000);
+                while rem > 0 && !cancelled.load(Ordering::SeqCst) {
+                    let step = rem.min(50);
+                    tokio::time::sleep(Duration::from_millis(step)).await;
+                    rem -= step;
+                }
+                if cancelled.load(Ordering::SeqCst) {
+                    break;
+                }
             }
 
             let permit = match sem.clone().acquire_owned().await {
                 Ok(p) => p,
                 Err(_) => break,
             };
+            let prof_lock = profile_locks
+                .get(&pid)
+                .cloned()
+                .unwrap_or_else(|| Arc::new(Mutex::new(())));
             let coord = self.clone();
             let b_id = batch_id.clone();
             let wload = spec.workload.clone();
-            let stop_after = spec.stop_browser_on_complete;
+            let stop_after = spec.stop_browser_on_complete && spec.shard_inputs.is_empty();
             let tier = spec.closure_tier;
             let parts_ref = shared_parts.clone();
             let cancel_ref = cancelled.clone();
@@ -388,6 +496,7 @@ impl BatchCoordinator {
 
             join_handles.push(tokio::spawn(async move {
                 let _permit = permit;
+                let _prof_guard = prof_lock.lock().await;
                 if cancel_ref.load(Ordering::SeqCst) {
                     coord
                         .update_partition(&b_id, idx, &parts_ref, |p| {
@@ -413,8 +522,13 @@ impl BatchCoordinator {
                 match wload {
                     BatchWorkload::Playbook {
                         playbook_id,
-                        params,
+                        mut params,
                     } => {
+                        if let Some(ref shard_map) = shard_opt {
+                            for (k, v) in shard_map {
+                                params.insert(k.clone(), v.clone());
+                            }
+                        }
                         let res = execute_playbook(
                             &coord.service,
                             &coord.launcher,
@@ -479,7 +593,11 @@ impl BatchCoordinator {
                         }
                     }
                     BatchWorkload::Task { mut spec } => {
-                        spec.idempotency_key = Some(format!("{b_id}:{pid}"));
+                        if let Some(ref shard_map) = shard_opt {
+                            spec.task = apply_shard_placeholders(&spec.task, shard_map);
+                            spec.url = spec.url.map(|u| apply_shard_placeholders(&u, shard_map));
+                        }
+                        spec.idempotency_key = Some(part_idem);
                         spec.closure_tier = tier;
                         match harness_ref.start(pid, spec).await {
                             Ok(mut view) => {
@@ -519,7 +637,9 @@ impl BatchCoordinator {
                                 coord
                                     .update_partition(&b_id, idx, &parts_ref, |p| {
                                         p.state = final_pstate.clone();
-                                        p.output = view.result.map(serde_json::Value::String);
+                                        p.output = view
+                                            .structured_result
+                                            .or_else(|| view.result.map(serde_json::Value::String));
                                         p.error = view.error.clone();
                                     })
                                     .await;
@@ -548,6 +668,25 @@ impl BatchCoordinator {
 
         for h in join_handles {
             let _ = h.await;
+        }
+
+        if spec.stop_browser_on_complete
+            && !spec.shard_inputs.is_empty()
+            && !cancelled.load(Ordering::SeqCst)
+        {
+            let awaiting_pids: std::collections::HashSet<ProfileId> = {
+                let guard = shared_parts.lock().await;
+                guard
+                    .iter()
+                    .filter(|p| p.state == PartitionState::AwaitingHuman)
+                    .map(|p| p.profile_id)
+                    .collect()
+            };
+            for pid in &spec.profile_ids {
+                if !awaiting_pids.contains(pid) {
+                    let _ = self.launcher.stop(pid).await;
+                }
+            }
         }
 
         // Single-Announcer Map/Reduce closure (`reliable-autonomy` Step 4).
@@ -635,5 +774,21 @@ impl BatchCoordinator {
             created_at: row.created_at,
             updated_at: row.updated_at,
         }
+    }
+}
+
+fn apply_shard_placeholders(template: &str, shard: &HashMap<String, String>) -> String {
+    let mut out = template.to_string();
+    for (k, v) in shard {
+        out = out.replace(&format!("{{{{shard.{k}}}}}"), v);
+    }
+    out
+}
+
+fn csv_cell(raw: &str) -> String {
+    if raw.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", raw.replace('"', "\"\""))
+    } else {
+        raw.to_string()
     }
 }

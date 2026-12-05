@@ -58,8 +58,9 @@ export default function Mac() {
             Hollow is an anti-detect browser made for Macs with Apple silicon.
             You get unlimited separate profiles—each with its own device
             settings, proxy, and cookies—plus an optional Hollow Engine browser
-            build, a built-in AI assistant, and 70 MCP tools, for US$9.99 a
-            month. If you need a free plan, cloud-synced team profiles, or a
+            build, a four-tier AI harness, and 76 MCP tools. Start a 7-day
+            trial with no card, then US$9.99 a month. If you need a free plan,
+            cloud-synced team profiles, or a
             Windows or Linux app today, compare GoLogin, Octo Browser, Dolphin
             Anty, and Donut in the <a href="#comparison">table below</a>.
           </p>
@@ -168,8 +169,8 @@ export default function Mac() {
               is not ready yet.
             </p>
             <p>
-              The installer is signed with an Apple Developer ID certificate. To
-              get started:
+              The current download is ad-hoc signed, so macOS may block the
+              first open. To get started:
             </p>
             <ol>
               <li>
@@ -177,11 +178,13 @@ export default function Mac() {
                 <code>Hollow.app</code> into Applications.
               </li>
               <li>
-                Open <code>Hollow.app</code>.
+                Control-click <code>Hollow.app</code> and choose Open. If macOS
+                still blocks it, go to System Settings → Privacy &amp; Security
+                and click Open Anyway.
               </li>
               <li>
-                Sign in with your billing email and the Access Key you receive
-                after Stripe Checkout.
+                Start the 7-day trial with no card, or sign in with your billing
+                email and the Access Key you receive after Stripe Checkout.
               </li>
             </ol>
             <p>
@@ -249,7 +252,7 @@ export default function Mac() {
               </li>
             </ul>
             <p>
-              A 27-point live inspector checks a running profile for mismatched
+              A 53-check coherence audit checks a running profile for mismatched
               settings; it does not certify stealth. Pre-launch health checks
               look across your proxy, browser headers, hardware settings, and
               cookies, warn if two profiles share the same IP, and let you clear
@@ -295,7 +298,7 @@ export default function Mac() {
 
           <section id="agents" className="legal-section">
             <h2>
-              Built-in AI assistant &amp; 70 MCP tools, on the same profiles
+              Four-tier AI harness &amp; 76 MCP tools, on the same profiles
             </h2>
             <p>
               What makes Hollow practical is simple: an AI task and your own
@@ -303,22 +306,25 @@ export default function Mac() {
               and browser settings on your Mac.
             </p>
             <p>
-              The built-in Profile Agent carries out multi-step tasks inside a
-              profile while streaming each step live. It reads a text snapshot
-              of the page rather than sending screenshots to the AI model
-              (screenshots stay local for you to review). You can connect free
-              local models through Ollama, vLLM, or LM Studio, or cloud APIs
-              like OpenRouter and OpenAI.
+              The built-in agent carries out multi-step tasks inside a profile
+              while streaming each step live. It tries a recorded playbook
+              first, then Grok over the Agent Client Protocol, then Claude,
+              Codex, or OpenCode, then a model you choose: Ollama, vLLM, LM
+              Studio, OpenRouter, or OpenAI. It reads a text snapshot of the
+              page rather than sending screenshots to the model (screenshots
+              stay local for you to review). If a reply does not match the
+              expected result, Hollow asks once to repair it, then stops.
             </p>
             <p>
-              Hollow also includes 70 MCP tools (<code>hollow-mcp</code>) for
+              Hollow also includes 76 MCP tools (<code>hollow-mcp</code>) for
               Claude Desktop, Cursor, Codex, or your own scripts, plus a local
               REST API at <code>127.0.0.1:8787</code> with per-profile{" "}
               <code>hlw_tok_</code> tokens and a localhost web panel. You can
               control tabs step by step (click, type, press keys, choose menus,
               scroll, upload files, handle pop-ups, and take screenshots),
-              record steps to replay later, and run batch jobs across several
-              profiles at once.
+              record steps to replay later, and split one job across profiles
+              with a shard value, a completion webhook, and checksummed
+              downloads.
             </p>
             <p>Here is the MCP config for Claude Desktop, Cursor, or Codex:</p>
             <div
@@ -343,13 +349,14 @@ export default function Mac() {
           <section id="pricing" className="legal-section">
             <h2>Pricing</h2>
             <p>
-              Hollow is US$9.99 a month through Stripe Checkout (plus any local
-              tax calculated at checkout), with unlimited profiles and no
-              per-seat fees. There is no free plan on the site. Right after
-              payment, you get your Access Key on the confirmation page and by
-              email—just open <code>Hollow.app</code> and sign in with your
-              billing email and that key. You can view receipts or cancel
-              anytime in the Stripe Billing Portal.
+              Start with a 7-day trial, no card required. Then Hollow is
+              US$9.99 a month through Stripe Checkout (plus any local tax
+              calculated at checkout), with unlimited profiles and no per-seat
+              fees. There is no ongoing free plan. Right after payment, you get
+              your Access Key on the confirmation page and by email—just open{" "}
+              <code>Hollow.app</code> and sign in with your billing email and
+              that key. You can view receipts or cancel anytime in the Stripe
+              Billing Portal.
             </p>
             <p>
               A Windows version is planned for later and is not on sale yet.
@@ -371,7 +378,7 @@ export default function Mac() {
               </li>
               <li>
                 People who want AI tools built into the same browser profiles:
-                an in-app assistant, 70 MCP tools for Claude, Cursor, or Codex,
+                a four-tier harness, 76 MCP tools for Claude, Cursor, or Codex,
                 and a local API at <code>127.0.0.1:8787</code>.
               </li>
               <li>
@@ -412,7 +419,7 @@ export default function Mac() {
             <p>
               Hollow is built to keep profiles separate and make browser
               settings easy to inspect. It does not guarantee anonymity or
-              bypass of third-party detection, and the 27-point inspector spots
+              bypass of third-party detection, and the 53-check audit spots
               mismatches—it does not certify stealth. Always test your own setup
               and proxy before relying on it.
             </p>

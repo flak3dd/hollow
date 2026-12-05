@@ -6,6 +6,7 @@ import {
   type EmailMessageBuilder,
   handleCheckoutStatus,
   handleTrialStart,
+  TRIAL_DAYS,
   TRIAL_MS,
 } from "../worker/billing";
 import { createSqliteD1, tableView } from "./testD1";
@@ -183,7 +184,7 @@ describe("one-off US$19.99 checkout", () => {
       const res = await worker.fetch(checkoutRequest(), env, ctx);
       expect(res.status).toBe(503);
       expect(((await res.json()) as { error: string }).error).toMatch(
-        /2-day free trial/
+        /7-day free trial/
       );
       expect(fetchSpy).not.toHaveBeenCalled();
 
@@ -473,7 +474,7 @@ describe("one-off fulfilment webhook", () => {
   });
 });
 
-describe("2-day trial service", () => {
+describe("7-day trial service", () => {
   const device = "a".repeat(64);
   function trialRequest(deviceId: unknown, method = "POST") {
     return new Request("https://hollowbrowser.com/api/trial/start", {
@@ -491,8 +492,8 @@ describe("2-day trial service", () => {
     ).json()) as Record<string, unknown>;
     expect(first).toMatchObject({
       startedAt: "2026-12-02T00:00:00.000Z",
-      expiresAt: "2026-12-04T00:00:00.000Z",
-      trialDays: 2,
+      expiresAt: new Date(t0 + TRIAL_MS).toISOString(),
+      trialDays: TRIAL_DAYS,
       active: true,
     });
 

@@ -656,6 +656,47 @@ async fn playbooks_quarantine_selector_heals_until_promoted_and_batches_deduplic
     assert_eq!(prom_json["steps"][1]["locator"], "button:Export CSV");
     assert!(prom_json["pending_heals"].as_array().unwrap().is_empty());
 
+    // Promoting with `heal_ids: []` (as web panel & HollowApp send) promotes all pending heals;
+    // when no heals are pending, it returns 400.
+    let empty_no_heals = send(
+        addr,
+        "POST",
+        &format!("/playbooks/{pb_id}/promote-heals"),
+        &auth,
+        Some(&serde_json::json!({ "heal_ids": [] })),
+    )
+    .await;
+    assert_eq!(empty_no_heals.0, 400);
+
+    let proposed2 = send(
+        addr,
+        "POST",
+        &format!("/playbooks/{pb_id}/propose-heal"),
+        &auth,
+        Some(&serde_json::json!({
+            "step_index": 1,
+            "original_locator": "button:Export CSV",
+            "proposed_locator": "button:Export CSV v2",
+            "matched_role": "button",
+            "matched_name": "Export CSV v2",
+            "observed_url": "https://app.example/reports"
+        })),
+    )
+    .await;
+    assert_eq!(proposed2.0, 201, "{}", proposed2.1);
+
+    let promoted_all = send(
+        addr,
+        "POST",
+        &format!("/playbooks/{pb_id}/promote-heals"),
+        &auth,
+        Some(&serde_json::json!({ "heal_ids": [] })),
+    )
+    .await;
+    assert_eq!(promoted_all.0, 200, "{}", promoted_all.1);
+    let prom_all_json: serde_json::Value = serde_json::from_str(&promoted_all.1).unwrap();
+    assert_eq!(prom_all_json["steps"][1]["locator"], "button:Export CSV v2");
+
     // Fleet batch validation: duplicate profile_ids in a batch are rejected with 400.
     let prof: serde_json::Value = serde_json::from_str(
         &send(
