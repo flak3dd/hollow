@@ -30,12 +30,14 @@ export const OPERATOR_MCP_SNIPPET = `{
   }
 }`;
 
-export const OPERATOR_MCP_TITLE = "Operator connection for Claude Desktop, Cursor, or Codex.";
+export const OPERATOR_MCP_TITLE =
+  "Operator connection for Claude Desktop, Cursor, or Codex.";
 
 export const OPERATOR_MCP_BODY =
   "Add hollow-mcp for 70 tools that manage profiles, proxies, cookies, health checks, and tasks. The local API stays at 127.0.0.1:8787 with per-profile tokens (hlw_tok_…).";
 
-export const WORKER_MCP_TITLE = "Inside a run, the agent only sees that profile.";
+export const WORKER_MCP_TITLE =
+  "Inside a run, the agent only sees that profile.";
 
 export const WORKER_MCP_BODY =
   "Grok Build, Claude, Codex, and OpenCode get 12 tools locked to the open profile. They see the page and secret aliases, never the password, and they cannot open another profile or export cookies.";

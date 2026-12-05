@@ -279,12 +279,11 @@ export default function Terms() {
               Chromium browser engines, Chrome extensions, MCP clients, and
               local or cloud AI model providers (such as xAI / Grok Build,
               Ollama, LM Studio, OpenAI, OpenRouter, Claude, Codex, or
-              OpenCode). Those third-party
-              services are governed exclusively by their own terms and privacy
-              policies. Hollow does not operate, resell, or warrant any
-              third-party proxy network, AI provider, or target website, and is
-              not responsible for fees, outages, rate limits, or data handling
-              by third parties you configure.
+              OpenCode). Those third-party services are governed exclusively by
+              their own terms and privacy policies. Hollow does not operate,
+              resell, or warrant any third-party proxy network, AI provider, or
+              target website, and is not responsible for fees, outages, rate
+              limits, or data handling by third parties you configure.
             </p>
           </section>
 

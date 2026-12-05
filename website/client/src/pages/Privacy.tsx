@@ -184,8 +184,8 @@ export default function Privacy() {
                 <strong>Local API &amp; MCP traffic:</strong> Communication
                 between HollowApp, the loopback REST API (<code>127.0.0.1</code>
                 ), and stdio MCP clients (<code>hollow-mcp</code>) never leaves
-                your machine unless you explicitly expose it. A cloud model
-                only receives the prompt and page text when you configure one.
+                your machine unless you explicitly expose it. A cloud model only
+                receives the prompt and page text when you configure one.
               </li>
             </ul>
           </section>
