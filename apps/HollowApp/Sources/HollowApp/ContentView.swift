@@ -13,6 +13,7 @@
 
 import SwiftUI
 import AppKit
+import UniformTypeIdentifiers
 
 enum NavItem: Hashable {
     case overview
@@ -77,6 +78,7 @@ struct ContentView: View {
     @State private var showBatchDeleteConfirm = false
     @State private var showStopAllConfirm = false
     @State private var showActivateSheet = false
+    @State private var showSheetImporter = false
     @State private var createProfileAfterTourDismiss = false
     @Environment(\.colorScheme) private var systemColorScheme
     @AppStorage(HollowPrefs.hasSeenFirstRunTour) private var hasSeenFirstRunTour = false
@@ -163,6 +165,25 @@ struct ContentView: View {
             } else {
                 Text("Permanently removes this profile and its local browser data. This cannot be undone.")
             }
+        }
+        .onChange(of: model.pendingImportSheet) { _, pending in
+            guard pending else { return }
+            model.pendingImportSheet = false
+            showSheetImporter = true
+        }
+        .fileImporter(
+            isPresented: $showSheetImporter,
+            allowedContentTypes: [.commaSeparatedText, .plainText],
+            allowsMultipleSelection: false
+        ) { result in
+            guard case let .success(urls) = result, let url = urls.first else { return }
+            let started = url.startAccessingSecurityScopedResource()
+            defer { if started { url.stopAccessingSecurityScopedResource() } }
+            guard let csv = try? String(contentsOf: url, encoding: .utf8) else {
+                model.banner = Banner(level: .failure, text: "That file was not readable text.")
+                return
+            }
+            Task { await model.importProfileSheet(csv: csv) }
         }
     }
 

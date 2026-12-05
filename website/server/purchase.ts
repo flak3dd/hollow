@@ -77,7 +77,7 @@ export const purchaseRouter = router({
         });
       const user = ctx.user;
       const session = await stripeClient().checkout.sessions.create({
-        mode: "payment",
+        mode: "subscription",
         allowed_payment_method_types: ["card"],
         line_items: [{ price, quantity: 1 }],
         client_reference_id: String(user.id),

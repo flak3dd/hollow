@@ -154,6 +154,7 @@ struct PreferencesView: View {
     @AppStorage(HollowPrefs.confirmQuitWhenLive) private var confirmQuitWhenLive = true
     @AppStorage(HollowPrefs.appearanceMode) private var appearanceModeRaw = AppearanceMode.storedDefault
 
+    @State private var licenseEmailInput: String = ""
     @State private var licenseKeyInput: String = ""
     @State private var storedLicense: StoredLicenseSession? = nil
     @State private var isVerifyingLicense = false
@@ -328,9 +329,12 @@ struct PreferencesView: View {
                 Spacer()
             }
             HStack(spacing: 8) {
-                MonoField(placeholder: "hlw_lic_...", text: $licenseKeyInput)
+                MonoField(placeholder: "billing email", text: $licenseEmailInput)
+                    .frame(maxWidth: 240)
+                    .accessibilityLabel("Billing email")
+                MonoField(placeholder: "HLW-XXXX-XXXX-XXXX-XXXX", text: $licenseKeyInput)
                     .frame(maxWidth: 360)
-                    .accessibilityLabel("License key")
+                    .accessibilityLabel("Access Key")
                 Button {
                     Task { await verifyLicenseKey() }
                 } label: {
@@ -355,7 +359,7 @@ struct PreferencesView: View {
                     .foregroundStyle(Palette.textDim)
                     .fixedSize(horizontal: false, vertical: true)
             } else {
-                Text("Enter a Hollow Pro or Team license key (hlw_lic_...) to bind subscription entitlements on this Mac.")
+                Text("Enter the billing email and Access Key from your receipt (HLW-XXXX-XXXX-XXXX-XXXX).")
                     .font(Typo.small)
                     .foregroundStyle(Palette.textFaint)
                     .fixedSize(horizontal: false, vertical: true)
@@ -405,55 +409,47 @@ struct PreferencesView: View {
 
     @MainActor
     private func verifyLicenseKey() async {
-        let key = licenseKeyInput.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard key.hasPrefix("hlw_lic_"), key.count >= 20 else {
-            licenseStatusMessage = "License keys begin with hlw_lic_ followed by your subscription token."
+        let key = LicenseClient.normalizeAccessKey(licenseKeyInput)
+        guard LicenseClient.isValidAccessKeyFormat(key) else {
+            licenseStatusMessage = "Access Key must match HLW-XXXX-XXXX-XXXX-XXXX."
+            return
+        }
+        let email = LicenseClient.normalizeEmail(licenseEmailInput)
+        guard LicenseClient.isValidEmail(email) else {
+            licenseStatusMessage = "Enter the billing email address you used at Stripe Checkout."
             return
         }
         isVerifyingLicense = true
         defer { isVerifyingLicense = false }
 
-        let endpoint = ProcessInfo.processInfo.environment["HOLLOW_LICENSE_URL"] ?? "https://hollow.dev/api/license/verify"
-        guard let url = URL(string: endpoint) else {
-            licenseStatusMessage = "Invalid HOLLOW_LICENSE_URL."
+        if let model {
+            let ok = await model.signInWithLicense(email: email, accessKey: key)
+            licenseStatusMessage = ok
+                ? "Access Key verified."
+                : (model.licenseError ?? "License check failed.")
             return
         }
-        var req = URLRequest(url: url)
-        req.httpMethod = "POST"
-        req.timeoutInterval = 8
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        let payload = ["licenseKey": key, "appVersion": currentVersionString]
-        req.httpBody = try? JSONSerialization.data(withJSONObject: payload)
 
         do {
-            let (data, response) = try await URLSession.shared.data(for: req)
-            if let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
-               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                let valid = (json["valid"] as? Bool) ?? false
-                let tier = (json["tier"] as? String) ?? "pro"
-                let status = (json["status"] as? String) ?? (valid ? "active" : "invalid")
-                let masked = (json["maskedKey"] as? String) ?? Self.maskKey(key)
-                if valid {
-                    let session = StoredLicenseSession(
-                        maskedKey: masked,
-                        tier: tier,
-                        status: status,
-                        valid: true,
-                        verifiedAt: ISO8601DateFormatter().string(from: Date())
-                    )
-                    storedLicense = session
-                    licenseKeyInput = masked
-                    saveLicenseSession(session)
-                    licenseStatusMessage = "Verified \(tier.uppercased()) license (\(status))."
-                } else {
-                    let reason = (json["reason"] as? String) ?? "unrecognized_or_inactive"
-                    licenseStatusMessage = "License check rejected key (\(reason))."
-                }
+            let response = try await LicenseClient.verify(email: email, accessKey: key)
+            if response.valid {
+                let masked = response.keyPrefix.map { "\($0)…" } ?? Self.maskKey(key)
+                let session = StoredLicenseSession(
+                    maskedKey: masked,
+                    tier: response.plan ?? "hollow-macos",
+                    status: response.status,
+                    valid: true,
+                    verifiedAt: response.verifiedAt ?? ISO8601DateFormatter().string(from: Date())
+                )
+                storedLicense = session
+                licenseKeyInput = masked
+                saveLicenseSession(session)
+                licenseStatusMessage = "Verified Access Key (\(response.status))."
             } else {
-                licenseStatusMessage = "License server returned an unexpected response."
+                licenseStatusMessage = response.message ?? "License check rejected this Access Key."
             }
         } catch {
-            licenseStatusMessage = "Could not reach license server (\(error.localizedDescription))."
+            licenseStatusMessage = error.localizedDescription
         }
     }
 
@@ -461,7 +457,7 @@ struct PreferencesView: View {
     private func checkForUpdates() async {
         isCheckingUpdates = true
         defer { isCheckingUpdates = false }
-        let endpoint = ProcessInfo.processInfo.environment["HOLLOW_RELEASES_URL"] ?? "https://hollow.dev/api/releases/latest"
+        let endpoint = ProcessInfo.processInfo.environment["HOLLOW_RELEASES_URL"] ?? "https://hollowbrowser.com/api/releases/latest"
         guard let url = URL(string: endpoint) else {
             updateStatusMessage = "Invalid HOLLOW_RELEASES_URL."
             return
@@ -487,7 +483,7 @@ struct PreferencesView: View {
     }
 
     private static func maskKey(_ key: String) -> String {
-        guard key.count > 14 else { return "hlw_lic_****" }
+        guard key.count > 14 else { return "HLW-****" }
         return "\(key.prefix(12))…\(key.suffix(4))"
     }
 

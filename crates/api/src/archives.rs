@@ -137,6 +137,117 @@ impl ArchiveInspectView {
 pub struct ArchivePathBody {
     /// Relative to the data root, or an absolute path to an existing regular file.
     pub path: String,
+    /// Passphrase for an encrypted `.hollow` handoff. Omitted for a plain zip.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passphrase: Option<String>,
+}
+
+/// Body for `POST /profiles/{id}/handoff`.
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct HandoffBody {
+    /// At least 8 characters. The other machine needs the same passphrase.
+    pub passphrase: String,
+}
+
+const HANDOFF_MAGIC: &[u8] = b"HOLLOW1";
+const HANDOFF_SALT: usize = 16;
+const HANDOFF_NONCE: usize = 24;
+
+pub fn is_encrypted_handoff(bytes: &[u8]) -> bool {
+    bytes.starts_with(HANDOFF_MAGIC)
+}
+
+/// Wraps a profile zip so a second machine can import it without the zip
+/// sitting in plaintext on a shared drive. The key is derived from the
+/// passphrase; Hollow does not keep a copy.
+pub fn seal_handoff(plaintext: &[u8], passphrase: &str) -> Result<Vec<u8>, ArchiveOpError> {
+    use chacha20poly1305::aead::{Aead, KeyInit, Payload};
+    use chacha20poly1305::{XChaCha20Poly1305, XNonce};
+
+    let passphrase = passphrase.trim();
+    if passphrase.len() < 8 {
+        return Err(ArchiveOpError::BadRequest(
+            "handoff passphrase must be at least 8 characters".into(),
+        ));
+    }
+    let salt = random_bytes(HANDOFF_SALT);
+    let nonce = random_bytes(HANDOFF_NONCE);
+    let key = derive_handoff_key(passphrase.as_bytes(), &salt);
+    let cipher = XChaCha20Poly1305::new((&key).into());
+    let nonce_bytes: [u8; HANDOFF_NONCE] = nonce
+        .as_slice()
+        .try_into()
+        .map_err(|_| ArchiveOpError::Internal("handoff nonce was the wrong length".into()))?;
+    let sealed = cipher
+        .encrypt(
+            &XNonce::from(nonce_bytes),
+            Payload {
+                msg: plaintext,
+                aad: HANDOFF_MAGIC,
+            },
+        )
+        .map_err(|_| ArchiveOpError::Internal("could not seal the handoff".into()))?;
+    let mut out = Vec::with_capacity(HANDOFF_MAGIC.len() + salt.len() + nonce.len() + sealed.len());
+    out.extend_from_slice(HANDOFF_MAGIC);
+    out.extend_from_slice(&salt);
+    out.extend_from_slice(&nonce);
+    out.extend_from_slice(&sealed);
+    Ok(out)
+}
+
+pub fn open_handoff(blob: &[u8], passphrase: &str) -> Result<Vec<u8>, ArchiveOpError> {
+    use chacha20poly1305::aead::{Aead, KeyInit, Payload};
+    use chacha20poly1305::{XChaCha20Poly1305, XNonce};
+
+    let passphrase = passphrase.trim();
+    if passphrase.len() < 8 {
+        return Err(ArchiveOpError::BadRequest(
+            "handoff passphrase must be at least 8 characters".into(),
+        ));
+    }
+    let header = HANDOFF_MAGIC.len() + HANDOFF_SALT + HANDOFF_NONCE;
+    if blob.len() <= header || !blob.starts_with(HANDOFF_MAGIC) {
+        return Err(ArchiveOpError::BadRequest(
+            "file is not an encrypted Hollow handoff".into(),
+        ));
+    }
+    let salt = &blob[HANDOFF_MAGIC.len()..HANDOFF_MAGIC.len() + HANDOFF_SALT];
+    let nonce = &blob[HANDOFF_MAGIC.len() + HANDOFF_SALT..header];
+    let key = derive_handoff_key(passphrase.as_bytes(), salt);
+    let cipher = XChaCha20Poly1305::new((&key).into());
+    let nonce_bytes: [u8; HANDOFF_NONCE] = nonce
+        .try_into()
+        .map_err(|_| ArchiveOpError::BadRequest("handoff nonce was the wrong length".into()))?;
+    cipher
+        .decrypt(
+            &XNonce::from(nonce_bytes),
+            Payload {
+                msg: &blob[header..],
+                aad: HANDOFF_MAGIC,
+            },
+        )
+        .map_err(|_| {
+            ArchiveOpError::BadRequest(
+                "could not open the handoff; the passphrase does not match".into(),
+            )
+        })
+}
+
+fn derive_handoff_key(passphrase: &[u8], salt: &[u8]) -> [u8; 32] {
+    use pbkdf2::pbkdf2_hmac;
+    use sha2::Sha256;
+    let mut key = [0u8; 32];
+    pbkdf2_hmac::<Sha256>(passphrase, salt, 100_000, &mut key);
+    key
+}
+
+fn random_bytes(n: usize) -> Vec<u8> {
+    let mut out = Vec::with_capacity(n);
+    while out.len() < n {
+        out.extend_from_slice(uuid::Uuid::new_v4().as_bytes());
+    }
+    out.truncate(n);
+    out
 }
 
 fn is_windows_reserved_device_name(component: &str) -> bool {
@@ -497,10 +608,44 @@ pub async fn export_profile(
     })
 }
 
+/// Exports a stopped profile as an encrypted `.hollow` file and removes the
+/// plaintext zip. The other machine imports it with the same passphrase.
+pub async fn export_handoff(
+    service: &Service,
+    launcher: &Launcher,
+    id: &ProfileId,
+    passphrase: &str,
+) -> Result<ArchiveExport, ArchiveOpError> {
+    let exported = export_profile(service, launcher, id).await?;
+    let data_root = launcher.data_root();
+    let zip_path = resolve_under_root(data_root, &exported.path)?;
+    let zip = std::fs::read(&zip_path)
+        .map_err(|source| ArchiveOpError::Internal(format!("reading exported zip: {source}")))?;
+    let sealed = seal_handoff(&zip, passphrase)?;
+    let relative = format!("{}.hollow", exported.path.trim_end_matches(".zip"));
+    let dest = resolve_under_root(data_root, &relative)?;
+    std::fs::write(&dest, &sealed)
+        .map_err(|source| ArchiveOpError::Internal(format!("writing handoff: {source}")))?;
+    let _ = std::fs::remove_file(&zip_path);
+    Ok(ArchiveExport {
+        path: relative,
+        bytes: sealed.len() as u64,
+        source_profile_id: exported.source_profile_id,
+    })
+}
+
 /// Reads an archive's manifest without unpacking it.
 pub fn inspect_archive(
     data_root: &Path,
     user_path: &str,
+) -> Result<ArchiveInspectView, ArchiveOpError> {
+    inspect_archive_with(data_root, user_path, None)
+}
+
+pub fn inspect_archive_with(
+    data_root: &Path,
+    user_path: &str,
+    passphrase: Option<&str>,
 ) -> Result<ArchiveInspectView, ArchiveOpError> {
     let path = resolve_archive_source(data_root, user_path)?;
     if !path.is_file() {
@@ -509,7 +654,29 @@ pub fn inspect_archive(
             user_path.trim()
         )));
     }
-    let inspected = inspect(&path)?;
+    let head = std::fs::read(&path)
+        .map_err(|source| ArchiveOpError::Archive(format!("reading archive: {source}")))?;
+    if is_encrypted_handoff(&head) {
+        let Some(passphrase) = passphrase.map(str::trim).filter(|s| !s.is_empty()) else {
+            return Err(ArchiveOpError::BadRequest(
+                "this is an encrypted handoff; provide the passphrase".into(),
+            ));
+        };
+        let zip = open_handoff(&head, passphrase)?;
+        let tmp_rel = format!("archives/.handoff-inspect-{}.zip", uuid::Uuid::new_v4());
+        let tmp = resolve_under_root(data_root, &tmp_rel)?;
+        std::fs::write(&tmp, &zip).map_err(|source| {
+            ArchiveOpError::Internal(format!("staging handoff inspect: {source}"))
+        })?;
+        let view = inspect_plain(&tmp);
+        let _ = std::fs::remove_file(&tmp);
+        return view;
+    }
+    inspect_plain(&path)
+}
+
+fn inspect_plain(path: &Path) -> Result<ArchiveInspectView, ArchiveOpError> {
+    let inspected = inspect(path)?;
     Ok(ArchiveInspectView::from_inspected(&inspected))
 }
 
@@ -618,8 +785,50 @@ pub async fn import_archive(
     launcher: &Launcher,
     user_path: &str,
 ) -> Result<Profile, ArchiveOpError> {
+    import_archive_with(service, launcher, user_path, None).await
+}
+
+pub async fn import_archive_with(
+    service: &Service,
+    launcher: &Launcher,
+    user_path: &str,
+    passphrase: Option<&str>,
+) -> Result<Profile, ArchiveOpError> {
     let data_root = launcher.data_root();
-    let path = resolve_archive_source(data_root, user_path)?;
+    let source = resolve_archive_source(data_root, user_path)?;
+    struct RemoveOnDrop(Option<PathBuf>);
+    impl Drop for RemoveOnDrop {
+        fn drop(&mut self) {
+            if let Some(path) = self.0.take() {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
+    let mut cleanup = RemoveOnDrop(None);
+    let path = if source.is_file() {
+        if let Ok(head) = std::fs::read(&source) {
+            if is_encrypted_handoff(&head) {
+                let Some(passphrase) = passphrase.map(str::trim).filter(|s| !s.is_empty()) else {
+                    return Err(ArchiveOpError::BadRequest(
+                        "this is an encrypted handoff; provide the passphrase".into(),
+                    ));
+                };
+                let zip = open_handoff(&head, passphrase)?;
+                let tmp = data_root.join(format!("archives/.handoff-{}.zip", uuid::Uuid::new_v4()));
+                std::fs::write(&tmp, &zip).map_err(|err| {
+                    ArchiveOpError::Internal(format!("staging handoff import: {err}"))
+                })?;
+                cleanup.0 = Some(tmp.clone());
+                tmp
+            } else {
+                source
+            }
+        } else {
+            source
+        }
+    } else {
+        source
+    };
     if !path.is_file() {
         return Err(ArchiveOpError::NotFound(format!(
             "archive at {}",
@@ -1205,5 +1414,30 @@ mod tests {
             .await
             .unwrap();
         assert!(imported.settings.user_agent.is_none());
+    }
+
+    #[tokio::test]
+    async fn encrypted_handoff_round_trips_with_the_passphrase_only() {
+        let t = Tmp::new();
+        let (service, launcher) = service_and_launcher(t.path());
+        let profile = service.create_profile("move-me".into()).await.unwrap();
+        let exported = export_handoff(&service, &launcher, &profile.id, "correct horse")
+            .await
+            .unwrap();
+        assert!(exported.path.ends_with(".hollow"));
+        let err = import_archive(&service, &launcher, &exported.path)
+            .await
+            .unwrap_err();
+        assert!(format!("{err}").contains("passphrase"), "{err}");
+        let imported =
+            import_archive_with(&service, &launcher, &exported.path, Some("correct horse"))
+                .await
+                .unwrap();
+        assert_eq!(imported.name, "move-me");
+        assert_ne!(imported.id, profile.id);
+        let wrong = import_archive_with(&service, &launcher, &exported.path, Some("wrong pass"))
+            .await
+            .unwrap_err();
+        assert!(format!("{wrong}").contains("passphrase"), "{wrong}");
     }
 }

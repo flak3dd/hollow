@@ -10,7 +10,7 @@ export const MAC_FAQS: readonly { q: string; a: string }[] = [
   },
   {
     q: "How much does Hollow cost? Is there a free plan?",
-    a: "Hollow is US$9.99 a month through Stripe Checkout (plus any local tax calculated at checkout), with unlimited profiles and no per-seat limits. You get your Access Key right after payment. There is no free plan on the site.",
+    a: "Start a 7-day trial in the Mac app with no card. After that, Hollow is US$9.99 a month through Stripe Checkout (plus any local tax calculated at checkout), with unlimited profiles and no per-seat limits. You get your Access Key right after payment. There is no separate free plan.",
   },
   {
     q: "Can I use Hollow with Claude, Cursor or Codex, or with a local model?",
@@ -75,7 +75,7 @@ export const MAC_COMPARE_ROWS: readonly {
   {
     feature: "Free tier",
     cells: [
-      "No",
+      "7-day trial in the app, no card. No ongoing free plan.",
       "Yes. Free forever for 3 profiles with no card required, plus a 7-day trial.",
       "No free plan listed. Paid plans start at €10 a month (Lite).",
       "Yes. Free for 3 saved profiles, with up to 20 new profiles created per month.",

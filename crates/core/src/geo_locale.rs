@@ -803,6 +803,66 @@ pub fn apply_proxy_geo_hint_to_settings(
     true
 }
 
+/// Whether a profile timezone is plausible for an exit country.
+///
+/// Multi-zone countries accept any zone in the right region (`America/*` for
+/// the US, `Australia/*` for Australia). Every other country must use the
+/// representative zone from [`locale_for_country`]. An unknown country does
+/// not invent a contradiction.
+pub fn timezone_plausible_for_country(country: &str, timezone: &str) -> bool {
+    let Some(loc) = locale_for_country(country) else {
+        return true;
+    };
+    let tz = timezone.trim();
+    if tz.is_empty() {
+        return true;
+    }
+    if tz.eq_ignore_ascii_case(loc.timezone) {
+        return true;
+    }
+    let cc = country.trim().to_ascii_uppercase();
+    match cc.as_str() {
+        "US" => tz.starts_with("America/") || tz.starts_with("Pacific/"),
+        "CA" | "BR" | "MX" => tz.starts_with("America/"),
+        "AU" => tz.starts_with("Australia/"),
+        "RU" => tz.starts_with("Europe/") || tz.starts_with("Asia/"),
+        "ID" => tz.starts_with("Asia/"),
+        _ => false,
+    }
+}
+
+/// Whether a language tag shares a language with the country's Accept-Language.
+///
+/// `en-GB` agrees with a US exit (`en` is in the list). `de-DE` does not.
+/// An unknown country does not invent a contradiction.
+pub fn language_agrees_with_country(country: &str, language: &str) -> bool {
+    let Some(loc) = locale_for_country(country) else {
+        return true;
+    };
+    let got = primary_language_subtag(language);
+    if got.is_empty() {
+        return true;
+    }
+    loc.accept_language.split(',').any(|part| {
+        let tag = part.split(';').next().unwrap_or("").trim();
+        primary_language_subtag(tag).eq_ignore_ascii_case(&got)
+    })
+}
+
+fn primary_language_subtag(raw: &str) -> String {
+    raw.split(',')
+        .next()
+        .unwrap_or("")
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .split('-')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase()
+}
+
 pub fn apply_proxy_geo_to_settings(
     settings: &mut crate::BrowserSettings,
     country: Option<&str>,
@@ -937,5 +997,18 @@ mod tests {
         ));
         assert_eq!(perth.timezone.as_deref(), Some("Australia/Perth"));
         assert_eq!(perth.accept_languages.as_deref(), Some("en-AU,en;q=0.9"));
+    }
+
+    #[test]
+    fn exit_country_accepts_regional_zones_and_shared_languages() {
+        assert!(timezone_plausible_for_country("US", "America/Los_Angeles"));
+        assert!(timezone_plausible_for_country("AU", "Australia/Melbourne"));
+        assert!(!timezone_plausible_for_country("US", "Europe/Berlin"));
+        assert!(!timezone_plausible_for_country("GB", "Europe/Berlin"));
+        assert!(timezone_plausible_for_country("GB", "Europe/London"));
+        assert!(language_agrees_with_country("US", "en-AU"));
+        assert!(language_agrees_with_country("CA", "fr-CA"));
+        assert!(!language_agrees_with_country("US", "de-DE"));
+        assert!(language_agrees_with_country("ZZ", "de-DE"));
     }
 }

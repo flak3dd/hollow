@@ -49,6 +49,10 @@ struct HollowApp: App {
                 }
                 .keyboardShortcut("n", modifiers: .command)
                 .disabled(!delegate.model.canUseApp || !delegate.model.serverState.isRunning)
+                Button("Import Spreadsheet…") {
+                    delegate.model.pendingImportSheet = true
+                }
+                .disabled(!delegate.model.canUseApp || !delegate.model.serverState.isRunning)
             }
             CommandGroup(after: .saveItem) {
                 Button("Save Active Draft") {

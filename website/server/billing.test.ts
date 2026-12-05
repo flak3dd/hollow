@@ -194,7 +194,7 @@ describe("Stripe billing worker integration", () => {
       taxInclusive: false,
       automaticTax: false,
       portalLoginUrl: null,
-      trialDays: 2,
+      trialDays: 7,
     });
     expect(JSON.stringify(json)).not.toContain("sk_test_");
     expect(JSON.stringify(json)).not.toContain("whsec_");

@@ -62,9 +62,9 @@ const DOWNLOADS = {
 } as const;
 
 const GATEKEEPER_STEPS = [
-  "Open Hollow-macOS.dmg and drag Hollow.app into Applications.",
-  "Control-click Hollow.app and choose Open.",
-  "If macOS still blocks it, go to System Settings → Privacy & Security and click Open Anyway.",
+  "The download from this site is a Developer ID signed and notarized disk image. Open it and drag Hollow.app into Applications.",
+  "A local build you made yourself is ad-hoc signed. Control-click Hollow.app and choose Open.",
+  "If macOS still blocks that local build, go to System Settings → Privacy & Security and click Open Anyway.",
 ];
 
 const gallery = [
@@ -2009,6 +2009,10 @@ function Availability() {
             <strong>{selected.packageLabel}</strong>
           </div>
           <div className="purchase-line">
+            <span>Trial</span>
+            <strong>7 days, no card</strong>
+          </div>
+          <div className="purchase-line">
             <span>Subscription</span>
             <strong>US$9.99 / month</strong>
           </div>
@@ -2047,7 +2051,7 @@ function Availability() {
             calculated automatically at checkout; cancel anytime.
           </p>
           <details className="gatekeeper-steps" id="open-unsigned">
-            <summary>How to open an unsigned app on macOS</summary>
+            <summary>How to open Hollow on macOS</summary>
             <ol>
               {GATEKEEPER_STEPS.map(step => (
                 <li key={step}>{step}</li>
@@ -2114,14 +2118,14 @@ function Home() {
                 MAC
               </span>
               <h1>
-                Undetectable Autonomous <br />
-                <span>AI Browser</span>
+                Separate profiles you <br />
+                <span>can verify</span>
               </h1>
               <p>
-                Run separate browser profiles on your Mac—each with its own
-                device settings, proxy, and cookies. Check your setup before you
-                open a site, and let AI assistants work inside the same profiles
-                when you want a hand.
+                Every profile keeps its own device settings, proxy, and cookies
+                on your Mac. Hollow checks that setup before a window opens.
+                An assistant can log in without ever seeing the password. The
+                first run thinks. Every later run replays with no model bill.
               </p>
               <div className="hero-actions">
                 <a
@@ -2136,8 +2140,9 @@ function Home() {
                 </a>
               </div>
               <div className="hero-note">
-                <span className="status-dot" /> Apple silicon (M1+) · Access key
-                required after install <span className="note-separator" />{" "}
+                <span className="status-dot" /> 7-day trial, no card · then
+                US$9.99/month · Apple silicon (M1+){" "}
+                <span className="note-separator" />{" "}
                 <a
                   href="#open-unsigned"
                   onClick={() => {
@@ -2145,7 +2150,7 @@ function Home() {
                     if (steps instanceof HTMLDetailsElement) steps.open = true;
                   }}
                 >
-                  How to open it
+                  How to open it on macOS
                 </a>{" "}
                 <span className="note-separator" /> Windows coming later
               </div>

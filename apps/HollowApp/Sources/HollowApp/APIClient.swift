@@ -312,6 +312,40 @@ struct APIClient: Sendable {
         )
     }
 
+    /// Stored profile signals in plain language. Does not open a browser.
+    func fingerprintLab(profileId: String) async throws -> FingerprintLab {
+        try await send(
+            path: "/profiles/\(profileId)/fingerprint-lab",
+            method: "GET",
+            body: Optional<Data>.none
+        )
+    }
+
+    /// Creates profiles from a `name,proxy,country,blueprint` spreadsheet.
+    func importProfileSheet(csv: String) async throws -> SheetImportResult {
+        struct Body: Encodable { var csv: String }
+        return try await send(
+            path: "/profiles/import-sheet",
+            method: "POST",
+            body: try encoder.encode(Body(csv: csv))
+        )
+    }
+
+    /// Plain-text coherence receipt with cookies and full IP addresses removed.
+    func coherenceReceipt(profileId: String) async throws -> String {
+        let data = try await raw(
+            path: "/profiles/\(profileId)/coherence/receipt",
+            method: "GET",
+            body: nil,
+            longRunning: true,
+            accept: "text/plain"
+        )
+        guard let text = String(data: data, encoding: .utf8) else {
+            throw HollowAPIError.transport("Coherence receipt was not text.")
+        }
+        return text
+    }
+
     /// Automatically repairs auto-fixable browser coherence & hygiene settings and returns the refreshed report.
     func fixCoherence(profileId: String) async throws -> CoherenceFixResult {
         try await send(
@@ -1077,7 +1111,8 @@ struct APIClient: Sendable {
         method: String,
         body: Data?,
         query: [URLQueryItem] = [],
-        longRunning: Bool = false
+        longRunning: Bool = false,
+        accept: String = "application/json"
     ) async throws -> Data {
         // `appending(path:)` percent-encodes `?` and `&`, so query strings must
         // go through URLComponents rather than being glued onto the path.
@@ -1095,6 +1130,7 @@ struct APIClient: Sendable {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.setValue(accept, forHTTPHeaderField: "Accept")
 
         let data: Data
         let status: Int

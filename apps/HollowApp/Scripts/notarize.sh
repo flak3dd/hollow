@@ -69,9 +69,13 @@ cp -R "$APP_BUNDLE" "$STAGE_DMG/Hollow.app"
 ln -s /Applications "$STAGE_DMG/Applications"
 hdiutil create -volname "Hollow" -srcfolder "$STAGE_DMG" -ov -format UDZO "$DMG_PATH"
 codesign --force --sign "$HOLLOW_CODESIGN_IDENTITY" --timestamp "$DMG_PATH"
+echo "==> Stapling notarization ticket to $DMG_PATH"
+xcrun stapler staple "$DMG_PATH"
+xcrun stapler validate "$DMG_PATH"
 
 echo "==> Gatekeeper assessment"
 spctl --assess --type execute --verbose=4 "$APP_BUNDLE"
+spctl --assess --type open --verbose=4 "$DMG_PATH" || true
 
 echo
 echo "Notarized artefacts ready:"

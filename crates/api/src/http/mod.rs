@@ -223,6 +223,9 @@ fn router_with_schedules(
                 .delete(delete_identity),
         )
         .route("/profiles", get(list_profiles).post(create_profile))
+        .route("/profiles/import-sheet", post(import_profile_sheet))
+        .route("/team", get(get_team).put(put_team))
+        .route("/team/audit", get(get_launch_audit))
         .route(
             "/profiles/{id}",
             get(get_profile)
@@ -257,6 +260,15 @@ fn router_with_schedules(
             get(coherence_history_profile),
         )
         .route("/profiles/{id}/coherence/fix", post(fix_coherence_profile))
+        .route(
+            "/profiles/{id}/coherence/receipt",
+            get(coherence_receipt_profile),
+        )
+        .route(
+            "/profiles/{id}/fingerprint-lab",
+            get(fingerprint_lab_profile),
+        )
+        .route("/profiles/{id}/handoff", post(export_profile_handoff))
         .route("/profiles/{id}/lifecycle", post(set_profile_lifecycle_http))
         .route(
             "/profiles/{id}/cookies",
@@ -613,6 +625,19 @@ async fn authorize_scoped_request(
                 caps.manage_profiles
             }
         }
+        ["profiles", "import-sheet"] => {
+            !restricted && *method == Method::POST && caps.manage_profiles
+        }
+        ["team"] | ["team", "audit"] => {
+            if restricted {
+                return false;
+            }
+            if is_read {
+                caps.observe || caps.manage_profiles
+            } else {
+                caps.manage_profiles
+            }
+        }
         ["profiles", id_str, rest @ ..] => {
             let Ok(uid) = uuid::Uuid::parse_str(id_str) else {
                 return false;
@@ -641,14 +666,17 @@ async fn authorize_scoped_request(
                     caps.session_act || caps.run_tasks || caps.run_playbooks
                 }
                 ["fingerprint"] => caps.fingerprint,
-                ["coherence"] | ["coherence", "history"] => caps.fingerprint || caps.observe,
+                ["coherence"] | ["coherence", "history"] | ["coherence", "receipt"] => {
+                    caps.fingerprint || caps.observe
+                }
+                ["fingerprint-lab"] => caps.fingerprint || caps.observe,
                 ["coherence", "fix"] => caps.manage_profiles || caps.fingerprint,
                 ["lifecycle"] => caps.manage_profiles,
                 ["cookies", "purge-waf"] => {
                     caps.manage_cookies || caps.fingerprint || caps.manage_profiles
                 }
                 ["cookies", ..] => caps.manage_cookies,
-                ["export"] => caps.manage_profiles,
+                ["export"] | ["handoff"] => caps.manage_profiles,
                 ["sessions"] => caps.observe || caps.session_act,
                 ["task"] | ["tasks"] => caps.run_tasks,
                 ["playbooks", "record"] => caps.run_playbooks,
@@ -1208,7 +1236,174 @@ async fn get_profile_route(State(s): State<AppState>, Path(id): Path<String>) ->
 /// A failure to stop is reported rather than ignored, and the row is kept: a
 /// 500 says "this profile still has a browser, try again", whereas deleting
 /// anyway reports success for a delete that left a process running.
-async fn delete_profile(State(s): State<AppState>, Path(id): Path<String>) -> Response {
+fn operator_header(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get("x-hollow-operator")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+async fn import_profile_sheet(
+    State(s): State<AppState>,
+    Json(body): Json<crate::fleet::SheetBody>,
+) -> Response {
+    match crate::fleet::import_sheet(&s.service, &body.csv).await {
+        Ok(result) => (StatusCode::OK, Json(result)).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn get_team(State(s): State<AppState>) -> Response {
+    match crate::team::load(s.launcher.data_root()) {
+        Ok(team) => (StatusCode::OK, Json(team.unwrap_or_default())).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn put_team(State(s): State<AppState>, Json(body): Json<crate::team::TeamFile>) -> Response {
+    match crate::team::save(s.launcher.data_root(), &body) {
+        Ok(()) => (StatusCode::OK, Json(body)).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn get_launch_audit(State(s): State<AppState>) -> Response {
+    match crate::team::recent_launches(s.launcher.data_root(), 200) {
+        Ok(rows) => (StatusCode::OK, Json(rows)).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn fingerprint_lab_profile(State(s): State<AppState>, Path(id): Path<String>) -> Response {
+    let id = match parse_id(&id) {
+        Ok(id) => id,
+        Err(e) => return e.into_response(),
+    };
+    let profile = match s.service.get_profile(&id).await {
+        Ok(p) => p,
+        Err(e) => return e.into_response(),
+    };
+    let identity = match profile.identity_id {
+        Some(iid) => match s.service.get_identity(&iid).await {
+            Ok(i) => Some(i),
+            Err(e) => return e.into_response(),
+        },
+        None => None,
+    };
+    let country = match s.service.profile_proxy(&id).await {
+        Ok(proxy) => proxy.and_then(|p| p.expected_country),
+        Err(e) => return e.into_response(),
+    };
+    let lab = crate::fleet::fingerprint_lab(&profile, identity.as_ref(), country.as_deref());
+    (StatusCode::OK, Json(lab)).into_response()
+}
+
+async fn coherence_receipt_profile(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    let id = match parse_id(&id) {
+        Ok(id) => id,
+        Err(e) => return e.into_response(),
+    };
+    let profile = match s.service.get_profile(&id).await {
+        Ok(p) => p,
+        Err(e) => return e.into_response(),
+    };
+    let report = match crate::fingerprint::audit_coherence_with_options(
+        &s.service,
+        &s.launcher,
+        &id,
+        crate::fingerprint::CoherenceAuditOptions {
+            include_amiunique: false,
+        },
+    )
+    .await
+    {
+        Ok(report) => report,
+        Err(e) => return e.into_response(),
+    };
+    let findings: Vec<String> = report
+        .audit_findings
+        .iter()
+        .take(12)
+        .map(|f| format!("- [{}] {}", f.severity, crate::fleet::redact_ips(&f.title)))
+        .collect();
+    let text = crate::fleet::redact_ips(&format!(
+        "Hollow coherence receipt\nProfile: {}\nScore: {:.1} / 100\nBand: {:?}\n\nThis receipt omits cookies and full IP addresses. It shows whether the profile agrees with itself. It does not promise a site will not notice the browser.\n\n{}",
+        profile.name,
+        report.score,
+        report.band,
+        if findings.is_empty() {
+            "No stored findings.".to_string()
+        } else {
+            findings.join("\n")
+        }
+    ));
+    let wants_text = headers
+        .get(axum::http::header::ACCEPT)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.contains("text/plain"));
+    if wants_text {
+        (
+            StatusCode::OK,
+            [(
+                axum::http::header::CONTENT_TYPE,
+                "text/plain; charset=utf-8",
+            )],
+            text,
+        )
+            .into_response()
+    } else {
+        (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "profileName": profile.name,
+                "score": report.score,
+                "band": report.band,
+                "text": text,
+            })),
+        )
+            .into_response()
+    }
+}
+
+async fn export_profile_handoff(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<crate::archives::HandoffBody>,
+) -> Response {
+    if let Err(e) = crate::team::authorize_destructive(
+        s.launcher.data_root(),
+        operator_header(&headers).as_deref(),
+    ) {
+        return e.into_response();
+    }
+    let id = match parse_id(&id) {
+        Ok(id) => id,
+        Err(e) => return e.into_response(),
+    };
+    match crate::archives::export_handoff(&s.service, &s.launcher, &id, &body.passphrase).await {
+        Ok(exp) => (StatusCode::OK, Json(exp)).into_response(),
+        Err(e) => archive_error_response(e),
+    }
+}
+
+async fn delete_profile(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    if let Err(e) = crate::team::authorize_destructive(
+        s.launcher.data_root(),
+        operator_header(&headers).as_deref(),
+    ) {
+        return e.into_response();
+    }
     let id = match parse_id(&id) {
         Ok(id) => id,
         Err(e) => return e.into_response(),
@@ -1249,6 +1444,7 @@ async fn delete_profile(State(s): State<AppState>, Path(id): Path<String>) -> Re
 /// theming gets an ordinary launch rather than an error about a missing engine.
 async fn launch_profile(
     State(s): State<AppState>,
+    headers: HeaderMap,
     Path(id): Path<String>,
     body: Option<Json<LaunchRequest>>,
 ) -> Response {
@@ -1287,6 +1483,11 @@ async fn launch_profile(
     {
         return e.into_response();
     }
+    if let Err(e) =
+        crate::team::check_operator(s.launcher.data_root(), operator_header(&headers).as_deref())
+    {
+        return e.into_response();
+    }
     if let Err(e) = s.cloud_sync.acquire_launch_lease(&id, &profile.name).await {
         return e.into_response();
     }
@@ -1296,6 +1497,12 @@ async fn launch_profile(
         .await
     {
         Ok(l) => {
+            let _ = crate::team::record_launch(
+                s.launcher.data_root(),
+                &profile.id.to_string(),
+                &profile.name,
+                operator_header(&headers).as_deref(),
+            );
             s.launcher
                 .finalize_post_launch(&s.service, &profile, &l)
                 .await;
@@ -1708,9 +1915,10 @@ fn cookie_error_response(e: crate::cookies::CookieOpError) -> Response {
 /// both as 500 would send the caller looking at logs.
 fn launch_error_response(e: &LaunchError) -> Response {
     let status = match e {
-        LaunchError::AlreadyRunning | LaunchError::ProxyRequired | LaunchError::ForeignLease(_) => {
-            StatusCode::CONFLICT
-        }
+        LaunchError::AlreadyRunning
+        | LaunchError::ProxyRequired
+        | LaunchError::GeoMismatch(_)
+        | LaunchError::ForeignLease(_) => StatusCode::CONFLICT,
         LaunchError::NoSuchProfile => StatusCode::NOT_FOUND,
         LaunchError::NoVendoredEngine | LaunchError::NoHollowEngine => StatusCode::NOT_IMPLEMENTED,
         _ => StatusCode::INTERNAL_SERVER_ERROR,
@@ -1725,7 +1933,17 @@ fn launch_error_response(e: &LaunchError) -> Response {
 /// The response names the relative path so a client (or MCP tool) can inspect
 /// or re-import it without the API ever accepting a caller-chosen destination
 /// outside the data root.
-async fn export_profile_archive(State(s): State<AppState>, Path(id): Path<String>) -> Response {
+async fn export_profile_archive(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    if let Err(e) = crate::team::authorize_destructive(
+        s.launcher.data_root(),
+        operator_header(&headers).as_deref(),
+    ) {
+        return e.into_response();
+    }
     let id = match parse_id(&id) {
         Ok(id) => id,
         Err(e) => return e.into_response(),
@@ -1741,7 +1959,11 @@ async fn inspect_archive(
     State(s): State<AppState>,
     Json(body): Json<crate::archives::ArchivePathBody>,
 ) -> Response {
-    match crate::archives::inspect_archive(s.launcher.data_root(), &body.path) {
+    match crate::archives::inspect_archive_with(
+        s.launcher.data_root(),
+        &body.path,
+        body.passphrase.as_deref(),
+    ) {
         Ok(view) => (StatusCode::OK, Json(view)).into_response(),
         Err(e) => archive_error_response(e),
     }
@@ -1752,7 +1974,14 @@ async fn import_archive(
     State(s): State<AppState>,
     Json(body): Json<crate::archives::ArchivePathBody>,
 ) -> Response {
-    match crate::archives::import_archive(&s.service, &s.launcher, &body.path).await {
+    match crate::archives::import_archive_with(
+        &s.service,
+        &s.launcher,
+        &body.path,
+        body.passphrase.as_deref(),
+    )
+    .await
+    {
         Ok(profile) => (StatusCode::CREATED, Json(profile)).into_response(),
         Err(e) => archive_error_response(e),
     }

@@ -299,6 +299,12 @@ pub struct BrowserSettings {
     #[serde(default)]
     pub require_coherence_ready: bool,
 
+    /// When `true`, launch proceeds even if the exit country disagrees with
+    /// the profile timezone or language. Off by default: a US proxy with a
+    /// Berlin timezone is refused until the operator aligns it or opts in.
+    #[serde(default)]
+    pub allow_geo_mismatch: bool,
+
     /// Optional per-browser default step limit (`1..=200`) for autonomous agent tasks
     /// when a caller does not specify an explicit per-run `max_steps`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -361,6 +367,7 @@ impl Default for BrowserSettings {
             agent_presence: AgentPresenceMode::Whisper,
             harness: crate::profile::ProfileHarness::Vendored,
             require_coherence_ready: false,
+            allow_geo_mismatch: false,
             default_max_steps: None,
             extra_args: Vec::new(),
             extensions: Vec::new(),
@@ -1200,6 +1207,7 @@ mod tests {
             agent_presence: AgentPresenceMode::CoPilot,
             harness: crate::profile::ProfileHarness::GrokStrict,
             require_coherence_ready: true,
+            allow_geo_mismatch: true,
             default_max_steps: Some(40),
             hardware_concurrency: Some(8),
             device_memory: Some(16),

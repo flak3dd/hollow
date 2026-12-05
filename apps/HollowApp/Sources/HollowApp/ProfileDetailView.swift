@@ -1298,6 +1298,23 @@ struct ProfileDetailView: View {
                 }
 
                 Button {
+                    Task { await model.copyCoherenceReceipt(profileId: profileId) }
+                } label: {
+                    Text("Copy receipt")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(Palette.text)
+                        .padding(.horizontal, 14)
+                        .frame(height: 36)
+                        .background(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(Palette.inset)
+                        )
+                }
+                .buttonStyle(.plain)
+                .disabled(isChecking || isFixing || !model.serverState.isRunning)
+                .help("Copy a coherence receipt with cookies and full IP addresses removed.")
+
+                Button {
                     Task { await model.auditCoherence(profileId: profileId) }
                 } label: {
                     Text(isChecking ? "Checking…" : (coherence == nil ? "Run health check" : "Re-check"))
@@ -1407,6 +1424,18 @@ struct ProfileDetailView: View {
             }
 
             calmToggleRow(
+                "Allow country mismatch",
+                isOn: Binding(
+                    get: { draft.wrappedValue.settings.allowGeoMismatch },
+                    set: { enabled in
+                        draft.wrappedValue.settings.allowGeoMismatch = enabled
+                        let spec = draft.wrappedValue.spec
+                        Task { _ = await model.save(profileId: profileId, spec: spec) }
+                    }
+                )
+            )
+
+            calmToggleRow(
                 "Block launch if health is low",
                 isOn: Binding(
                     get: { draft.wrappedValue.settings.requireCoherenceReady },
@@ -1480,7 +1509,8 @@ struct ProfileDetailView: View {
             },
             compact: true,
             onToggleExpand: nil,
-            embeddedInHealthSettings: true
+            embeddedInHealthSettings: true,
+            loadLab: { await model.fingerprintLab(profileId: profileId) }
         )
         .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Palette.inset))
         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))

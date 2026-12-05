@@ -21,7 +21,8 @@ describe("homepage release information", () => {
     expect(markup).toContain("Download for macOS");
     expect(markup).not.toContain("Download macOS preview");
     expect(markup).toContain("Apple silicon (M1 or later)");
-    expect(markup).toContain("How to open an unsigned app on macOS");
+    expect(markup).toContain("How to open Hollow on macOS");
+    expect(markup).toContain("7-day trial, no card");
     expect(markup).toContain("Windows coming later");
     expect(markup).not.toContain("Direct download");
   });

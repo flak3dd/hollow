@@ -345,7 +345,8 @@ export default function Mac() {
             <p>
               Hollow is US$9.99 a month through Stripe Checkout (plus any local
               tax calculated at checkout), with unlimited profiles and no
-              per-seat fees. There is no free plan on the site. Right after
+              per-seat fees. The Mac app includes a 7-day trial with no card.
+              There is no ongoing free plan. Right after
               payment, you get your Access Key on the confirmation page and by
               email—just open <code>Hollow.app</code> and sign in with your
               billing email and that key. You can view receipts or cancel

@@ -2,7 +2,7 @@
 //  TrialManager.swift
 //  Hollow
 //
-//  2-day free trial: no card, no account. The trial start is kept in three
+//  7-day free trial: no card, no account. The trial start is kept in three
 //  places and the earliest wins:
 //    1. macOS Keychain (survives deleting the app or its data folder),
 //    2. <dataRoot>/trial.json,
@@ -33,7 +33,7 @@ enum TrialState: Equatable, Sendable {
 }
 
 enum TrialPolicy {
-    static let trialDays = 2
+    static let trialDays = 7
     static let duration: TimeInterval = TimeInterval(trialDays) * 24 * 60 * 60
     /// A start this far beyond the latest-seen time can only come from an
     /// edited record, so it counts as expired rather than as a fresh trial.

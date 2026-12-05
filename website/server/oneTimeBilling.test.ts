@@ -122,8 +122,8 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("one-off US$19.99 checkout", () => {
-  it("creates a mode=payment session for the configured price with no subscription or Stripe Tax", async () => {
+describe("checkout ignores a leftover one-time billing mode", () => {
+  it("creates a US$9.99/month subscription session even when HOLLOW_BILLING_MODE=payment", async () => {
     const { env } = setup();
     let url = "";
     let body = "";
@@ -151,19 +151,17 @@ describe("one-off US$19.99 checkout", () => {
     expect(url).toBe("https://api.stripe.com/v1/checkout/sessions");
     expect(auth).toBe("Bearer sk_test_mock_key");
     const form = new URLSearchParams(body);
-    expect(form.get("mode")).toBe("payment");
+    expect(form.get("mode")).toBe("subscription");
     expect(form.get("line_items[0][price]")).toBe(PRICE);
     expect(form.get("line_items[0][quantity]")).toBe("1");
     expect(form.get("automatic_tax[enabled]")).toBe("false");
     expect(form.get("metadata[product_key]")).toBe(HOLLOW_PRODUCT_KEY);
     expect(form.get("metadata[price_id]")).toBe(PRICE);
-    expect(form.get("payment_intent_data[metadata][product_key]")).toBe(
+    expect(form.get("subscription_data[metadata][product_key]")).toBe(
       HOLLOW_PRODUCT_KEY
     );
+    expect(form.get("payment_intent_data[metadata][product_key]")).toBeNull();
     expect(form.get("customer_email")).toBe("user@example.com");
-    expect([...form.keys()].some(k => k.startsWith("subscription_data"))).toBe(
-      false
-    );
     expect(form.get("success_url")).toBe(
       "https://hollowbrowser.com/orders?checkout=success&session_id={CHECKOUT_SESSION_ID}"
     );
@@ -183,7 +181,7 @@ describe("one-off US$19.99 checkout", () => {
       const res = await worker.fetch(checkoutRequest(), env, ctx);
       expect(res.status).toBe(503);
       expect(((await res.json()) as { error: string }).error).toMatch(
-        /2-day free trial/
+        /7-day free trial/
       );
       expect(fetchSpy).not.toHaveBeenCalled();
 
@@ -473,7 +471,7 @@ describe("one-off fulfilment webhook", () => {
   });
 });
 
-describe("2-day trial service", () => {
+describe("7-day trial service", () => {
   const device = "a".repeat(64);
   function trialRequest(deviceId: unknown, method = "POST") {
     return new Request("https://hollowbrowser.com/api/trial/start", {
@@ -491,8 +489,8 @@ describe("2-day trial service", () => {
     ).json()) as Record<string, unknown>;
     expect(first).toMatchObject({
       startedAt: "2026-12-02T00:00:00.000Z",
-      expiresAt: "2026-12-04T00:00:00.000Z",
-      trialDays: 2,
+      expiresAt: "2026-12-09T00:00:00.000Z",
+      trialDays: 7,
       active: true,
     });
 

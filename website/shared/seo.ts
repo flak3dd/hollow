@@ -86,12 +86,13 @@ export const homepageJsonLd = {
 
 const HOME_FALLBACK = `<main class="fallback">
         <a href="#inside">Hollow</a>
-        <h1>Undetectable Autonomous AI Browser</h1>
+        <h1>Separate profiles you can verify</h1>
         <p>
           Hollow gives your Mac separate browser profiles—each with its own
-          Chrome 146 device preset, optional Hollow Engine build, proxy, and
-          encrypted cookies—plus a built-in AI assistant and 70 MCP tools.
-          Windows is coming later.
+          device settings, proxy, and cookies—plus a coherence check before a
+          window opens, a built-in assistant that never sees your password, and
+          replay of a finished task with no model bill. US$9.99 a month after a
+          7-day trial. Windows is coming later.
         </p>
         <nav>
           <a href="#inside">Inside Hollow</a> ·
@@ -273,7 +274,7 @@ const HOME_SEO: RouteSeo = {
   kind: "home",
   title: HOME_TITLE,
   description: HOME_DESCRIPTION,
-  h1: "Undetectable Autonomous AI Browser",
+  h1: "Separate profiles you can verify",
   canonical: `${SITE_ORIGIN}/`,
   indexable: true,
   jsonLd: homepageJsonLd,

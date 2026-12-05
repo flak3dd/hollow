@@ -44,7 +44,10 @@ export interface BillingEnv {
   HOLLOW_SALES_ENABLED?: string;
   /** Must be exactly "true" before a live-mode (sk_live_/rk_live_) key is used. */
   HOLLOW_STRIPE_LIVE_MODE?: string;
-  /** Checkout mode: "subscription" (default US$9.99/mo) or "payment" (one-time). */
+  /**
+   * Ignored. Checkout is always the US$9.99/month subscription.
+   * Kept so an old environment variable cannot switch the charge to a one-time price.
+   */
   HOLLOW_BILLING_MODE?: string;
 }
 
@@ -55,10 +58,10 @@ export const LEGACY_SUBSCRIPTION_PRICE_ID = DEFAULT_SUBSCRIPTION_PRICE_ID;
 export const SUBSCRIPTION_UNIT_AMOUNT = 999;
 export const SUBSCRIPTION_CURRENCY = "usd";
 export const SUBSCRIPTION_INTERVAL = "month";
-/** One-off licence price in cents when HOLLOW_BILLING_MODE === "payment". */
+/** Retired one-off amount. Checkout no longer uses it. */
 export const ONE_TIME_UNIT_AMOUNT = 1999;
 export const ONE_TIME_CURRENCY = "usd";
-export const TRIAL_DAYS = 2;
+export const TRIAL_DAYS = 7;
 export const TRIAL_MS = TRIAL_DAYS * 24 * 60 * 60 * 1000;
 export const DEFAULT_PORTAL_CONFIG_ID = "bpc_1UfSidLsKXnQofxZDy01gtDX";
 export const DEFAULT_PUBLIC_ORIGIN = "https://hollowbrowser.com";
@@ -390,10 +393,10 @@ export function getPortalConfigId(env: BillingEnv): string {
   return env.HOLLOW_STRIPE_PORTAL_CONFIG_ID?.trim() || DEFAULT_PORTAL_CONFIG_ID;
 }
 
-export function getBillingMode(env: BillingEnv): "subscription" | "payment" {
-  return env.HOLLOW_BILLING_MODE?.trim().toLowerCase() === "payment"
-    ? "payment"
-    : "subscription";
+export function getBillingMode(_env: BillingEnv): "subscription" | "payment" {
+  // The public price is US$9.99/month. A leftover HOLLOW_BILLING_MODE=payment
+  // must not open a US$19.99 one-time Checkout session.
+  return "subscription";
 }
 
 export function isAutomaticTaxEnabled(env: BillingEnv): boolean {
@@ -1147,7 +1150,7 @@ export async function handleCreateCheckout(
     return jsonResponse(
       {
         error:
-          "Checkout isn't open yet. You can download Hollow and use the 2-day free trial in the meantime.",
+          "Checkout isn't open yet. You can download Hollow and use the 7-day free trial in the meantime.",
       },
       503
     );
@@ -1771,7 +1774,7 @@ export async function handleVerifyLicense(
 /**
  * Records the first trial start for a Mac and returns it. The row is written
  * once and never moved forward, so reinstalling the app or wiping its data
- * folder does not restart the 2-day trial. The app also keeps its own copy and
+ * folder does not restart the 7-day trial. The app also keeps its own copy and
  * uses whichever start is earlier, so it still works offline.
  */
 export async function handleTrialStart(
