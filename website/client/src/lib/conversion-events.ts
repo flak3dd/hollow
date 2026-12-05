@@ -7,7 +7,7 @@ declare global {
   }
 }
 
-const CHECKOUT_SESSION_RE = /^cs_(live|test)_[A-Za-z0-9]+$/;
+const ANALYTICS_EVENT_ID_RE = /^[0-9a-f]{64}$/;
 const GA4_ID_RE = /^G-[A-Z0-9]+$/;
 
 export function purchaseStorageKey(eventId: string): string {
@@ -32,13 +32,13 @@ export interface PurchaseFireInput {
 
 /**
  * Fires one browser Purchase for a confirmed checkout. Meta dedupes on
- * eventID; GA4 dedupes on transaction_id. Both are the Stripe Checkout
- * session id, matching the server event. A second call with the same id
- * does nothing.
+ * eventID; GA4 dedupes on transaction_id. Both are the one-way
+ * analyticsEventId from checkout status, never the Stripe session id.
+ * A second call with the same id does nothing.
  */
 export function firePurchaseOnce(input: PurchaseFireInput): boolean {
   const eventId = input.eventId.trim();
-  if (!CHECKOUT_SESSION_RE.test(eventId)) return false;
+  if (!ANALYTICS_EVENT_ID_RE.test(eventId)) return false;
 
   const storage =
     input.storage === undefined

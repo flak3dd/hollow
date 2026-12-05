@@ -464,7 +464,10 @@ describe("one-off fulfilment webhook", () => {
     const portal = await worker.fetch(
       new Request("https://hollowbrowser.com/api/billing/portal", {
         method: "POST",
-        body: JSON.stringify({ sessionId: "cs_test_onetime1" }),
+        body: JSON.stringify({
+          sessionId: "cs_test_onetime1",
+          email: "buyer@example.com",
+        }),
       }),
       env,
       ctx

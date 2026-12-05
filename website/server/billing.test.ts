@@ -368,7 +368,7 @@ describe("Stripe billing worker integration", () => {
     // 4. Checkout status reveals Access Key within 30-min window and masks email.
     const statusRes = await worker.fetch(
       new Request(
-        "https://hollowbrowser.com/api/billing/checkout-status?session_id=cs_live_hollow12345"
+        "https://hollowbrowser.com/api/billing/checkout-status?session_id=cs_live_hollow12345&email=alice@melbourne.au"
       ),
       env,
       dummyCtx
@@ -431,7 +431,18 @@ describe("Stripe billing worker integration", () => {
       status: "email_mismatch",
     });
 
-    // 6. Billing portal creates a Stripe portal session using our configured bpc_.
+    // 6. Session id alone does not open the portal. The billing email must match.
+    const deniedPortal = await worker.fetch(
+      new Request("https://hollowbrowser.com/api/billing/portal", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sessionId: "cs_live_hollow12345" }),
+      }),
+      env,
+      dummyCtx
+    );
+    expect(deniedPortal.status).toBe(403);
+
     let portalBody = "";
     vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) => {
       portalBody = String(init?.body ?? "");
@@ -444,7 +455,10 @@ describe("Stripe billing worker integration", () => {
       new Request("https://hollowbrowser.com/api/billing/portal", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ sessionId: "cs_live_hollow12345" }),
+        body: JSON.stringify({
+          sessionId: "cs_live_hollow12345",
+          email: "alice@melbourne.au",
+        }),
       }),
       env,
       dummyCtx
@@ -462,7 +476,10 @@ describe("Stripe billing worker integration", () => {
       new Request("https://hollowbrowser.com/api/billing/resend-email", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ sessionId: "cs_live_hollow12345" }),
+        body: JSON.stringify({
+          sessionId: "cs_live_hollow12345",
+          email: "alice@melbourne.au",
+        }),
       }),
       env,
       dummyCtx
@@ -478,7 +495,7 @@ describe("Stripe billing worker integration", () => {
     //    and resend returns 410 Gone.
     const expiredRes = await handleCheckoutStatus(
       new URL(
-        "https://hollowbrowser.com/api/billing/checkout-status?session_id=cs_live_hollow12345"
+        "https://hollowbrowser.com/api/billing/checkout-status?session_id=cs_live_hollow12345&email=alice@melbourne.au"
       ),
       env,
       Date.now() + 31 * 60 * 1000
@@ -497,7 +514,10 @@ describe("Stripe billing worker integration", () => {
       new Request("https://hollowbrowser.com/api/billing/resend-email", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ sessionId: "cs_live_hollow12345" }),
+        body: JSON.stringify({
+          sessionId: "cs_live_hollow12345",
+          email: "alice@melbourne.au",
+        }),
       }),
       env
     );
@@ -575,9 +595,23 @@ describe("Stripe billing worker integration", () => {
       )
     );
 
-    const res = await worker.fetch(
+    const hidden = await worker.fetch(
       new Request(
         "https://hollowbrowser.com/api/billing/checkout-status?session_id=cs_live_race999"
+      ),
+      env,
+      dummyCtx
+    );
+    expect(hidden.status).toBe(200);
+    expect(await hidden.json()).toMatchObject({
+      state: "confirmed",
+      accessKey: null,
+      accessKeyReveal: "email_required",
+    });
+
+    const res = await worker.fetch(
+      new Request(
+        "https://hollowbrowser.com/api/billing/checkout-status?session_id=cs_live_race999&email=bob@victoria.au"
       ),
       env,
       dummyCtx
@@ -587,9 +621,12 @@ describe("Stripe billing worker integration", () => {
       state: string;
       accessKey: string;
       currentPeriodEnd: number;
+      analyticsEventId: string;
     };
     expect(json.state).toBe("confirmed");
     expect(json.accessKey).toMatch(/^HLW-/);
     expect(json.currentPeriodEnd).toBe(1800000000);
+    expect(json.analyticsEventId).toMatch(/^[0-9a-f]{64}$/);
+    expect(json.analyticsEventId).not.toContain("cs_live");
   });
 });

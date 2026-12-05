@@ -721,6 +721,29 @@ function insertHighInHead(html: string, snippet: string): string {
   return html.replace(/<head\b[^>]*>/i, match => `${match}\n    ${snippet}\n`);
 }
 
+/** Runs before the pixel and GTM so /orders PageView does not include session_id. */
+export const ORDERS_URL_STRIP_SNIPPET = `<!-- hollow-orders-url-strip -->
+<script>
+(function () {
+  try {
+    var url = new URL(location.href);
+    var path = url.pathname.replace(/\\/$/, "") || "/";
+    if (path !== "/orders") return;
+    var sessionId = url.searchParams.get("session_id");
+    var checkout = url.searchParams.get("checkout");
+    if (sessionId) sessionStorage.setItem("hollow-checkout-session", sessionId);
+    if (checkout) sessionStorage.setItem("hollow-checkout-state", checkout);
+    if (url.search) history.replaceState(null, "", url.pathname);
+  } catch (e) {}
+})();
+</script>`;
+
+export function ensureOrdersUrlStrip(html: string): string {
+  if (!looksLikeHtmlDocument(html)) return html;
+  if (html.includes("hollow-orders-url-strip")) return html;
+  return insertHighInHead(html, ORDERS_URL_STRIP_SNIPPET);
+}
+
 function insertAfterBodyOpen(html: string, snippet: string): string {
   if (!/<body\b[^>]*>/i.test(html)) return html;
   return html.replace(/<body\b[^>]*>/i, match => `${match}\n    ${snippet}\n`);
@@ -778,6 +801,8 @@ export function applyRouteHtml(html: string, meta: RouteSeo): string {
   out = replaceFallbackMain(out, meta.fallbackMain);
   out = ensureFacebookTags(out);
   out = ensureGoogleTag(out);
+  // After the tags so this script is inserted above GTM and the pixel.
+  out = ensureOrdersUrlStrip(out);
   return out;
 }
 

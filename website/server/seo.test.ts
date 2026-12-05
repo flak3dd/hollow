@@ -307,6 +307,19 @@ describe("worker crawl and document responses", () => {
     expect(ensureGoogleTag(withShell)).toBe(withShell);
   });
 
+  it("strips the orders query before the pixel and Google tag can see session_id", () => {
+    const bare = `<!doctype html><html lang="en"><head><meta charset="UTF-8" /><title>T</title></head><body><div id="root"></div></body></html>`;
+    const html = applyRouteHtml(bare, routeSeo("/orders"));
+    const stripAt = html.indexOf("hollow-orders-url-strip");
+    const gtmAt = html.indexOf("googletagmanager.com/gtm.js");
+    const pixelAt = html.indexOf("fbq('track', 'PageView')");
+    expect(stripAt).toBeGreaterThan(-1);
+    expect(stripAt).toBeLessThan(gtmAt);
+    expect(stripAt).toBeLessThan(pixelAt);
+    expect(html).toContain("hollow-checkout-session");
+    expect(html).toContain('path !== "/orders"');
+  });
+
   it("includes the Google Tag Manager container on public routes and 404s", async () => {
     const paths = [
       "/",

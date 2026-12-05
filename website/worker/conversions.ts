@@ -11,12 +11,14 @@ import { resolvePurchaseValue } from "../shared/purchaseValue";
  *   HOLLOW_GA4_API_SECRET           secret
  *   HOLLOW_META_PIXEL_ID            public pixel id (same pixel as the site tag)
  *   HOLLOW_META_CAPI_ACCESS_TOKEN   secret
+ *   HOLLOW_ANALYTICS_EVENT_SECRET   secret used to HMAC checkout session ids
  */
 export interface AnalyticsEnv {
   HOLLOW_GA4_MEASUREMENT_ID?: string;
   HOLLOW_GA4_API_SECRET?: string;
   HOLLOW_META_PIXEL_ID?: string;
   HOLLOW_META_CAPI_ACCESS_TOKEN?: string;
+  HOLLOW_ANALYTICS_EVENT_SECRET?: string;
 }
 
 export type AnalyticsDelivery = "skipped" | "sent" | "failed";
@@ -34,6 +36,42 @@ const META_GRAPH_VERSION = "v23.0";
 function configured(value: string | undefined): string | null {
   const trimmed = value?.trim() ?? "";
   return trimmed.length > 0 ? trimmed : null;
+}
+
+function bytesToHex(bytes: Uint8Array): string {
+  return Array.from(bytes)
+    .map(byte => byte.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+/**
+ * One-way id for a Purchase. Browser and server both use this value so GA4
+ * and Meta can dedupe, and neither payload contains the checkout session id.
+ * With HOLLOW_ANALYTICS_EVENT_SECRET set, the id is an HMAC. Without it, the
+ * id is still a SHA-256 and the raw session id is not sent.
+ */
+export async function analyticsEventId(
+  secret: string | undefined,
+  sessionId: string
+): Promise<string> {
+  const material = secret?.trim() ?? "";
+  const encodedId = new TextEncoder().encode(sessionId);
+  if (material) {
+    const key = await crypto.subtle.importKey(
+      "raw",
+      new TextEncoder().encode(material),
+      { name: "HMAC", hash: "SHA-256" },
+      false,
+      ["sign"]
+    );
+    const sig = await crypto.subtle.sign("HMAC", key, encodedId);
+    return bytesToHex(new Uint8Array(sig));
+  }
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(`hollow-purchase:${sessionId}`)
+  );
+  return bytesToHex(new Uint8Array(digest));
 }
 
 async function sha256Hex(value: string): Promise<string> {
@@ -119,13 +157,18 @@ export interface PurchaseInput {
   eventTimeSec?: number;
 }
 
+const PURCHASE_EVENT_ID_RE = /^[0-9a-f]{64}$/;
+
 export async function reportPurchase(
   env: AnalyticsEnv,
   input: PurchaseInput,
   fetchImpl: typeof fetch = fetch
 ): Promise<AnalyticsResult> {
   const eventId = input.eventId.trim();
-  if (!eventId) return { ga4: "skipped", meta: "skipped" };
+  // Refuse checkout session ids. Callers pass analyticsEventId().
+  if (!PURCHASE_EVENT_ID_RE.test(eventId)) {
+    return { ga4: "skipped", meta: "skipped" };
+  }
   const { value, currency } = resolvePurchaseValue(
     input.amountTotalCents,
     input.currency

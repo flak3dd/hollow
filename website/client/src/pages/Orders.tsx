@@ -31,6 +31,13 @@ interface CheckoutStatusResponse {
   keyPrefix?: string | null;
   keyStatus?: string | null;
   accessKey?: string | null;
+  accessKeyReveal?:
+    | "email_required"
+    | "email_mismatch"
+    | "available"
+    | "expired"
+    | "unavailable";
+  analyticsEventId?: string | null;
   revealExpired?: boolean;
   revealExpiresAt?: number | null;
   emailSent?: boolean;
@@ -38,6 +45,30 @@ interface CheckoutStatusResponse {
   portalAvailable?: boolean;
   ga4MeasurementId?: string | null;
   error?: string;
+}
+
+const CHECKOUT_SESSION_RE = /^cs_(live|test)_[A-Za-z0-9]+$/;
+
+function readStashedCheckout(): {
+  sessionId: string;
+  checkout: string | null;
+} {
+  const params = new URLSearchParams(window.location.search);
+  let sessionId = params.get("session_id")?.trim() ?? "";
+  let checkout = params.get("checkout");
+  try {
+    if (!sessionId) {
+      sessionId =
+        sessionStorage.getItem("hollow-checkout-session")?.trim() ?? "";
+    }
+    if (!checkout) {
+      checkout = sessionStorage.getItem("hollow-checkout-state");
+    }
+  } catch {
+    // Private mode can block sessionStorage. The URL still works.
+  }
+  if (!CHECKOUT_SESSION_RE.test(sessionId)) sessionId = "";
+  return { sessionId, checkout };
 }
 
 function formatAmount(amount: number, currency: string) {
@@ -84,12 +115,12 @@ export default function Orders() {
     retry: false,
   });
 
-  const params =
+  const stashed =
     typeof window === "undefined"
-      ? null
-      : new URLSearchParams(window.location.search);
-  const checkout = params?.get("checkout") ?? null;
-  const sessionId = params?.get("session_id")?.trim() ?? "";
+      ? { sessionId: "", checkout: null as string | null }
+      : readStashedCheckout();
+  const checkout = stashed.checkout;
+  const sessionId = stashed.sessionId;
   const hasSessionId = /^cs_(live|test)_[A-Za-z0-9]+$/.test(sessionId);
 
   const authConfigured =
@@ -110,6 +141,8 @@ export default function Orders() {
   const [resendNote, setResendNote] = useState<string | null>(null);
   const [checkoutBusy, setCheckoutBusy] = useState(false);
   const [checkoutError, setCheckoutError] = useState<string | null>(null);
+  const [revealEmail, setRevealEmail] = useState("");
+  const [confirmedEmail, setConfirmedEmail] = useState("");
 
   useEffect(() => {
     if (!hasSessionId) return;
@@ -120,8 +153,10 @@ export default function Orders() {
     async function pollStatus() {
       attempts += 1;
       try {
+        const query = new URLSearchParams({ session_id: sessionId });
+        if (confirmedEmail) query.set("email", confirmedEmail);
         const res = await fetch(
-          `/api/billing/checkout-status?session_id=${encodeURIComponent(sessionId)}`,
+          `/api/billing/checkout-status?${query.toString()}`,
           { cache: "no-store" }
         );
         const data = (await res
@@ -160,20 +195,21 @@ export default function Orders() {
       cancelled = true;
       if (timer) clearTimeout(timer);
     };
-  }, [hasSessionId, sessionId]);
+  }, [hasSessionId, sessionId, confirmedEmail]);
 
   useEffect(() => {
     if (!hasSessionId || sessionStatus?.state !== "confirmed") return;
+    if (!sessionStatus.analyticsEventId) return;
     firePurchaseOnce({
-      eventId: sessionId,
+      eventId: sessionStatus.analyticsEventId,
       amountTotalCents: sessionStatus.amountTotal,
       currency: sessionStatus.currency,
       ga4MeasurementId: sessionStatus.ga4MeasurementId,
     });
   }, [
     hasSessionId,
-    sessionId,
     sessionStatus?.state,
+    sessionStatus?.analyticsEventId,
     sessionStatus?.amountTotal,
     sessionStatus?.currency,
     sessionStatus?.ga4MeasurementId,
@@ -223,7 +259,7 @@ export default function Orders() {
       const res = await fetch("/api/billing/resend-email", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ sessionId }),
+        body: JSON.stringify({ sessionId, email: confirmedEmail }),
       });
       const data = (await res.json().catch(() => ({}))) as {
         sent?: boolean;
@@ -252,7 +288,7 @@ export default function Orders() {
       const res = await fetch("/api/billing/portal", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ sessionId }),
+        body: JSON.stringify({ sessionId, email: confirmedEmail }),
       });
       const data = (await res.json().catch(() => ({}))) as {
         url?: string;
@@ -514,6 +550,39 @@ export default function Orders() {
                         server only keeps a one-way hash.
                       </p>
                     </>
+                  ) : sessionStatus.accessKeyReveal === "email_required" ||
+                    sessionStatus.accessKeyReveal === "email_mismatch" ? (
+                    <form
+                      onSubmit={event => {
+                        event.preventDefault();
+                        setConfirmedEmail(revealEmail.trim().toLowerCase());
+                      }}
+                    >
+                      <p className="orders-small">
+                        Enter the billing email from checkout to show your
+                        Access Key. The checkout link alone is not enough.
+                      </p>
+                      <label className="orders-field" htmlFor="reveal-email">
+                        Billing email
+                        <input
+                          id="reveal-email"
+                          name="email"
+                          type="email"
+                          autoComplete="email"
+                          value={revealEmail}
+                          onChange={event => setRevealEmail(event.target.value)}
+                          required
+                        />
+                      </label>
+                      <button type="submit" className="button secondary">
+                        Show Access Key
+                      </button>
+                      {sessionStatus.accessKeyReveal === "email_mismatch" ? (
+                        <p className="orders-error" role="alert">
+                          That email does not match this order.
+                        </p>
+                      ) : null}
+                    </form>
                   ) : sessionStatus.keyStatus === "revoked" ? (
                     <p className="orders-error">
                       This Access Key has been revoked because the subscription
@@ -544,7 +613,10 @@ export default function Orders() {
                       type="button"
                       className="button secondary"
                       onClick={openBillingPortal}
-                      disabled={portalBusy}
+                      disabled={
+                        portalBusy ||
+                        sessionStatus.accessKeyReveal !== "available"
+                      }
                     >
                       <CreditCard size={16} />{" "}
                       {portalBusy

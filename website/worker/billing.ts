@@ -1,5 +1,6 @@
 import { PRODUCT_FACTS } from "../shared/productFacts";
 import {
+  analyticsEventId,
   publicGa4MeasurementId,
   reportPurchase,
   reportStartTrial,
@@ -59,6 +60,11 @@ export interface BillingEnv {
    */
   HOLLOW_META_PIXEL_ID?: string;
   HOLLOW_META_CAPI_ACCESS_TOKEN?: string;
+  /**
+   * HMAC key for Purchase event ids. When unset, event ids are still a
+   * SHA-256 and the checkout session id is never sent to GA4 or Meta.
+   */
+  HOLLOW_ANALYTICS_EVENT_SECRET?: string;
   /** Must be exactly "true" before the site will open Stripe Checkout. */
   HOLLOW_SALES_ENABLED?: string;
   /** Must be exactly "true" before a live-mode (sk_live_/rk_live_) key is used. */
@@ -1389,7 +1395,10 @@ export async function handleStripeWebhook(
         const customerDetails = asObject(dataObj.customer_details);
         try {
           await reportPurchase(env, {
-            eventId: sessionId,
+            eventId: await analyticsEventId(
+              env.HOLLOW_ANALYTICS_EVENT_SECRET,
+              sessionId
+            ),
             amountTotalCents: asNumber(dataObj.amount_total),
             currency: asString(dataObj.currency),
             email:
@@ -1451,6 +1460,7 @@ export async function handleCheckoutStatus(
   }
 
   const sessionId = url.searchParams.get("session_id")?.trim() || "";
+  const emailParam = (url.searchParams.get("email") || "").trim().toLowerCase();
   if (!CHECKOUT_SESSION_RE.test(sessionId)) {
     return jsonResponse({ error: "Invalid checkout session ID." }, 400);
   }
@@ -1500,23 +1510,43 @@ export async function handleCheckoutStatus(
   let accessKey: string | null = null;
   let revealExpired = false;
   let revealExpiresAt: number | null = null;
+  let accessKeyReveal:
+    | "email_required"
+    | "email_mismatch"
+    | "available"
+    | "expired"
+    | "unavailable" = "unavailable";
+  const emailMatches =
+    emailParam.length > 0 &&
+    sub.customer_email.trim().toLowerCase() === emailParam;
 
   if (keyRow) {
-    if (keyRow.status === "active" && keyRow.reveal_plaintext) {
-      if (keyRow.reveal_expires_at && nowMs <= keyRow.reveal_expires_at) {
-        accessKey = keyRow.reveal_plaintext;
-        revealExpiresAt = keyRow.reveal_expires_at;
+    const withinWindow = Boolean(
+      keyRow.status === "active" &&
+        keyRow.reveal_plaintext &&
+        keyRow.reveal_expires_at &&
+        nowMs <= keyRow.reveal_expires_at
+    );
+    if (withinWindow) {
+      revealExpiresAt = keyRow.reveal_expires_at;
+      if (!emailParam) {
+        accessKeyReveal = "email_required";
+      } else if (!emailMatches) {
+        accessKeyReveal = "email_mismatch";
       } else {
-        revealExpired = true;
-        await db
-          .prepare(
-            "UPDATE access_keys SET reveal_plaintext = NULL WHERE id = ?"
-          )
-          .bind(keyRow.id)
-          .run();
+        accessKey = keyRow.reveal_plaintext;
+        accessKeyReveal = "available";
       }
+    } else if (keyRow.status === "active" && keyRow.reveal_plaintext) {
+      revealExpired = true;
+      accessKeyReveal = "expired";
+      await db
+        .prepare("UPDATE access_keys SET reveal_plaintext = NULL WHERE id = ?")
+        .bind(keyRow.id)
+        .run();
     } else if (keyRow.status === "active") {
       revealExpired = true;
+      accessKeyReveal = "expired";
     }
   }
 
@@ -1534,8 +1564,13 @@ export async function handleCheckoutStatus(
     keyPrefix: keyRow?.key_prefix ?? null,
     keyStatus: keyRow?.status ?? null,
     accessKey,
+    accessKeyReveal,
     revealExpired,
     revealExpiresAt,
+    analyticsEventId: await analyticsEventId(
+      env.HOLLOW_ANALYTICS_EVENT_SECRET,
+      sessionId
+    ),
     emailSent: Boolean(keyRow?.email_sent_at),
     emailConfigured: Boolean(env.EMAIL),
     // Only legacy subscriptions have anything to manage in the portal.
@@ -1570,15 +1605,23 @@ export async function handleResendKeyEmail(
   }
 
   let sessionId = "";
+  let email = "";
   try {
     const parsed = (await request.json()) as Record<string, unknown>;
     sessionId = asString(parsed.sessionId) || "";
+    email = (asString(parsed.email) || "").toLowerCase();
   } catch {
     return jsonResponse({ error: "Invalid JSON request body." }, 400);
   }
 
   if (!CHECKOUT_SESSION_RE.test(sessionId)) {
     return jsonResponse({ error: "Invalid checkout session ID." }, 400);
+  }
+  if (!isDeliverableEmail(email)) {
+    return jsonResponse(
+      { error: "Enter the billing email for this checkout." },
+      403
+    );
   }
 
   const sub = await env.BILLING_DB.prepare(
@@ -1598,8 +1641,16 @@ export async function handleResendKeyEmail(
     .bind(sessionId)
     .first<AccessKeyRow>();
 
-  if (!sub || !keyRow || sub.product_key !== HOLLOW_PRODUCT_KEY) {
-    return jsonResponse({ error: "Checkout session not found." }, 404);
+  if (
+    !sub ||
+    !keyRow ||
+    sub.product_key !== HOLLOW_PRODUCT_KEY ||
+    sub.customer_email.trim().toLowerCase() !== email
+  ) {
+    return jsonResponse(
+      { error: "Enter the billing email for this checkout." },
+      403
+    );
   }
 
   if (
@@ -1662,9 +1713,11 @@ export async function handleCreatePortal(
   }
 
   let sessionId = "";
+  let email = "";
   try {
     const parsed = (await request.json()) as Record<string, unknown>;
     sessionId = asString(parsed.sessionId) || "";
+    email = (asString(parsed.email) || "").toLowerCase();
   } catch {
     return jsonResponse({ error: "Invalid JSON request body." }, 400);
   }
@@ -1672,9 +1725,15 @@ export async function handleCreatePortal(
   if (!CHECKOUT_SESSION_RE.test(sessionId)) {
     return jsonResponse({ error: "Invalid checkout session ID." }, 400);
   }
+  if (!isDeliverableEmail(email)) {
+    return jsonResponse(
+      { error: "Enter the billing email for this checkout." },
+      403
+    );
+  }
 
   const sub = await env.BILLING_DB.prepare(
-    `SELECT stripe_customer_id, stripe_subscription_id, product_key
+    `SELECT stripe_customer_id, stripe_subscription_id, product_key, customer_email
      FROM billing_subscriptions
      WHERE stripe_checkout_session_id = ?`
   )
@@ -1683,7 +1742,19 @@ export async function handleCreatePortal(
       stripe_customer_id: string | null;
       stripe_subscription_id: string | null;
       product_key: string;
+      customer_email: string;
     }>();
+
+  if (
+    !sub ||
+    sub.product_key !== HOLLOW_PRODUCT_KEY ||
+    sub.customer_email.trim().toLowerCase() !== email
+  ) {
+    return jsonResponse(
+      { error: "Enter the billing email for this checkout." },
+      403
+    );
+  }
 
   if (sub && !sub.stripe_subscription_id) {
     return jsonResponse(
@@ -1714,7 +1785,7 @@ export async function handleCreatePortal(
     {
       customer: sub.stripe_customer_id,
       configuration: getPortalConfigId(env),
-      return_url: `${origin}/orders?checkout=success&session_id=${encodeURIComponent(sessionId)}`,
+      return_url: `${origin}/orders`,
     },
     "service"
   );

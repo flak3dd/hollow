@@ -6,7 +6,11 @@ import {
   handleCheckoutStatus,
   handleTrialStart,
 } from "../worker/billing";
-import { reportPurchase, reportStartTrial } from "../worker/conversions";
+import {
+  analyticsEventId,
+  reportPurchase,
+  reportStartTrial,
+} from "../worker/conversions";
 import {
   PURCHASE_FALLBACK_CURRENCY,
   PURCHASE_FALLBACK_VALUE,
@@ -109,8 +113,9 @@ describe("browser purchase event", () => {
     const fbq = vi.fn();
     const gtag = vi.fn();
     const dataLayer: Array<Record<string, unknown>> = [];
+    const eventId = "a".repeat(64);
     const input = {
-      eventId: "cs_live_abc123",
+      eventId,
       amountTotalCents: 1099,
       currency: "usd",
       ga4MeasurementId: MEASUREMENT,
@@ -126,15 +131,15 @@ describe("browser purchase event", () => {
       "track",
       "Purchase",
       { value: 10.99, currency: "USD" },
-      { eventID: "cs_live_abc123" }
+      { eventID: eventId }
     );
     expect(gtag).toHaveBeenCalledWith(
       "event",
       "purchase",
       expect.objectContaining({
         send_to: MEASUREMENT,
-        transaction_id: "cs_live_abc123",
-        event_id: "cs_live_abc123",
+        transaction_id: eventId,
+        event_id: eventId,
         value: 10.99,
         currency: "USD",
       })
@@ -142,13 +147,16 @@ describe("browser purchase event", () => {
     expect(dataLayer).toEqual([
       {
         event: "purchase",
-        event_id: "cs_live_abc123",
-        transaction_id: "cs_live_abc123",
+        event_id: eventId,
+        transaction_id: eventId,
         value: 10.99,
         currency: "USD",
       },
     ]);
     expect(firePurchaseOnce({ ...input, eventId: "not-a-session" })).toBe(
+      false
+    );
+    expect(firePurchaseOnce({ ...input, eventId: "cs_live_abc123" })).toBe(
       false
     );
   });
@@ -158,7 +166,7 @@ describe("browser purchase event", () => {
     const fbq = vi.fn();
     expect(
       firePurchaseOnce({
-        eventId: "cs_test_fallback1",
+        eventId: "b".repeat(64),
         amountTotalCents: null,
         currency: null,
         ga4MeasurementId: null,
@@ -172,7 +180,7 @@ describe("browser purchase event", () => {
       "track",
       "Purchase",
       { value: 9.99, currency: "USD" },
-      { eventID: "cs_test_fallback1" }
+      { eventID: "b".repeat(64) }
     );
     expect(gtag).not.toHaveBeenCalled();
   });
@@ -183,7 +191,7 @@ describe("server purchase and trial events", () => {
     const fetchSpy = vi.spyOn(globalThis, "fetch");
     const result = await reportPurchase(
       {},
-      { eventId: "cs_test_noop", email: "buyer@example.com" }
+      { eventId: "c".repeat(64), email: "buyer@example.com" }
     );
     expect(result).toEqual({ ga4: "skipped", meta: "skipped" });
     expect(await reportStartTrial({}, { eventId: "a".repeat(64) })).toEqual({
@@ -207,7 +215,7 @@ describe("server purchase and trial events", () => {
         HOLLOW_META_CAPI_ACCESS_TOKEN: META_TOKEN,
       },
       {
-        eventId: "cs_live_purchase1",
+        eventId: "d".repeat(64),
         amountTotalCents: null,
         currency: null,
         email: "Buyer@Example.com",
@@ -227,8 +235,8 @@ describe("server purchase and trial events", () => {
     expect(gaBody.events[0]).toMatchObject({
       name: "purchase",
       params: {
-        transaction_id: "cs_live_purchase1",
-        event_id: "cs_live_purchase1",
+        transaction_id: "d".repeat(64),
+        event_id: "d".repeat(64),
         value: 9.99,
         currency: "USD",
       },
@@ -241,11 +249,11 @@ describe("server purchase and trial events", () => {
     const emailHash = await sha256Hex("buyer@example.com");
     expect(metaBody.data[0]).toMatchObject({
       event_name: "Purchase",
-      event_id: "cs_live_purchase1",
+      event_id: "d".repeat(64),
       custom_data: {
         value: 9.99,
         currency: "USD",
-        order_id: "cs_live_purchase1",
+        order_id: "d".repeat(64),
       },
       user_data: { em: [emailHash] },
     });
@@ -256,8 +264,10 @@ describe("server purchase and trial events", () => {
   it("fires Purchase once from checkout.session.completed and exposes only the public measurement id", async () => {
     const env = analyticsEnv();
     const calls: string[] = [];
-    vi.spyOn(globalThis, "fetch").mockImplementation(async input => {
+    const bodies: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       calls.push(String(input));
+      bodies.push(String(init?.body ?? ""));
       return new Response(null, { status: 204 });
     });
     const webhookSecret = env.STRIPE_WEBHOOK_SECRET!;
@@ -309,6 +319,12 @@ describe("server purchase and trial events", () => {
     const replay = await send(payload, "dup");
     expect(await replay.json()).toEqual({ received: true, duplicate: true });
     expect(calls).toHaveLength(2);
+    const purchaseEventId = await analyticsEventId(
+      undefined,
+      "cs_live_hollowpurchase"
+    );
+    expect(bodies.join("\n")).toContain(purchaseEventId);
+    expect(bodies.join("\n")).not.toContain("cs_live_hollowpurchase");
 
     const status = await handleCheckoutStatus(
       new URL(
@@ -319,9 +335,16 @@ describe("server purchase and trial events", () => {
     const statusJson = (await status.json()) as {
       state: string;
       ga4MeasurementId: string | null;
+      accessKey: string | null;
+      accessKeyReveal: string;
+      analyticsEventId: string;
     };
     expect(statusJson.state).toBe("confirmed");
     expect(statusJson.ga4MeasurementId).toBe(MEASUREMENT);
+    expect(statusJson.accessKey).toBeNull();
+    expect(statusJson.accessKeyReveal).toBe("email_required");
+    expect(statusJson.analyticsEventId).toBe(purchaseEventId);
+    expect(JSON.stringify(statusJson)).not.toContain("cs_live_hollowpurchase");
     expect(JSON.stringify(statusJson)).not.toContain(GA_SECRET);
     expect(JSON.stringify(statusJson)).not.toContain(META_TOKEN);
 
