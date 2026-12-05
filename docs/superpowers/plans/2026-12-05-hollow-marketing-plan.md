@@ -19,7 +19,7 @@ Confirmed by reading code, not copy. Two numbers on the site are wrong in opposi
 | Per-profile browser isolation (own user-data dir, own CDP port, own proxy, own branded `.app`) | Shipped, core architecture | `crates/supervisor`, `crates/gateway`, `crates/profile` | ✅ Foundation |
 | Unlimited profiles, no metering | No profile cap exists anywhere | no cap in `crates/store`, `crates/api` | ✅ **The wedge** |
 | 4-Pillar, 10-Gate coherence audit + 1-click auto-fix | Real, named in code, gates `G1`–`G10` | `crates/api/src/fingerprint.rs:230` *("Runs the 4-Pillar, 10-Gate Multiplicative Coherence & Hygiene Audit")*, `:263`, `:602`, `:606` | ✅ Hero claim |
-| Stable validator check ids | **44** distinct ids emitted | `crates/validator/src/lib.rs` (`Finding::new`) | ✅ But see §4-B |
+| Stable validator check ids | **53** distinct ids emitted | `crates/validator/src/lib.rs` (`Finding::new`) | ✅ Verified via `PRODUCT_FACTS.validatorChecks` |
 | Built-in AI agent, bring your own model | Ollama, vLLM, LM Studio, OpenRouter, OpenAI, any OpenAI-compatible | `crates/api/src/harness/config.rs` (`endpoints`, `base_url`) | ✅ Differentiator |
 | Three-tier harness with automatic failover | `Tier1 Grok Build` → `Tier2 external ACP` → `Tier3 minimal builtin` | `harness/driver.rs:22-35`, `harness/coordinator.rs:1186` (`execute_failover_ladder`) | ✅ **New, unmarketed** |
 | 1-turn JSON-schema self-repair | Violating verdict triggers one corrective turn, then fails closed | `harness/coordinator.rs:1642` (`repair_verdict_once`), `:1677` (`schema_repair`) | ✅ **New, unmarketed** |
@@ -172,7 +172,7 @@ Three practical reasons this cannot survive the month:
 
 > **Separate browser profiles you can actually verify.**
 >
-> Every profile gets its own device fingerprint, proxy, cookies and browser window — on your Mac, not in someone's cloud. Run a 44-check coherence audit before you open a site, fix drift in one click, and hand any profile to an AI agent when you want to.
+> Every profile gets its own device fingerprint, proxy, cookies and browser window — on your Mac, not in someone's cloud. Run a 53-check coherence audit before you open a site, fix drift in one click, and hand any profile to an AI agent when you want to.
 
 Keep the SEO term "browser profiles." Drop "undetectable" everywhere except one page that explains *why Hollow refuses to promise it* — that page is a trust asset, and it is the single best organic-search magnet available to an anti-detect vendor.
 
@@ -201,7 +201,7 @@ It is factual, checkable, and it converts the missing free tier from a weakness 
 | Level | Message | Proof a buyer can run |
 |---|---|---|
 | **Roof** | Separate profiles you can verify, on your own Mac, for one flat price. | `hollow-validator --port <cdp>`, `spctl -a -vv` |
-| **Pillar 1 — Verify** | 4 pillars, 10 gates, 44 checks, stable ids, CI-friendly exit codes. | `docs/validator-checks.md`, `hollow-validator` CLI |
+| **Pillar 1 — Verify** | 4 pillars, 10 gates, 53 checks, stable ids, CI-friendly exit codes. | `docs/validator-checks.md`, `hollow-validator` CLI |
 | **Pillar 2 — Isolate** | Own user-data dir, own CDP port, own proxy, own branded `.app`, own downloads dir. | `task-downloads/` with SHA-256 per file |
 | **Pillar 3 — Automate** | BYO-model agent, 3-tier failover, 1-turn schema self-repair, sharded batches, webhooks. | `execute_failover_ladder`, `repair_verdict_once`, `shard_inputs` |
 | **Pillar 4 — Own** | Local-first, no account, XChaCha20-Poly1305 at rest, Keychain, blind credential fills. | `HOLLOW_DATA_DIR` on your disk; sealed `license-key.sealed` |
@@ -245,7 +245,7 @@ No broad paid social. The category is restricted, targeting is hard, and CAC wou
 | 1 | **Owned site + SEO** | `/antidetect-browser-for-mac` already targets the right term; the comparison page vs. 4 named competitors is genuinely good content | $0 | Organic → download rate |
 | 2 | **Developer/automation communities** | Show HN, r/automation, r/webscraping, Claude/Cursor/MCP Discords. The MCP + harness story is *native* content here | $0 | Qualified signups |
 | 3 | **Paid search, exact-match only** | Bottom-funnel: "antidetect browser mac", "multilogin alternative", "gologin pricing", "browser profile isolation" | $300–600, capped low | Purchase (needs §4-C) |
-| 4 | **Content/SEO moat** | "Why we don't promise undetectable", "The math of per-profile pricing", "What 44 coherence checks actually test" | $0 | Indexed, ranking |
+| 4 | **Content/SEO moat** | "Why we don't promise undetectable", "The math of per-profile pricing", "What 53 coherence checks actually test" | $0 | Indexed, ranking |
 | 5 | **X / LinkedIn** | Operator-to-operator technical posts; assets already written in `docs/marketing/social/` | $0 | Referral traffic |
 | 6 | **YouTube/short-form** | Three MP4s already exist and are unused | $0 | View → site |
 
@@ -269,7 +269,7 @@ Weeks 1–2 are engineering and copy. Weeks 3–4 are distribution. Nothing is p
 | **3** | Trial → 7 days (app **and** worker); surface above the fold; rewrite FAQ #1 | `TrialManager.swift:36`, `worker/billing.ts:61`, `macCopy.ts:13` | Trial copy visible without scrolling; app and server agree on 7 |
 | **4** | Fire `Purchase`/`Subscribe` server-side + `/orders`; add `CompleteRegistration` on trial start | `worker/billing.ts:1310`, `Orders.tsx` | Stripe test purchase produces a purchase event |
 | **5** | Turn on the lead form with a real backend; add footer links; add `/changelog` stub | `EarlyAccessForm.tsx:13`, `routers.ts`, `App.tsx` | A submitted email lands in the DB |
-| **6** | Reconcile the two numbers: add 5 missing check rows; set 44 checks / 76 tools everywhere | `validator-checks.md`, `FingerprintView.swift`, `Home.tsx:178,501,648,1748,1769`, `macCopy.ts:17`, `FirstRunTourView.swift:38` | One number per fact, sitewide, verifiable by CLI/MCP |
+| **6** | Reconcile the two numbers: add missing check rows; set 53 checks / 76 tools everywhere (`PRODUCT_FACTS`) | `validator-checks.md`, `FingerprintView.swift`, `Home.tsx:178,501,648,1748,1769`, `macCopy.ts:17`, `FirstRunTourView.swift:38` | One number per fact, sitewide, verifiable by CLI/MCP |
 | **7** | Fix the Preferences licence pane (prefix, host, field name) or remove it | `PreferencesView.swift:409,416,425` | A real `HLW-…` key activates from any in-app path |
 
 ### Week 2 — Content and assets
@@ -278,9 +278,9 @@ Weeks 1–2 are engineering and copy. Weeks 3–4 are distribution. Nothing is p
 |---|---|---|
 | **8** | Publish "Why Hollow doesn't promise you'll be undetectable" | Hosted on `/changelog` or a new `/notes` route |
 | **9** | Rebuild the comparison-page lede around the pricing-inversion thesis | Hero + comparison page consistent |
-| **10** | Rewrite `FEATURE-LIST.md` to 76 tools / 44 checks and add the 5 unmarketed capabilities | No stale number in `docs/marketing/` |
+| **10** | Rewrite `FEATURE-LIST.md` to 76 tools / 53 checks and add the 5 unmarketed capabilities | No stale number in `docs/marketing/` |
 | **11** | Cut the unused promo images + one MP4 into 3 short posts | 3 assets scheduled |
-| **12** | Publish "What 44 coherence checks actually test" (technical, real check ids) | Indexed |
+| **12** | Publish "What 53 coherence checks actually test" (technical, real check ids) | Indexed |
 | **13** | Publish the MCP angle: "three isolated profiles, three proxies, one `hollow-mcp`" | Indexed |
 | **14** | Buffer / fix what week 1 broke | `pnpm check` green, site loads clean |
 
@@ -322,7 +322,7 @@ Weeks 1–2 are engineering and copy. Weeks 3–4 are distribution. Nothing is p
 | Screen recordings | **3** MP4 + 1 poster | `docs/marketing/recordings/` | Unused |
 | Logos | 8 SVG + 8 PNG | `docs/marketing/brand/logos/` | Available |
 | Email templates | **6** HTML | `docs/marketing/templates/` | Ready; several marked HOLD |
-| Social copy library | Threads, LinkedIn, Reels scripts, carousels, Meta ads | `docs/marketing/social/` | Written; numbers need updating to 76 / 44 |
+| Social copy library | Threads, LinkedIn, Reels scripts, carousels, Meta ads | `docs/marketing/social/` | Written; numbers need updating to 76 / 53 |
 
 **Decision, stated plainly: produce no new promotional assets this month.** Nine images and three videos sit unused; making a tenth is procrastination. The only new artefacts worth creating are the two technical articles in week 2, because they are the ones that rank and convert.
 
@@ -354,7 +354,7 @@ Written to be accurate to what shipped and to survive ad review.
 **Hero H1 + sub**
 > Separate browser profiles you can actually verify.
 >
-> Every profile gets its own device fingerprint, proxy, cookies and browser window — on your Mac, not in someone's cloud. Run a 44-check coherence audit before you open a site, fix drift in one click, and hand any profile to an AI agent when you want to.
+> Every profile gets its own device fingerprint, proxy, cookies and browser window — on your Mac, not in someone's cloud. Run a 53-check coherence audit before you open a site, fix drift in one click, and hand any profile to an AI agent when you want to.
 
 **Trial line (replaces "There is no free plan on the site")**
 > Start a 7-day trial — no card to download. Then US$9.99/month, unlimited profiles, cancel anytime.

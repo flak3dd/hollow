@@ -340,6 +340,9 @@ export default function Orders() {
 
   return (
     <div className="orders-page">
+      <a className="skip-link" href="#main">
+        Skip to content
+      </a>
       <header className="header">
         <div className="header-inner">
           <Link href="/" className="brand">
@@ -358,7 +361,7 @@ export default function Orders() {
           </Link>
         </div>
       </header>
-      <main className="orders-main">
+      <main id="main" className="orders-main">
         <span className="eyebrow">
           <span className="eyebrow-dot" /> SUBSCRIPTION &amp; ACCESS
         </span>

@@ -1,3 +1,8 @@
+/**
+ * Dev-only local Vite preview server (`pnpm dev`).
+ * Production runs exclusively on Cloudflare Workers (`worker/index.ts`), which
+ * owns live Stripe Checkout, webhooks (`worker/billing.ts`), D1, and R2.
+ */
 import "dotenv/config";
 import express from "express";
 import { createServer } from "http";
@@ -7,17 +12,11 @@ import { publicPlatformScript } from "./publicConfig";
 import { appRouter } from "../routers";
 import { createContext } from "./context";
 import { serveStatic, setupVite } from "./vite";
-import { stripeWebhook } from "../stripeWebhook";
 import { registerStorageProxy } from "./storageProxy";
 
 async function startServer() {
   const app = express();
   const server = createServer(app);
-  app.post(
-    "/api/stripe/webhook",
-    express.raw({ type: "application/json", limit: "2mb" }),
-    stripeWebhook
-  );
   app.use(express.json({ limit: "2mb" }));
   app.use(express.urlencoded({ limit: "2mb", extended: true }));
   app.get("/api/health", (_req, res) => res.json({ status: "ok" }));

@@ -242,9 +242,9 @@ Evidence: `apps/HollowApp/Sources/HollowApp/AppModel.swift:269-274` (`/// The wo
 
 **Remedy:** state the trial in the hero note and purchase card, and rewrite the FAQ answer at `macCopy.ts:12-13`:
 
-> "Hollow is US$9.99 a month after a 2-day free trial. No card required to start."
+> "Hollow is US$9.99 a month after a 7-day free trial. No card required to start."
 
-Then either add "2-day free trial" to Hollow's own column (`macCopy.ts:76-79`) or drop the "Free tier" row, so the table stops contradicting itself.
+Then either add "7-day free trial" to Hollow's own column (`macCopy.ts:76-79`) or drop the "Free tier" row, so the table stops contradicting itself.
 
 **Verify:**
 ```bash

@@ -4,7 +4,7 @@ import { PRIVACY_PAGE } from "@shared/seo";
 import { usePageMeta } from "@/usePageMeta";
 import { ArrowLeft, FileText, Lock, Shield } from "lucide-react";
 
-const LAST_UPDATED = "November 25, 2026";
+const LAST_UPDATED = "December 6, 2026";
 
 const SECTIONS = [
   { id: "scope", label: "01 Scope" },
@@ -13,7 +13,7 @@ const SECTIONS = [
   { id: "third-parties", label: "04 Third Parties" },
   { id: "how-we-use", label: "05 How We Use Data" },
   { id: "cookies", label: "06 Cookies" },
-  { id: "meta-pixel", label: "07 Meta Pixel" },
+  { id: "meta-pixel", label: "07 Meta & Google Tags" },
   { id: "sharing", label: "08 Data Sharing" },
   { id: "retention", label: "09 Retention" },
   { id: "rights", label: "10 Your Rights" },
@@ -30,6 +30,9 @@ export default function Privacy() {
 
   return (
     <div id="top" className="legal-page">
+      <a className="skip-link" href="#main">
+        Skip to content
+      </a>
       <header className="header">
         <div className="header-inner">
           <Link href="/" className="brand">
@@ -110,8 +113,9 @@ export default function Privacy() {
               <strong>Local Mac app, standard website</strong>
               <p>
                 Browser profiles stay on your computer. This website uses
-                Cloudflare for hosting and the Meta Pixel to measure ads, as
-                explained below.
+                Cloudflare for hosting, Stripe for billing, and Meta Pixel and
+                Google tags to measure downloads and subscriptions, as explained
+                below.
               </p>
             </div>
           </div>
@@ -235,9 +239,11 @@ export default function Privacy() {
                 .
               </li>
               <li>
-                <strong>Advertising measurement:</strong> When you visit this
-                website, the Meta Pixel (described in the Meta Pixel section)
-                may send page-visit information to Meta, as set out below.
+                <strong>Advertising &amp; conversion measurement:</strong> When
+                you visit this website, download the macOS installer, or
+                complete checkout, the Meta Pixel and Google Tag Manager /
+                Google Ads tags (described below) may send page-visit and
+                hashed-event conversion signals to Meta and Google.
               </li>
             </ul>
           </section>
@@ -308,9 +314,9 @@ export default function Privacy() {
             </ul>
             <p>
               We do <strong>not</strong> sell your personal information. We use
-              the Meta Pixel so that advertising on Meta properties can be
-              measured, which means page-visit information is sent to Meta as
-              described in the Meta Pixel section below.
+              the Meta Pixel and Google Tag Manager / Google Ads tags so that
+              advertising and conversion events on Meta and Google properties
+              can be measured, as described below.
             </p>
           </section>
 
@@ -322,12 +328,12 @@ export default function Privacy() {
               Cookies on hollowbrowser.com
             </h2>
             <p>
-              When account sign-in or checkout is enabled, strictly necessary
-              HttpOnly session cookies may be set to authenticate your session
-              and display your purchase history on <code>/orders</code>. The
-              Meta Pixel, described in the next section, may also store or read
-              identifiers such as <code>_fbp</code> in your browser so Meta can
-              measure advertising.
+              Strictly necessary storage may be used to display your checkout
+              confirmation on <code>/orders</code>. The Meta Pixel and Google
+              tags, described in the next section, may also store or read
+              advertising and analytics identifiers such as <code>_fbp</code>,{" "}
+              <code>_gcl_au</code>, and <code>_ga</code> in your browser to
+              measure downloads and subscriptions.
             </p>
           </section>
 
@@ -336,28 +342,30 @@ export default function Privacy() {
               <span className="legal-num" aria-hidden="true">
                 07
               </span>{" "}
-              Meta Pixel
+              Meta Pixel &amp; Google Tags
             </h2>
             <p>
-              <a href="https://hollowbrowser.com">hollowbrowser.com</a> uses the
-              Meta Pixel (a tag from Meta Platforms, Inc.) on every page,
-              including this policy, the Terms of Service, the Mac landing page,
-              and the not-found page. We use it to measure whether advertising
-              on Meta properties (such as Facebook or Instagram) brought people
-              to this website, and which pages were viewed.
+              <a href="https://hollowbrowser.com">hollowbrowser.com</a> loads
+              the Meta Pixel (from Meta Platforms, Inc.) and Google Tag Manager
+              / Google Ads tags (<code>gtag.js</code>, from Google LLC) on
+              public pages. When configured, our server may also send hashed,
+              deduplicated subscription and trial-start conversion events via
+              the Meta Conversions API and Google Analytics Measurement
+              Protocol. Checkout session IDs are stripped from confirmation URLs
+              and one-way hashed before conversion events are sent.
             </p>
             <p>
-              When the pixel runs, Meta may receive your IP address, browser and
-              device information, the page address, and a pixel or cookie
-              identifier. Meta processes that information under its own privacy
-              policy. We do not use the pixel to collect payment card details or
-              account passwords, and it is not loaded inside the Hollow desktop
-              application.
+              When these tags run, Meta and Google may receive your IP address,
+              browser and device information, the page address, and cookie or
+              click identifiers. Meta and Google process that information under
+              their own privacy policies. We do not use these tags to collect
+              payment card details or account passwords, and neither tag is
+              loaded inside the Hollow desktop application.
             </p>
             <p>
               You can block or delete advertising cookies in your browser
-              settings, and, where Meta provides them, through Meta&apos;s ad
-              preferences or a browser&apos;s tracking-prevention controls.
+              settings, through Google and Meta ad-preference controls, or via
+              your browser&apos;s tracking-prevention settings.
             </p>
           </section>
 
@@ -374,17 +382,18 @@ export default function Privacy() {
             <ul>
               <li>
                 <strong>Infrastructure &amp; hosting:</strong> Cloudflare
-                (Workers, R2 object storage, DNS, and edge security) to host the
-                website and deliver software packages;
+                (Workers, D1, R2 object storage, Email Routing/Sending, DNS, and
+                edge security) to host the website, store subscription/lead
+                records, and deliver software packages and Access Key emails;
               </li>
               <li>
-                <strong>Advertising measurement:</strong> Meta Platforms, Inc.,
-                which receives the page-visit information described in the Meta
-                Pixel section so that ads on Meta properties can be measured;
+                <strong>Advertising &amp; analytics measurement:</strong> Meta
+                Platforms, Inc. and Google LLC, which receive the website visit
+                and hashed conversion signals described above;
               </li>
               <li>
-                <strong>Payment processing (when active):</strong> Stripe or our
-                designated payment processor to process subscription payments
+                <strong>Payment processing:</strong> Stripe to process
+                subscription payments, calculate tax, host the Billing Portal,
                 and prevent payment fraud;
               </li>
               <li>

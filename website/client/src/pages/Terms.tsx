@@ -30,6 +30,9 @@ export default function Terms() {
 
   return (
     <div id="top" className="legal-page">
+      <a className="skip-link" href="#main">
+        Skip to content
+      </a>
       <header className="header">
         <div className="header-inner">
           <Link href="/" className="brand">
