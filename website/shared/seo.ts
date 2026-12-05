@@ -1,4 +1,10 @@
 import { MAC_FAQS } from "./macCopy";
+import {
+  PRODUCT_PAGES,
+  productPageFor,
+  type ProductPageCopy,
+  type ProductPageKind,
+} from "./productPages";
 
 export const SITE_ORIGIN = "https://hollowbrowser.com";
 export const META_PIXEL_ID = "2185965598683269";
@@ -31,6 +37,7 @@ export type RouteKind =
   | "privacy"
   | "orders"
   | "mac"
+  | "product"
   | "notfound";
 
 export interface RouteSeo {
@@ -45,7 +52,21 @@ export interface RouteSeo {
   fallbackMain: string;
 }
 
-export const INDEXABLE_PATHS = ["/", "/terms", "/privacy", MAC_PATH] as const;
+export const PRODUCT_PATHS = [
+  "/automation",
+  "/integrations",
+  "/self-host",
+  "/download",
+  "/pricing",
+] as const satisfies readonly `/${ProductPageKind}`[];
+
+export const INDEXABLE_PATHS = [
+  "/",
+  ...PRODUCT_PATHS,
+  "/terms",
+  "/privacy",
+  MAC_PATH,
+] as const;
 
 const HOME_TITLE = "Hollow — Isolated Browser Profiles for macOS";
 const HOME_DESCRIPTION =
@@ -91,14 +112,16 @@ const HOME_FALLBACK = `<main class="fallback">
           Hollow gives your Mac separate browser profiles—each with its own
           Chrome 146 device preset, optional Hollow Engine build, proxy, and
           encrypted cookies—plus a four-tier AI harness and 76 MCP tools.
-          A 7-day trial needs no card. Windows is coming later.
+          A 7-day trial needs no card. A Windows client and an iOS companion
+          are in preview.
         </p>
         <nav>
           <a href="#inside">Inside Hollow</a> ·
-          <a href="#profile-settings">Profile settings</a> ·
-          <a href="#automation">Automation</a> ·
-          <a href="/antidetect-browser-for-mac">Mac</a> ·
-          <a href="#availability">Downloads</a>
+          <a href="/automation">Automation</a> ·
+          <a href="/integrations">Integrations</a> ·
+          <a href="/self-host">Self-host</a> ·
+          <a href="/pricing">Pricing</a> ·
+          <a href="/download">Download</a>
         </nav>
         <section id="inside">
           <h2>A closer look at Hollow for macOS</h2>
@@ -142,9 +165,10 @@ const HOME_FALLBACK = `<main class="fallback">
           <p>
             <a href="/downloads/Hollow-macOS.dmg"
               >Download for macOS (.dmg)</a
-            >: for Macs with Apple silicon (M1 or later). Control-click
-            Hollow.app and choose Open on first launch, then sign in with your
-            billing email and Access Key. Windows is coming later.
+            >: for Macs with Apple silicon (M1 or later). The app is Developer
+            ID signed but not yet notarized, so choose Open Anyway on first
+            launch. Windows is a developer preview built from source, and the
+            iOS companion pairs over an HTTPS tunnel; neither is on sale.
           </p>
           <p>
             Hollow is US$9.99 a month through Stripe Checkout (plus any local
@@ -332,6 +356,68 @@ const ORDERS_SEO: RouteSeo = {
   fallbackMain: ORDERS_FALLBACK,
 };
 
+function fallbackInline(text: string): string {
+  return text
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replace(/`([^`]+)`/g, "<code>$1</code>");
+}
+
+/** Static HTML for crawlers and no-JS visitors, built from the same copy as the page. */
+function productFallback(page: ProductPageCopy): string {
+  const parts: string[] = [
+    `<main class="fallback">`,
+    `        <p><a href="/">Hollow</a></p>`,
+    `        <h1>${fallbackInline(page.h1)}</h1>`,
+    ...page.lead.map(p => `        <p>${fallbackInline(p)}</p>`),
+  ];
+  for (const section of page.sections) {
+    parts.push(`        <section id="${section.id}">`);
+    parts.push(`          <h2>${fallbackInline(section.heading)}</h2>`);
+    for (const p of section.paragraphs ?? []) {
+      parts.push(`          <p>${fallbackInline(p)}</p>`);
+    }
+    const items = [...(section.steps ?? []), ...(section.bullets ?? [])];
+    if (items.length) {
+      parts.push(
+        `          <ul>${items.map(i => `<li>${fallbackInline(i)}</li>`).join("")}</ul>`
+      );
+    }
+    if (section.table) {
+      parts.push(
+        `          <ul>${section.table.rows
+          .map(r => `<li>${r.map(fallbackInline).join(" — ")}</li>`)
+          .join("")}</ul>`
+      );
+    }
+    parts.push(`        </section>`);
+  }
+  parts.push(
+    `        <p><a href="/downloads/Hollow-macOS.dmg">Download for macOS</a> · <a href="/pricing">Pricing</a> · <a href="/">Back to Hollow</a></p>`,
+    `      </main>`
+  );
+  return parts.join("\n");
+}
+
+function productSeo(page: ProductPageCopy): RouteSeo {
+  return {
+    path: page.path,
+    kind: "product",
+    title: page.title,
+    description: page.description,
+    h1: page.h1,
+    canonical: `${SITE_ORIGIN}${page.path}`,
+    indexable: true,
+    jsonLd: null, // filled below after webPageLd() is defined
+    fallbackMain: productFallback(page),
+  };
+}
+
+const PRODUCT_SEO_BY_PATH = new Map<string, RouteSeo>(
+  PRODUCT_PAGES.map(page => [page.path, productSeo(page)])
+);
+
 const NOTFOUND_SEO: RouteSeo = {
   path: "/404",
   kind: "notfound",
@@ -399,6 +485,8 @@ export function routeSeo(pathname: string): RouteSeo {
   if (path === "/privacy") return PRIVACY_SEO;
   if (path === MAC_PATH) return MAC_SEO;
   if (path === "/orders") return ORDERS_SEO;
+  const product = PRODUCT_SEO_BY_PATH.get(path);
+  if (product) return product;
   return NOTFOUND_SEO;
 }
 
@@ -412,6 +500,7 @@ export function isDocumentPath(pathname: string): boolean {
 
 export const PRERENDER_PATHS = [
   "/",
+  ...PRODUCT_PATHS,
   "/terms",
   "/privacy",
   MAC_PATH,
@@ -707,7 +796,8 @@ export type PublicPath =
   | "/privacy"
   | "/orders"
   | "/404"
-  | typeof MAC_PATH;
+  | typeof MAC_PATH
+  | (typeof PRODUCT_PATHS)[number];
 
 export interface PageImage {
   path: string;
@@ -757,7 +847,8 @@ export function isKnownHtmlRoute(pathname: string): boolean {
     path === "/privacy" ||
     path === "/orders" ||
     path === MAC_PATH ||
-    path === "/404"
+    path === "/404" ||
+    (PRODUCT_PATHS as readonly string[]).includes(path)
   );
 }
 
@@ -838,6 +929,10 @@ PRIVACY_SEO.jsonLd = webPageLd(
   "/privacy"
 );
 
+for (const seo of PRODUCT_SEO_BY_PATH.values()) {
+  seo.jsonLd = webPageLd(seo.title, seo.description, seo.path);
+}
+
 export const HOME_PAGE: PageMeta = toPageMeta(HOME_SEO, "/");
 export const TERMS_PAGE: PageMeta = toPageMeta(TERMS_SEO, "/terms");
 export const PRIVACY_PAGE: PageMeta = toPageMeta(PRIVACY_SEO, "/privacy");
@@ -845,9 +940,27 @@ export const MAC_PAGE: PageMeta = toPageMeta(MAC_SEO, MAC_PATH);
 export const ORDERS_PAGE: PageMeta = toPageMeta(ORDERS_SEO, "/orders");
 export const NOT_FOUND_PAGE: PageMeta = toPageMeta(NOTFOUND_SEO, "/404");
 
+/** Page metadata for the product pages, keyed by path. */
+export const PRODUCT_PAGE_META: Readonly<Record<string, PageMeta>> =
+  Object.fromEntries(
+    PRODUCT_PATHS.map(path => [
+      path,
+      toPageMeta(PRODUCT_SEO_BY_PATH.get(path)!, path),
+    ])
+  );
+
+export function productPageMeta(path: string): PageMeta {
+  const meta = PRODUCT_PAGE_META[path];
+  if (!meta || !productPageFor(path)) {
+    throw new Error(`No product page for ${path}`);
+  }
+  return meta;
+}
+
 /** Routes that render a real document. `/404` is only the not-found template. */
 export const PUBLIC_PAGES: readonly PageMeta[] = [
   HOME_PAGE,
+  ...PRODUCT_PATHS.map(path => PRODUCT_PAGE_META[path]),
   TERMS_PAGE,
   PRIVACY_PAGE,
   MAC_PAGE,

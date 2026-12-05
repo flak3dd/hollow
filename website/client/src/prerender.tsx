@@ -11,12 +11,15 @@ import NotFound from "@/pages/NotFound";
 import Orders from "@/pages/Orders";
 import Privacy from "@/pages/Privacy";
 import Terms from "@/pages/Terms";
+import ProductPage from "@/pages/ProductPage";
 import {
   HOME_PAGE,
   MAC_PAGE,
   NOT_FOUND_PAGE,
   ORDERS_PAGE,
   PRIVACY_PAGE,
+  PRODUCT_PAGE_META,
+  PRODUCT_PATHS,
   TERMS_PAGE,
   absoluteAssetUrl,
   canonicalUrl,
@@ -32,6 +35,7 @@ const PAGES_BY_PATH: Record<string, PageMeta> = {
   "/antidetect-browser-for-mac": MAC_PAGE,
   "/orders": ORDERS_PAGE,
   "/404": NOT_FOUND_PAGE,
+  ...PRODUCT_PAGE_META,
 };
 
 export const PRERENDER_OUTPUTS: { path: string; outfile: string }[] = [
@@ -42,6 +46,10 @@ export const PRERENDER_OUTPUTS: { path: string; outfile: string }[] = [
     outfile: "antidetect-browser-for-mac/index.html",
   },
   { path: "/orders", outfile: "orders/index.html" },
+  ...PRODUCT_PATHS.map(path => ({
+    path,
+    outfile: `${path.slice(1)}/index.html`,
+  })),
   { path: "/404", outfile: "404.html" },
   // Write the homepage last so a leftover SSR of "/" cannot be used as the
   // document shell for the other routes.
@@ -69,6 +77,9 @@ function treeFor(path: string): ReactElement {
     case "/404":
       return createElement(NotFound);
     default:
+      if ((PRODUCT_PATHS as readonly string[]).includes(path)) {
+        return createElement(ProductPage, { path });
+      }
       throw new Error(`No prerender view for ${path}`);
   }
 }

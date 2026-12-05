@@ -1,8 +1,44 @@
 {
   "routes": [
-    { "path": "/", "title": "Hollow — Browser Profiles for macOS & Windows" },
-    { "path": "/orders", "title": "Purchase history" },
-    { "path": "/terms", "title": "Terms of Service — Hollow" },
-    { "path": "/privacy", "title": "Privacy Policy — Hollow" }
+    {
+      "path": "/",
+      "title": "Hollow — Isolated Browser Profiles for macOS"
+    },
+    {
+      "path": "/automation",
+      "title": "Browser agents you can steer and audit — Hollow"
+    },
+    {
+      "path": "/integrations",
+      "title": "Hollow integrations: 76 MCP tools, local API, CLI, and AI models"
+    },
+    {
+      "path": "/self-host",
+      "title": "Run Hollow headless with hollow-node and Docker"
+    },
+    {
+      "path": "/download",
+      "title": "Download Hollow for macOS — Windows and iOS status"
+    },
+    {
+      "path": "/pricing",
+      "title": "Hollow pricing — 7-day trial, then US$9.99 a month"
+    },
+    {
+      "path": "/antidetect-browser-for-mac",
+      "title": "Anti-detect browser for Mac | Hollow"
+    },
+    {
+      "path": "/orders",
+      "title": "Purchase history"
+    },
+    {
+      "path": "/terms",
+      "title": "Terms of Service — Hollow"
+    },
+    {
+      "path": "/privacy",
+      "title": "Privacy Policy — Hollow"
+    }
   ]
 }

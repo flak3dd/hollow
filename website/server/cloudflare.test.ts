@@ -304,7 +304,7 @@ describe("cloudflare worker handler", () => {
     expect(nfAssets.status).toBe(404);
     expect(nfAssets.headers.get("X-Robots-Tag")).toBe("noindex, nofollow");
 
-    for (const path of ["/blog", "/pricing", "/docs", "/features", "/faq"]) {
+    for (const path of ["/blog", "/roadmap", "/docs", "/features", "/faq"]) {
       const res = await worker.fetch(
         new Request(`https://hollow.example${path}`),
         createTestEnv(),
@@ -335,7 +335,7 @@ describe("cloudflare worker handler", () => {
       "terms/index.html": new TextEncoder().encode("<html>Terms page</html>"),
     });
     const pricing = await worker.fetch(
-      new Request("https://hollow.example/pricing"),
+      new Request("https://hollow.example/roadmap"),
       { SITE_ASSETS: styled },
       dummyCtx
     );
@@ -438,7 +438,7 @@ describe("cloudflare worker handler", () => {
     );
     expect(xml).not.toContain("/orders");
     expect(xml).not.toContain("/blog");
-    expect(xml).not.toContain("/pricing");
+    expect(xml).toContain("https://hollowbrowser.com/pricing</loc>");
     expect(xml).not.toContain("/docs");
 
     const head = await worker.fetch(

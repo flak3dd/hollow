@@ -82,6 +82,11 @@ describe("route SEO helpers", () => {
     expect(xml).not.toContain("/blog");
     expect(INDEXABLE_PATHS).toEqual([
       "/",
+      "/automation",
+      "/integrations",
+      "/self-host",
+      "/download",
+      "/pricing",
       "/terms",
       "/privacy",
       "/antidetect-browser-for-mac",
@@ -133,8 +138,12 @@ describe("route SEO helpers", () => {
     const terms = applyRouteHtml(homepageShell, routeSeo("/terms"));
     const home = applyRouteHtml(homepageShell, routeSeo("/"));
     expect(terms).not.toBe(home);
-    expect(terms).not.toContain("Separate browser profiles you can actually verify.");
-    expect(home).toContain("Separate browser profiles you can actually verify.");
+    expect(terms).not.toContain(
+      "Separate browser profiles you can actually verify."
+    );
+    expect(home).toContain(
+      "Separate browser profiles you can actually verify."
+    );
     expect(JSON.stringify(homepageJsonLd)).toContain("macOS");
     expect(JSON.stringify(homepageJsonLd)).not.toContain("offers");
   });
@@ -161,7 +170,7 @@ describe("worker crawl and document responses", () => {
   it("returns HTTP 404 with a unique not-found body for unknown routes", async () => {
     for (const path of [
       "/blog",
-      "/pricing",
+      "/roadmap",
       "/docs",
       "/features",
       "/faq",
