@@ -105,7 +105,7 @@ nonisolated struct AgentStatusIntent: AppIntent {
     }
 }
 
-nonisolated struct RunRoutineIntent: AppIntent {
+struct RunRoutineIntent: AppIntent {
     static let title: LocalizedStringResource = "Run a Hollow routine"
     static let description = IntentDescription("Starts one of your saved routines on your Hollow Mac.")
 

@@ -13,5 +13,8 @@ schemars.workspace = true
 thiserror.workspace = true
 uuid.workspace = true
 time.workspace = true
+# Unmaintained (RUSTSEC-2026-0543, RUSTSEC-2026-0555) with no fixed release.
+# Kept for timezone offsets only. cargo-audit ignores them in /audit.toml
+# until this crate moves to jiff.
 chrono-tz = { version = "0.10", default-features = false, features = ["std"] }
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
