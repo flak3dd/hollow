@@ -30,6 +30,21 @@ Live subscription checkout is **on**. `wrangler.jsonc` sets `HOLLOW_SALES_ENABLE
 
 The app's 7-day card-free trial is recorded per device by `POST /api/trial/start` in the `hollow-billing` D1 database, so reinstalling does not restart it.
 
+## Conversion measurement
+
+Purchase and trial events are sent only when the matching Worker values are set. A blank or missing value skips that platform. Checkout, licensing, and trials still succeed. Set secrets with `wrangler secret put` (or as Worker secrets in the Cloudflare dashboard). Do not commit them. No D1 migration is required for this.
+
+| Name                            | Kind              | Used for                                                                                                                                                   |
+| ------------------------------- | ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `HOLLOW_GA4_MEASUREMENT_ID`     | public id (`G-…`) | GA4 Measurement Protocol, and the browser purchase event on `/orders`                                                                                      |
+| `HOLLOW_GA4_API_SECRET`         | secret            | GA4 Measurement Protocol                                                                                                                                   |
+| `HOLLOW_META_PIXEL_ID`          | public pixel id   | Meta Conversions API. Must be the same pixel as `META_PIXEL_ID` in `shared/seo.ts` (the pixel already on the site) so the browser and server events dedupe |
+| `HOLLOW_META_CAPI_ACCESS_TOKEN` | secret            | Meta Conversions API                                                                                                                                       |
+
+When `checkout.session.completed` provisions a Hollow order, the worker sends Purchase to each configured platform. `event_id` is the Stripe Checkout session id. The value is the session `amount_total` in major units and its currency when Stripe sent both, otherwise US$9.99. The confirmation page fires that Purchase once in the browser (`fbq` `eventID`, and `gtag` when the measurement id is present) so Meta and GA4 can drop the duplicate.
+
+`POST /api/trial/start` sends Meta `StartTrial` and GA4 `start_trial` only the first time a Mac is recorded. The event id is the stored device hash, not the raw device id.
+
 The older Manus tRPC one-time checkout in `server/purchase.ts` is a separate, unused path: `SALES_RELEASE_READY` stays hard-coded to `false` there. Do not confuse it with the live worker checkout.
 
 The worker handles `invoice.paid` (extends the current period and clears a past-due flag), `invoice.payment_failed` (marks the subscription past due without revoking the key), and `charge.refunded` (revokes the licence on a full refund, including a subscription charge matched by Stripe customer when no payment intent was stored). Handling is idempotent on the Stripe event id in `processed_stripe_events`. The Stripe webhook endpoint must include those event types or they never arrive.
