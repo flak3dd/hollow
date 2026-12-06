@@ -56,6 +56,9 @@ struct AutofillVaultSection: View {
     @State private var revealCardSecrets = false
     @State private var formValidationHint: String? = nil
     @State private var checkedFieldsByApproval: [String: Set<String>] = [:]
+    @State private var csvDuplicateMode: VaultCsvDuplicateMode = .skip
+    @State private var isImportingCsv = false
+    @State private var lastCsvResult: AutofillCsvImportResultModel? = nil
 
     // Shared preset fields
     @State private var alias = ""
@@ -164,6 +167,10 @@ struct AutofillVaultSection: View {
                         addPresetForm
                     }
                 }
+            }
+
+            if selectedTab != .document {
+                bulkCsvImportCard
             }
 
             // Saved Presets List
@@ -1085,5 +1092,113 @@ struct AutofillVaultSection: View {
         docFilename = ""
         docBase64 = ""
         docByteCount = 0
+    }
+
+    // MARK: - Bulk CSV Import & Template Download
+
+    private var bulkCsvImportCard: some View {
+        Card {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .center, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Bulk Import \(selectedTab.label) (CSV)")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(Palette.text)
+                        Text("Download a template with exact headers (single-type or combined multi-type), fill your details, and upload to seal locally.")
+                            .font(Typo.small)
+                            .foregroundStyle(Palette.textDim)
+                    }
+                    Spacer()
+                    Picker("Duplicates", selection: $csvDuplicateMode) {
+                        ForEach(VaultCsvDuplicateMode.allCases) { mode in
+                            Text(mode.label).tag(mode)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 195)
+                }
+
+                HStack(spacing: 10) {
+                    Button {
+                        Task { await downloadAutofillTemplate(kind: selectedTab.rawValue) }
+                    } label: {
+                        Label("Download \(shortSingular) Template…", systemImage: "arrow.down.doc")
+                    }
+                    .buttonStyle(SlabButtonStyle(tint: Palette.textDim, compact: true))
+
+                    Button {
+                        Task { await downloadAutofillTemplate(kind: nil) }
+                    } label: {
+                        Label("Download All-in-One Template…", systemImage: "doc.on.doc")
+                    }
+                    .buttonStyle(SlabButtonStyle(tint: Palette.textDim, compact: true))
+
+                    Button {
+                        Task { await pickAndUploadAutofillCsv() }
+                    } label: {
+                        Label(isImportingCsv ? "Importing…" : "Upload CSV…", systemImage: "square.and.arrow.up")
+                    }
+                    .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: true, compact: true))
+                    .disabled(isImportingCsv || !model.serverState.isRunning)
+
+                    Spacer()
+                }
+
+                if let summary = lastCsvResult {
+                    VaultCsvImportSummaryBox(
+                        totalRows: summary.totalRows,
+                        createdCount: summary.created.count,
+                        updatedCount: summary.updated.count,
+                        skipped: summary.skipped,
+                        errors: summary.errors,
+                        onDismiss: { lastCsvResult = nil }
+                    )
+                }
+            }
+        }
+    }
+
+    @MainActor
+    private func downloadAutofillTemplate(kind: String?) async {
+        guard let data = await model.autofillTemplateCsvData(kind: kind) else { return }
+        let filename: String = switch kind {
+        case "card": "hollow-vault-cards-template.csv"
+        case "personal": "hollow-vault-personal-template.csv"
+        case "entity": "hollow-vault-entities-template.csv"
+        default: "hollow-vault-autofill-template.csv"
+        }
+        let panel = NSSavePanel()
+        panel.canCreateDirectories = true
+        panel.isExtensionHidden = false
+        panel.title = "Save Autofill Vault CSV Template"
+        panel.nameFieldStringValue = filename
+        panel.allowedContentTypes = [.commaSeparatedText, .plainText]
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            try data.write(to: url, options: .atomic)
+            model.banner = Banner(level: .success, text: "Saved CSV template to \(url.lastPathComponent).")
+        } catch {
+            model.banner = Banner(level: .failure, text: "Could not save CSV template: \(error.localizedDescription)")
+        }
+    }
+
+    @MainActor
+    private func pickAndUploadAutofillCsv() async {
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.allowedContentTypes = [.commaSeparatedText, .plainText]
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard let csv = try? String(contentsOf: url, encoding: .utf8) else {
+            model.banner = Banner(level: .failure, text: "Could not read \(url.lastPathComponent) as UTF-8 CSV.")
+            return
+        }
+        isImportingCsv = true
+        defer { isImportingCsv = false }
+        lastCsvResult = await model.importAutofillPresetsCsv(
+            csv: csv,
+            defaultKind: selectedTab.rawValue,
+            duplicateMode: csvDuplicateMode
+        )
     }
 }

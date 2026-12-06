@@ -2154,6 +2154,45 @@ final class AppModel {
         }
     }
 
+    func autofillTemplateCsvData(kind: String?) async -> Data? {
+        if let api = server.api, let data = try? await api.downloadAutofillPresetsTemplateCsv(kind: kind) {
+            return data
+        }
+        return Data(Self.offlineAutofillTemplateCsv(kind: kind).utf8)
+    }
+
+    func importAutofillPresetsCsv(
+        csv: String,
+        defaultKind: String? = nil,
+        duplicateMode: VaultCsvDuplicateMode = .skip
+    ) async -> AutofillCsvImportResultModel? {
+        guard let api = server.api else {
+            banner = Banner(level: .failure, text: "Start the server to import encrypted vault presets from CSV.")
+            return nil
+        }
+        do {
+            let result = try await api.importAutofillPresetsCsv(
+                csv: csv,
+                defaultKind: defaultKind,
+                duplicateMode: duplicateMode
+            )
+            await refreshAutofillVault()
+            let saved = result.created.count + result.updated.count
+            let skipped = result.skipped.count
+            let failed = result.errors.count
+            if failed == 0 && skipped == 0 {
+                banner = Banner(level: .success, text: "Imported \(saved) encrypted vault item\(saved == 1 ? "" : "s") from CSV.")
+            } else {
+                let level: Banner.Level = saved > 0 ? .info : .failure
+                banner = Banner(level: level, text: "Vault CSV import: \(saved) saved, \(skipped) skipped, \(failed) error\(failed == 1 ? "" : "s").")
+            }
+            return result
+        } catch {
+            report(error, doing: "import vault presets CSV")
+            return nil
+        }
+    }
+
     func approvePendingFill(
         _ approval: PendingFillApprovalViewModel,
         selectedFields: [String]
@@ -2662,6 +2701,74 @@ final class AppModel {
             banner = Banner(level: .info, text: "Deleted Vault secret.")
         } catch {
             report(error, doing: "delete Vault secret")
+        }
+    }
+
+    func vaultLoginsTemplateCsvData() async -> Data {
+        if let api = server.api, let data = try? await api.downloadVaultSecretsTemplateCsv() {
+            return data
+        }
+        return Data(Self.offlineVaultLoginsTemplateCsv.utf8)
+    }
+
+    func importVaultSecretsCsv(
+        csv: String,
+        duplicateMode: VaultCsvDuplicateMode = .skip
+    ) async -> VaultSecretsCsvImportResultModel? {
+        guard let api = server.api else {
+            banner = Banner(level: .failure, text: "Start the server to import Vault logins from CSV.")
+            return nil
+        }
+        do {
+            let result = try await api.importVaultSecretsCsv(csv: csv, duplicateMode: duplicateMode)
+            vaultSecretChips = (try? await api.listVaultSecretChips()) ?? vaultSecretChips
+            let saved = result.created.count + result.updated.count
+            let skipped = result.skipped.count
+            let failed = result.errors.count
+            if failed == 0 && skipped == 0 {
+                banner = Banner(level: .success, text: "Imported \(saved) @vault login\(saved == 1 ? "" : "s") from CSV.")
+            } else {
+                let level: Banner.Level = saved > 0 ? .info : .failure
+                banner = Banner(level: level, text: "Vault logins CSV import: \(saved) saved, \(skipped) skipped, \(failed) error\(failed == 1 ? "" : "s").")
+            }
+            return result
+        } catch {
+            report(error, doing: "import Vault logins CSV")
+            return nil
+        }
+    }
+
+    private static let offlineVaultLoginsTemplateCsv = """
+        alias,primary_origin,username,password,totp_secret,api_token,allowed_origins,profile,allow_non_password_input
+        example_portal,https://portal.example.com,ops@example.com,replace-with-strong-password,JBSWY3DPEHPK3PXP,,https://sso.example.com;https://auth.example.com,,false
+        example_github,https://github.com,builder@example.com,replace-with-strong-password,,,,,false
+        """
+
+    private static func offlineAutofillTemplateCsv(kind: String?) -> String {
+        switch kind {
+        case "card":
+            return """
+            kind,alias,label,cardholder_name,card_number,card_exp_month,card_exp_year,card_cvv,billing_postal_code,billing_country,billing_region,billing_city,issuer_country,max_amount_dollars,allowed_currencies,allowed_merchants,require_known_psp_iframe,profile
+            card,example_corp_visa,Example Test Visa,Alex Morgan,4242424242424242,08,2029,123,10001,US,NY,New York,US,250.00,USD;AUD,stripe.com;shop.example.com,true,
+            card,example_eu_mc,Example Test Mastercard,Taylor Reid,5555555555554444,11,2030,456,3000,AU,VIC,Melbourne,AU,500.00,AUD,,true,
+            """
+        case "personal":
+            return """
+            kind,alias,label,full_name,first_name,last_name,email,phone,address_line1,address_line2,city,state,postal_code,country,date_of_birth,gov_id_number,shipping_notes,profile
+            personal,example_home,Home Shipping,Alex Morgan,Alex,Morgan,alex@example.com,+1 555 010 9988,123 Market St,Suite 4B,San Francisco,CA,94105,US,1990-05-14,,Leave with concierge,
+            """
+        case "entity":
+            return """
+            kind,alias,label,legal_name,trade_name,tax_id,billing_email,billing_phone,address_line1,address_line2,city,state,postal_code,country,iban,bsb_account,profile
+            entity,example_acme,Acme Labs Pty Ltd,Acme Labs Pty Ltd,Acme Cloud,ABN-12345678901,ap@acme.example.com,+61 3 5550 1200,200 Collins St,Level 9,Melbourne,VIC,3000,AU,,062-000 12345678,
+            """
+        default:
+            return """
+            kind,alias,label,cardholder_name,card_number,card_exp_month,card_exp_year,card_cvv,billing_postal_code,billing_country,billing_region,billing_city,issuer_country,max_amount_dollars,allowed_currencies,allowed_merchants,require_known_psp_iframe,full_name,email,phone,address_line1,address_line2,city,state,postal_code,country,date_of_birth,gov_id_number,shipping_notes,legal_name,trade_name,tax_id,billing_email,billing_phone,iban,bsb_account,profile
+            card,example_corp_visa,Example Test Visa,Alex Morgan,4242424242424242,08,2029,123,10001,US,NY,New York,US,250.00,USD;AUD,stripe.com;shop.example.com,true,,,,,,,,,,,,,,,,,,,,
+            personal,example_home,Home Shipping,,,,,,,,,,,,,,,Alex Morgan,alex@example.com,+1 555 010 9988,123 Market St,Suite 4B,San Francisco,CA,94105,US,1990-05-14,,Leave with concierge,,,,,,,,
+            entity,example_acme,Acme Labs Pty Ltd,,,,,,,,,,,,,,,,,,,200 Collins St,Level 9,Melbourne,VIC,3000,AU,,,,Acme Labs Pty Ltd,Acme Cloud,ABN-12345678901,ap@acme.example.com,+61 3 5550 1200,,062-000 12345678,
+            """
         }
     }
 

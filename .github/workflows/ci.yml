@@ -53,6 +53,33 @@ jobs:
         working-directory: packages/HollowKit
         run: swift test
 
+  hollowios:
+    name: HollowiOS tests
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run HollowTests on iOS Simulator
+        run: |
+          SIM_ID="$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          data = json.load(sys.stdin)
+          for runtime, devices in sorted(data.get("devices", {}).items(), reverse=True):
+              if "SimRuntime.iOS-" not in runtime:
+                  continue
+              for dev in devices:
+                  if dev.get("isAvailable") and "iPhone" in dev.get("name", ""):
+                      print(dev["udid"])
+                      sys.exit(0)
+          sys.exit("No available iOS iPhone simulator found")
+          ')"
+          xcodebuild test \
+            -project apps/HollowiOS/Hollow.xcodeproj \
+            -scheme Hollow \
+            -destination "id=$SIM_ID" \
+            -only-testing:HollowTests \
+            CODE_SIGNING_ALLOWED=NO
+
   parity:
     name: parity gate (offline)
     runs-on: ubuntu-latest

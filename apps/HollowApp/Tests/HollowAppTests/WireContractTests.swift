@@ -1556,6 +1556,47 @@ struct WireContractTests {
         #expect(encoded.contains(#""target_tab_id":"TAB_1""#))
     }
 
+    @Test("encodes and decodes Vault & Autofill CSV import DTOs in snake_case")
+    func vaultCsvImportContractRoundTrip() throws {
+        let req = VaultCsvImportBodyModel(
+            csv: "alias,primary_origin\nportal,https://portal.example.com\n",
+            duplicateMode: .update,
+            defaultKind: "card"
+        )
+        let encodedReq = String(decoding: try encoder.encode(req), as: UTF8.self)
+        #expect(encodedReq.contains(#""duplicate_mode":"update""#))
+        #expect(encodedReq.contains(#""default_kind":"card""#))
+
+        let loginsRespJSON = """
+        {
+          "total_rows": 2,
+          "created": [{"id": "vs_1", "alias": "portal", "primary_origin": "https://portal.example.com", "handles": ["{{secret:portal.username}}"]}],
+          "updated": [],
+          "skipped": [{"line": 3, "alias": "dup", "message": "vault alias already exists"}],
+          "errors": []
+        }
+        """
+        let loginsResp = try decoder.decode(VaultSecretsCsvImportResultModel.self, from: Data(loginsRespJSON.utf8))
+        #expect(loginsResp.totalRows == 2)
+        #expect(loginsResp.created.count == 1)
+        #expect(loginsResp.skipped.count == 1)
+        #expect(loginsResp.skipped[0].line == 3)
+
+        let autoRespJSON = """
+        {
+          "total_rows": 1,
+          "created": [],
+          "updated": [],
+          "skipped": [],
+          "errors": [{"line": 2, "alias": "bad_card", "message": "card_number failed Luhn check digit validation"}]
+        }
+        """
+        let autoResp = try decoder.decode(AutofillCsvImportResultModel.self, from: Data(autoRespJSON.utf8))
+        #expect(autoResp.totalRows == 1)
+        #expect(autoResp.errors.count == 1)
+        #expect(autoResp.errors[0].alias == "bad_card")
+    }
+
     @Test("decodes 3-stop agent_presence dial, task workspace, and learned origin trust")
     func calmBrowserPresenceWorkspaceAndTrustRoundTrip() throws {
         var settings = BrowserSettings.default

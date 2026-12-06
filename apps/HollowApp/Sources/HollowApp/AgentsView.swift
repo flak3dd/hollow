@@ -10,6 +10,7 @@
 
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 // MARK: - Legacy Preset Model (Read-Only Migration Compatibility)
 
@@ -814,6 +815,9 @@ struct VaultLoginsView: View {
     @State private var originInput = ""
     @State private var usernameInput = ""
     @State private var passwordInput = ""
+    @State private var csvDuplicateMode: VaultCsvDuplicateMode = .skip
+    @State private var isImportingCsv = false
+    @State private var lastCsvResult: VaultSecretsCsvImportResultModel? = nil
 
     var body: some View {
         ScrollView {
@@ -870,6 +874,59 @@ struct VaultLoginsView: View {
                     }
                 }
 
+                Card {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(alignment: .center, spacing: 10) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Bulk Import Logins (CSV)")
+                                    .font(Typo.body.weight(.semibold))
+                                    .foregroundStyle(Palette.text)
+                                Text("Download the CSV template, add multiple logins, and upload to encrypt locally with XChaCha20-Poly1305.")
+                                    .font(Typo.small)
+                                    .foregroundStyle(Palette.textDim)
+                            }
+                            Spacer()
+                            Picker("Duplicates", selection: $csvDuplicateMode) {
+                                ForEach(VaultCsvDuplicateMode.allCases) { mode in
+                                    Text(mode.label).tag(mode)
+                                }
+                            }
+                            .labelsHidden()
+                            .frame(width: 195)
+                        }
+
+                        HStack(spacing: 10) {
+                            Button {
+                                Task { await downloadCsvTemplate() }
+                            } label: {
+                                Label("Download Template…", systemImage: "arrow.down.doc")
+                            }
+                            .buttonStyle(SlabButtonStyle(tint: Palette.textDim, compact: true))
+
+                            Button {
+                                Task { await pickAndUploadCsv() }
+                            } label: {
+                                Label(isImportingCsv ? "Importing…" : "Upload CSV…", systemImage: "square.and.arrow.up")
+                            }
+                            .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: true, compact: true))
+                            .disabled(isImportingCsv || !model.serverState.isRunning)
+
+                            Spacer()
+                        }
+
+                        if let summary = lastCsvResult {
+                            VaultCsvImportSummaryBox(
+                                totalRows: summary.totalRows,
+                                createdCount: summary.created.count,
+                                updatedCount: summary.updated.count,
+                                skipped: summary.skipped,
+                                errors: summary.errors,
+                                onDismiss: { lastCsvResult = nil }
+                            )
+                        }
+                    }
+                }
+
                 SectionLabel(text: "Stored Handles", trailing: "\(model.vaultSecretChips.count)")
                 Card {
                     if model.vaultSecretChips.isEmpty {
@@ -907,5 +964,76 @@ struct VaultLoginsView: View {
             .padding(24)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+    }
+
+    @MainActor
+    private func downloadCsvTemplate() async {
+        let data = await model.vaultLoginsTemplateCsvData()
+        let panel = NSSavePanel()
+        panel.canCreateDirectories = true
+        panel.isExtensionHidden = false
+        panel.title = "Save Vault Logins CSV Template"
+        panel.nameFieldStringValue = "hollow-vault-logins-template.csv"
+        panel.allowedContentTypes = [.commaSeparatedText, .plainText]
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            try data.write(to: url, options: .atomic)
+            model.banner = Banner(level: .success, text: "Saved CSV template to \(url.lastPathComponent).")
+        } catch {
+            model.banner = Banner(level: .failure, text: "Could not save CSV template: \(error.localizedDescription)")
+        }
+    }
+
+    @MainActor
+    private func pickAndUploadCsv() async {
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.allowedContentTypes = [.commaSeparatedText, .plainText]
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard let csv = try? String(contentsOf: url, encoding: .utf8) else {
+            model.banner = Banner(level: .failure, text: "Could not read \(url.lastPathComponent) as UTF-8 CSV.")
+            return
+        }
+        isImportingCsv = true
+        defer { isImportingCsv = false }
+        lastCsvResult = await model.importVaultSecretsCsv(csv: csv, duplicateMode: csvDuplicateMode)
+    }
+}
+
+struct VaultCsvImportSummaryBox: View {
+    let totalRows: Int
+    let createdCount: Int
+    let updatedCount: Int
+    let skipped: [VaultCsvRowIssueModel]
+    let errors: [VaultCsvRowIssueModel]
+    let onDismiss: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Text("Imported \(totalRows) row(s): \(createdCount) created · \(updatedCount) updated · \(skipped.count) skipped · \(errors.count) failed")
+                    .font(Typo.small.weight(.semibold))
+                    .foregroundStyle(errors.isEmpty ? Palette.live : Palette.startingInk)
+                Spacer()
+                Button("Dismiss", action: onDismiss)
+                    .font(Typo.small)
+                    .foregroundStyle(Palette.textDim)
+                    .buttonStyle(.plain)
+            }
+            ForEach(errors.prefix(4)) { err in
+                let prefix = err.alias.map { "@vault:\($0) · " } ?? ""
+                Text("Line \(err.line): \(prefix)\(err.message)")
+                    .font(Typo.monoMicro)
+                    .foregroundStyle(Palette.failed)
+            }
+            if errors.count > 4 {
+                Text("…and \(errors.count - 4) more error(s).")
+                    .font(Typo.small)
+                    .foregroundStyle(Palette.textDim)
+            }
+        }
+        .padding(8)
+        .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Palette.inset))
     }
 }

@@ -2402,6 +2402,51 @@ struct VaultSecretInputModel: Codable, Sendable {
     var apiToken: String? = nil
 }
 
+enum VaultCsvDuplicateMode: String, CaseIterable, Identifiable, Codable, Sendable {
+    case skip
+    case update
+    case error
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .skip: "Skip existing aliases"
+        case .update: "Update existing aliases"
+        case .error: "Report duplicates as errors"
+        }
+    }
+}
+
+struct VaultCsvImportBodyModel: Codable, Sendable {
+    var csv: String
+    var duplicateMode: VaultCsvDuplicateMode = .skip
+    var defaultKind: String? = nil
+}
+
+struct VaultCsvRowIssueModel: Codable, Hashable, Identifiable, Sendable {
+    var id: String { "\(line):\(alias ?? ""):\(message)" }
+    let line: Int
+    var alias: String? = nil
+    let message: String
+}
+
+struct VaultSecretsCsvImportResultModel: Codable, Sendable {
+    let totalRows: Int
+    let created: [VaultSecretChipView]
+    let updated: [VaultSecretChipView]
+    let skipped: [VaultCsvRowIssueModel]
+    let errors: [VaultCsvRowIssueModel]
+}
+
+struct AutofillCsvImportResultModel: Codable, Sendable {
+    let totalRows: Int
+    let created: [AutofillPresetViewModel]
+    let updated: [AutofillPresetViewModel]
+    let skipped: [VaultCsvRowIssueModel]
+    let errors: [VaultCsvRowIssueModel]
+}
+
 // MARK: - Blind-Handle Encrypted Autofill Vault (Cards, Personal Presets, Entities, Documents)
 
 struct AutofillPresetMetadataModel: Hashable, Sendable {

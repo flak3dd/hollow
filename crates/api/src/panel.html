@@ -3535,9 +3535,20 @@
           </div>
           <div class="calm-card">
             <div class="calm-card-head">
-              <h2>Saved Cards (G8 Billing Geo &middot; G9 Velocity)</h2>
-              <button type="button" class="ghost sm" id="refresh-cards-btn">Refresh</button>
+              <h2>Saved Cards &amp; Autofill Presets</h2>
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                <select id="autofill-csv-dup-mode" aria-label="Duplicate handling" class="sm">
+                  <option value="skip">Skip existing</option>
+                  <option value="update">Update existing</option>
+                </select>
+                <button type="button" class="ghost sm" id="download-cards-csv-tpl-btn">Card CSV Template</button>
+                <button type="button" class="ghost sm" id="download-autofill-csv-tpl-btn">All-in-One CSV Template</button>
+                <button type="button" class="sm" id="upload-autofill-csv-btn">Upload Vault CSV</button>
+                <input type="file" id="autofill-csv-file-input" accept=".csv,text/csv" class="is-hidden">
+                <button type="button" class="ghost sm" id="refresh-cards-btn">Refresh</button>
+              </div>
             </div>
+            <div id="autofill-csv-summary" class="is-hidden" style="margin-bottom:10px"></div>
             <div id="cards-layer-list"><p class="empty">No saved cards in vault.</p></div>
           </div>
           <div class="calm-card">
@@ -3553,6 +3564,23 @@
           <div class="status-gap">
             <p class="status" id="cloud-vault-status" role="status" aria-live="polite"></p>
           </div>
+          <div class="calm-card">
+            <div class="calm-card-head">
+              <h2>Saved Website Logins (@vault) &amp; Bulk CSV Import</h2>
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                <select id="vault-csv-dup-mode" aria-label="Duplicate alias handling" class="sm">
+                  <option value="skip">Skip existing</option>
+                  <option value="update">Update existing</option>
+                </select>
+                <button type="button" class="ghost sm" id="download-vault-csv-tpl-btn">Download CSV Template</button>
+                <button type="button" class="sm" id="upload-vault-csv-btn">Upload Logins CSV</button>
+                <input type="file" id="vault-csv-file-input" accept=".csv,text/csv" class="is-hidden">
+              </div>
+            </div>
+            <div id="vault-csv-summary" class="is-hidden" style="margin-bottom:10px"></div>
+            <div id="vault-secrets-list"><p class="empty">No saved website logins yet.</p></div>
+          </div>
+
           <div class="calm-card">
             <div class="calm-card-head">
               <h2>Zero-Knowledge Cloud Vault</h2>
@@ -4705,6 +4733,12 @@
       }
       if (method === "POST" && path.includes("/playbooks/") && path.endsWith("/run")) return { passed: true };
       if (method === "GET" && path === "/vault/secrets") return DEMO_STATE.secrets;
+      if (method === "POST" && path === "/vault/secrets/import-csv") {
+        return { total_rows: 1, created: [], updated: [], skipped: [], errors: [] };
+      }
+      if (method === "POST" && path === "/autofill/presets/import-csv") {
+        return { total_rows: 1, created: [], updated: [], skipped: [], errors: [] };
+      }
       if (method === "GET" && path === "/harnesses/status") return DEMO_STATE.harnessStatus;
       if (method === "GET" && path === "/harnesses/grok/auth") return DEMO_STATE.harnessStatus.grok_auth || { signed_in: false, state: "signed_out" };
       if (method === "POST" && path === "/harnesses/grok/login") {
@@ -4871,6 +4905,66 @@
         throw new Error(msg);
       }
       return parsed;
+    }
+
+    async function apiText(path) {
+      if (DEMO_ACTIVE && sessionToken) {
+        if (path.startsWith("/vault/secrets/template.csv")) {
+          return "alias,primary_origin,username,password,totp_secret,api_token,allowed_origins,profile,allow_non_password_input\nexample_portal,https://portal.example.com,ops@example.com,replace-with-strong-password,JBSWY3DPEHPK3PXP,,https://sso.example.com;https://auth.example.com,,false\n";
+        }
+        return "kind,alias,label,cardholder_name,card_number,card_exp_month,card_exp_year,card_cvv,billing_postal_code,billing_country,billing_region,billing_city,issuer_country,max_amount_dollars,allowed_currencies,allowed_merchants,require_known_psp_iframe,profile\ncard,example_corp_visa,Example Test Visa,Alex Morgan,4242424242424242,08,2029,123,10001,US,NY,New York,US,250.00,USD;AUD,stripe.com;shop.example.com,true,\n";
+      }
+      if (!sessionToken) {
+        setUnlockedUI(false);
+        throw new Error("Panel is locked — enter api.token to unlock.");
+      }
+      const res = await fetch(path, {
+        method: "GET",
+        headers: { Authorization: "Bearer " + sessionToken, Accept: "text/csv" },
+      });
+      if (!res.ok) {
+        throw new Error(res.status + " " + res.statusText);
+      }
+      return await res.text();
+    }
+
+    function downloadTextFile(filename, text, mimeType) {
+      const blob = new Blob([text], { type: mimeType || "text/csv;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+
+    function renderCsvImportSummary(hostId, res) {
+      const host = document.getElementById(hostId);
+      if (!host) return;
+      host.textContent = "";
+      host.classList.remove("is-hidden");
+      const createdCount = (res.created || []).length;
+      const updatedCount = (res.updated || []).length;
+      const skipped = res.skipped || [];
+      const errors = res.errors || [];
+      host.append(el("div", { class: "list-row" }, [
+        el("div", { class: "list-row-main" }, [
+          el("div", { class: "list-row-title" }, [
+            "Processed " + (res.total_rows || 0) + " row(s): ",
+            el("span", { class: "list-row-tag ok" }, [createdCount + " created"]),
+            el("span", { class: "list-row-tag" }, [updatedCount + " updated"]),
+            el("span", { class: "list-row-tag" }, [skipped.length + " skipped"]),
+            errors.length ? el("span", { class: "list-row-tag warn" }, [errors.length + " failed"]) : null,
+          ]),
+          errors.length
+            ? el("div", { class: "list-row-meta" }, [
+                errors.slice(0, 3).map((e) => "Line " + e.line + (e.alias ? " (" + e.alias + ")" : "") + ": " + e.message).join(" · "),
+              ])
+            : null,
+        ]),
+      ]));
     }
 
     // Destructive deletes gated by confirmDestructive
@@ -6650,6 +6744,31 @@
         }
       }
 
+      const secretsListHost = document.getElementById("vault-secrets-list");
+      if (secretsListHost) {
+        secretsListHost.textContent = "";
+        if (!cachedSecrets.length) {
+          secretsListHost.append(el("p", { class: "empty" }, ["No saved website logins yet. Upload a CSV or add one in HollowApp."]));
+        } else {
+          for (const s of cachedSecrets) {
+            const tags = [];
+            if (s.has_username) tags.push(el("span", { class: "list-row-tag" }, ["user"]));
+            if (s.has_password) tags.push(el("span", { class: "list-row-tag ok" }, ["pass"]));
+            if (s.has_totp) tags.push(el("span", { class: "list-row-tag ok" }, ["totp"]));
+            if (s.has_token) tags.push(el("span", { class: "list-row-tag" }, ["token"]));
+            secretsListHost.append(el("div", { class: "list-row" }, [
+              el("div", { class: "list-row-main" }, [
+                el("div", { class: "list-row-title mono" }, [
+                  "@vault:" + s.alias,
+                  ...tags,
+                ]),
+                el("div", { class: "list-row-meta" }, [s.primary_origin || ""]),
+              ]),
+            ]));
+          }
+        }
+      }
+
       const host = document.getElementById("playbooks-list");
       host.textContent = "";
       if (!cachedPlaybooks.length) {
@@ -7637,6 +7756,89 @@
     });
 
     document.getElementById("refresh-cards-btn").addEventListener("click", refreshCardLayerAndNotes);
+
+    document.getElementById("download-vault-csv-tpl-btn").addEventListener("click", async () => {
+      const status = document.getElementById("cloud-vault-status");
+      try {
+        const csv = await apiText("/vault/secrets/template.csv");
+        downloadTextFile("hollow-vault-logins-template.csv", csv);
+        say(status, "Downloaded hollow-vault-logins-template.csv.", false, true);
+      } catch (err) {
+        say(status, err.message, true);
+      }
+    });
+
+    document.getElementById("upload-vault-csv-btn").addEventListener("click", () => {
+      document.getElementById("vault-csv-file-input").click();
+    });
+
+    document.getElementById("vault-csv-file-input").addEventListener("change", async (ev) => {
+      const file = ev.target.files && ev.target.files[0];
+      ev.target.value = "";
+      if (!file) return;
+      const status = document.getElementById("cloud-vault-status");
+      const modeEl = document.getElementById("vault-csv-dup-mode");
+      try {
+        const csv = await file.text();
+        const res = await api("POST", "/vault/secrets/import-csv", {
+          csv,
+          duplicate_mode: (modeEl && modeEl.value) || "skip",
+        });
+        renderCsvImportSummary("vault-csv-summary", res);
+        const saved = (res.created || []).length + (res.updated || []).length;
+        say(status, "Imported " + saved + " @vault login(s) from " + file.name + ".", (res.errors || []).length > 0 && saved === 0, saved > 0);
+        await refresh();
+      } catch (err) {
+        say(status, err.message, true);
+      }
+    });
+
+    document.getElementById("download-cards-csv-tpl-btn").addEventListener("click", async () => {
+      const status = document.getElementById("card-layer-status");
+      try {
+        const csv = await apiText("/autofill/presets/template.csv?kind=card");
+        downloadTextFile("hollow-vault-cards-template.csv", csv);
+        say(status, "Downloaded hollow-vault-cards-template.csv.", false, true);
+      } catch (err) {
+        say(status, err.message, true);
+      }
+    });
+
+    document.getElementById("download-autofill-csv-tpl-btn").addEventListener("click", async () => {
+      const status = document.getElementById("card-layer-status");
+      try {
+        const csv = await apiText("/autofill/presets/template.csv?kind=all");
+        downloadTextFile("hollow-vault-autofill-template.csv", csv);
+        say(status, "Downloaded hollow-vault-autofill-template.csv.", false, true);
+      } catch (err) {
+        say(status, err.message, true);
+      }
+    });
+
+    document.getElementById("upload-autofill-csv-btn").addEventListener("click", () => {
+      document.getElementById("autofill-csv-file-input").click();
+    });
+
+    document.getElementById("autofill-csv-file-input").addEventListener("change", async (ev) => {
+      const file = ev.target.files && ev.target.files[0];
+      ev.target.value = "";
+      if (!file) return;
+      const status = document.getElementById("card-layer-status");
+      const modeEl = document.getElementById("autofill-csv-dup-mode");
+      try {
+        const csv = await file.text();
+        const res = await api("POST", "/autofill/presets/import-csv", {
+          csv,
+          duplicate_mode: (modeEl && modeEl.value) || "skip",
+        });
+        renderCsvImportSummary("autofill-csv-summary", res);
+        const saved = (res.created || []).length + (res.updated || []).length;
+        say(status, "Imported " + saved + " encrypted preset(s) from " + file.name + ".", (res.errors || []).length > 0 && saved === 0, saved > 0);
+        await refresh();
+      } catch (err) {
+        say(status, err.message, true);
+      }
+    });
 
     // Agents Hub Tabs
     function selectAgentsHub(hub) {

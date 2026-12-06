@@ -646,10 +646,18 @@ s.parentNode.insertBefore(t,s)}(window, document,'script',
 fbq('init', '${META_PIXEL_ID}');
 fbq('track', 'PageView');
 </script>
+<!-- End Meta Pixel Code -->`;
+
+export const META_PIXEL_NOSCRIPT_SNIPPET = `<!-- Meta Pixel Code (noscript) -->
 <noscript><img height="1" width="1" style="display:none"
 src="https://www.facebook.com/tr?id=${META_PIXEL_ID}&ev=PageView&noscript=1"
 /></noscript>
-<!-- End Meta Pixel Code -->`;
+<!-- End Meta Pixel Code (noscript) -->`;
+
+function insertBeforeBodyClose(html: string, snippet: string): string {
+  if (!/<\/body>/i.test(html)) return html;
+  return html.replace(/<\/body>/i, match => `    ${snippet}\n  ${match}`);
+}
 
 /** Ensure the domain-verification meta and Meta Pixel survive prerender and worker injection. */
 export function ensureFacebookTags(html: string): string {
@@ -662,6 +670,9 @@ export function ensureFacebookTags(html: string): string {
   );
   if (!out.includes("connect.facebook.net/en_US/fbevents.js")) {
     out = insertBeforeHeadClose(out, META_PIXEL_SNIPPET);
+  }
+  if (!out.includes(`facebook.com/tr?id=${META_PIXEL_ID}`)) {
+    out = insertBeforeBodyClose(out, META_PIXEL_NOSCRIPT_SNIPPET);
   }
   return out;
 }

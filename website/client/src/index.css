@@ -4857,16 +4857,19 @@ a.text-link:hover svg.lucide-arrow-down-right {
 .product-page .legal-section .code-panel {
   margin: 16px 0;
 }
+
 .product-page .legal-actions button.button {
   display: inline-flex;
   align-items: center;
   gap: 8px;
   cursor: pointer;
 }
+
 .product-page .legal-actions button.button:disabled {
   opacity: 0.7;
   cursor: progress;
 }
+
 .product-note,
 .product-release {
   margin-top: 14px;
@@ -4878,33 +4881,40 @@ a.text-link:hover svg.lucide-arrow-down-right {
 .surfaces {
   padding: 72px 0;
 }
+
 .surfaces-head {
   max-width: 720px;
   margin-bottom: 28px;
 }
+
 .surfaces-head h2 {
   margin: 12px 0 10px;
 }
+
 .surfaces-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
   gap: 14px;
 }
+
 .surface-card {
   border: 1px solid color-mix(in srgb, currentColor 16%, transparent);
   border-radius: 16px;
   padding: 18px;
   background: color-mix(in srgb, var(--night) 40%, transparent);
 }
+
 .surface-card h3 {
   margin: 0 0 6px;
   font-size: 1rem;
 }
+
 .surface-card p {
   margin: 0;
   font-size: 0.875rem;
   opacity: 0.82;
 }
+
 .surface-status {
   display: inline-block;
   margin-bottom: 10px;
@@ -4914,6 +4924,7 @@ a.text-link:hover svg.lucide-arrow-down-right {
   text-transform: uppercase;
   opacity: 0.8;
 }
+
 .surfaces-links {
   display: flex;
   flex-wrap: wrap;

@@ -629,6 +629,10 @@ describe("cloudflare worker handler", () => {
       /script-src[^;]*https:\/\/connect\.facebook\.net/
     );
     expect(CSP_POLICY).toMatch(/img-src[^;]*https:\/\/www\.google\.com\.au/);
+    expect(CSP_POLICY).toMatch(/img-src[^;]*https:\/\/www\.google\.co\.uk/);
+    expect(CSP_POLICY).toMatch(/img-src[^;]*https:\/\/www\.google\.de/);
+    expect(CSP_POLICY).toMatch(/img-src[^;]*https:\/\/www\.google\.ca/);
+    expect(CSP_POLICY).toMatch(/img-src[^;]*https:\/\/www\.google\.co\.jp/);
     expect(CSP_POLICY).toMatch(/img-src[^;]*https:\/\/www\.facebook\.com/);
     expect(CSP_POLICY).toMatch(/img-src[^;]*https:\/\/connect\.facebook\.net/);
     expect(CSP_POLICY).toMatch(/connect-src[^;]*https:\/\/www\.facebook\.com/);

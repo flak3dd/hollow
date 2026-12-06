@@ -325,11 +325,141 @@ async fn paired_iphone_can_approve_fill_remotely_but_cannot_mutate_presets_or_op
         reqwest::Method::POST,
         addr,
         &iphone_hdrs,
+        "/autofill/presets/import-csv",
+        Some(r#"{"csv":"kind,alias,label,full_name\npersonal,rogue,Rogue,Rogue User\n"}"#),
+    )
+    .await;
+    assert_eq!(st, 403);
+
+    let (st, _) = send_json(
+        reqwest::Method::POST,
+        addr,
+        &iphone_hdrs,
         "/autofill/approvals/request",
         Some(r#"{"preset_alias":"work_contact","origin":"https://evil.test"}"#),
     )
     .await;
     assert_eq!(st, 403);
+
+    handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn vault_and_autofill_csv_templates_and_bulk_imports_work_over_http() {
+    let (handle, root_token, _dir) = boot().await;
+    let addr = handle.local_addr();
+    let auth_val = format!("Bearer {root_token}");
+    let hdrs = [("Authorization", auth_val.as_str())];
+
+    // 1. Download Vault Logins CSV template and upload it directly.
+    let client = reqwest::Client::new();
+    let tpl_res = client
+        .get(format!("http://{addr}/vault/secrets/template.csv"))
+        .header("Authorization", auth_val.as_str())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(tpl_res.status().as_u16(), 200);
+    assert!(tpl_res
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .contains("text/csv"));
+    assert!(tpl_res
+        .headers()
+        .get("content-disposition")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .contains("hollow-vault-logins-template.csv"));
+    let logins_tpl = tpl_res.text().await.unwrap();
+
+    let (st, login_import_body) = send_json(
+        reqwest::Method::POST,
+        addr,
+        &hdrs,
+        "/vault/secrets/import-csv",
+        Some(
+            &serde_json::json!({
+                "csv": logins_tpl,
+                "duplicate_mode": "skip"
+            })
+            .to_string(),
+        ),
+    )
+    .await;
+    assert_eq!(st, 200, "import logins csv: {login_import_body}");
+    let login_json: serde_json::Value = serde_json::from_str(&login_import_body).unwrap();
+    assert_eq!(login_json["created"].as_array().unwrap().len(), 2);
+    assert!(login_json["errors"].as_array().unwrap().is_empty());
+    assert!(!login_import_body.contains("replace-with-strong-password"));
+    assert!(!login_import_body.contains("JBSWY3DPEHPK3PXP"));
+
+    // 2. Download Autofill combined template & per-kind card template and import them.
+    let auto_tpl_res = client
+        .get(format!(
+            "http://{addr}/autofill/presets/template.csv?kind=all"
+        ))
+        .header("Authorization", auth_val.as_str())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(auto_tpl_res.status().as_u16(), 200);
+    assert!(auto_tpl_res
+        .headers()
+        .get("content-disposition")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .contains("hollow-vault-autofill-template.csv"));
+    let auto_tpl = auto_tpl_res.text().await.unwrap();
+
+    let (st, auto_import_body) = send_json(
+        reqwest::Method::POST,
+        addr,
+        &hdrs,
+        "/autofill/presets/import-csv",
+        Some(
+            &serde_json::json!({
+                "csv": auto_tpl,
+                "duplicate_mode": "skip"
+            })
+            .to_string(),
+        ),
+    )
+    .await;
+    assert_eq!(st, 200, "import autofill csv: {auto_import_body}");
+    let auto_json: serde_json::Value = serde_json::from_str(&auto_import_body).unwrap();
+    assert_eq!(auto_json["created"].as_array().unwrap().len(), 3);
+    assert!(auto_json["errors"].as_array().unwrap().is_empty());
+    assert!(!auto_import_body.contains("4242424242424242"));
+    assert!(!auto_import_body.contains("ABN-12345678901"));
+
+    // 3. Raw text/csv upload to cards preset template works via Update mode too.
+    let cards_tpl_res = client
+        .get(format!(
+            "http://{addr}/autofill/presets/template.csv?kind=card"
+        ))
+        .header("Authorization", auth_val.as_str())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cards_tpl_res.status().as_u16(), 200);
+    let cards_tpl = cards_tpl_res.text().await.unwrap();
+    let raw_res = client
+        .post(format!(
+            "http://{addr}/autofill/presets/import-csv?kind=card&duplicate_mode=update"
+        ))
+        .header("Authorization", auth_val.as_str())
+        .header("Content-Type", "text/csv; charset=utf-8")
+        .body(cards_tpl)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(raw_res.status().as_u16(), 200);
+    let raw_json: serde_json::Value = serde_json::from_str(&raw_res.text().await.unwrap()).unwrap();
+    assert_eq!(raw_json["created"].as_array().unwrap().len(), 1);
+    assert_eq!(raw_json["updated"].as_array().unwrap().len(), 1);
+    assert!(raw_json["errors"].as_array().unwrap().is_empty());
 
     handle.shutdown().await;
 }

@@ -38,6 +38,7 @@ pub mod team;
 pub mod theme_extension;
 pub mod tunnel;
 pub mod vault;
+pub mod vault_csv;
 
 pub use archives::{ArchiveExport, ArchiveInspectView, ArchiveOpError, ArchivePathBody};
 pub use autofill::{
@@ -99,4 +100,8 @@ pub use tunnel::{
 pub use vault::{
     MintedScopedToken, NavigationPolicy, ScopedTokenCapabilitiesInput, ScopedTokenInput,
     ScopedTokenView, VaultSecretInput, VaultSecretView,
+};
+pub use vault_csv::{
+    AutofillCsvImportResult, CsvDuplicateMode, VaultCsvImportBody, VaultCsvRowIssue,
+    VaultSecretsCsvImportResult,
 };

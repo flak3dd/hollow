@@ -834,11 +834,61 @@ struct APIClient: Sendable {
         _ = try await raw(path: "/vault/secrets/\(id)", method: "DELETE", body: nil)
     }
 
+    func downloadVaultSecretsTemplateCsv() async throws -> Data {
+        try await raw(
+            path: "/vault/secrets/template.csv",
+            method: "GET",
+            body: nil,
+            accept: "text/csv"
+        )
+    }
+
+    func importVaultSecretsCsv(
+        csv: String,
+        duplicateMode: VaultCsvDuplicateMode = .skip
+    ) async throws -> VaultSecretsCsvImportResultModel {
+        let body = VaultCsvImportBodyModel(csv: csv, duplicateMode: duplicateMode)
+        return try await send(
+            path: "/vault/secrets/import-csv",
+            method: "POST",
+            body: try encoder.encode(body),
+            longRunning: true
+        )
+    }
+
     // MARK: - Blind-Handle Encrypted Autofill Vault
 
     func listAutofillPresets(kind: String? = nil) async throws -> [AutofillPresetViewModel] {
         let path = kind.map { "/autofill/presets?kind=\($0)" } ?? "/autofill/presets"
         return try await send(path: path, method: "GET", body: Optional<Data>.none)
+    }
+
+    func downloadAutofillPresetsTemplateCsv(kind: String? = nil) async throws -> Data {
+        let path = kind.map { "/autofill/presets/template.csv?kind=\($0)" } ?? "/autofill/presets/template.csv"
+        return try await raw(
+            path: path,
+            method: "GET",
+            body: nil,
+            accept: "text/csv"
+        )
+    }
+
+    func importAutofillPresetsCsv(
+        csv: String,
+        defaultKind: String? = nil,
+        duplicateMode: VaultCsvDuplicateMode = .skip
+    ) async throws -> AutofillCsvImportResultModel {
+        let body = VaultCsvImportBodyModel(
+            csv: csv,
+            duplicateMode: duplicateMode,
+            defaultKind: defaultKind
+        )
+        return try await send(
+            path: "/autofill/presets/import-csv",
+            method: "POST",
+            body: try encoder.encode(body),
+            longRunning: true
+        )
     }
 
     func createAutofillPreset(_ input: AutofillPresetInputModel) async throws -> AutofillPresetViewModel {

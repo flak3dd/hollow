@@ -222,13 +222,16 @@ describe("prerendered route HTML", () => {
     ] as const;
     for (const path of paths) {
       const doc = applyDocumentShell(SHELL, path, renderRouteMarkup(path));
+      const head = doc.slice(doc.indexOf("<head"), doc.indexOf("</head>"));
+      const body = doc.slice(doc.indexOf("<body"));
       expect(doc).toContain(
         `name="facebook-domain-verification" content="${FACEBOOK_DOMAIN_VERIFICATION}"`
       );
-      expect(doc).toContain("connect.facebook.net/en_US/fbevents.js");
-      expect(doc).toContain(`fbq('init', '${META_PIXEL_ID}')`);
-      expect(doc).toContain("fbq('track', 'PageView')");
-      expect(doc).toContain(`https://www.facebook.com/tr?id=${META_PIXEL_ID}`);
+      expect(head).toContain("connect.facebook.net/en_US/fbevents.js");
+      expect(head).toContain(`fbq('init', '${META_PIXEL_ID}')`);
+      expect(head).toContain("fbq('track', 'PageView')");
+      expect(head).not.toMatch(/<noscript>\s*<img\b/i);
+      expect(body).toContain(`https://www.facebook.com/tr?id=${META_PIXEL_ID}`);
     }
   });
 

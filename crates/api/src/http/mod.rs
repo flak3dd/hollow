@@ -39,8 +39,9 @@ use crate::sessions::{
     SessionOpenSpec, StopRecordingRequest,
 };
 use crate::vault::{ScopedTokenInput, VaultSecretInput};
+use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, Method, StatusCode};
+use axum::http::{header, HeaderMap, Method, StatusCode};
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
@@ -177,6 +178,14 @@ fn router_with_schedules(
             get(list_vault_secrets).post(create_vault_secret),
         )
         .route(
+            "/vault/secrets/template.csv",
+            get(download_vault_secrets_template_csv),
+        )
+        .route(
+            "/vault/secrets/import-csv",
+            post(import_vault_secrets_csv_http),
+        )
+        .route(
             "/vault/secrets/{id}",
             get(get_vault_secret)
                 .put(update_vault_secret)
@@ -185,6 +194,14 @@ fn router_with_schedules(
         .route(
             "/autofill/presets",
             get(list_autofill_presets).post(create_autofill_preset),
+        )
+        .route(
+            "/autofill/presets/template.csv",
+            get(download_autofill_presets_template_csv),
+        )
+        .route(
+            "/autofill/presets/import-csv",
+            post(import_autofill_presets_csv_http),
         )
         .route(
             "/autofill/presets/{id}",
@@ -2804,6 +2821,91 @@ async fn delete_vault_secret(State(s): State<AppState>, Path(id): Path<String>) 
 }
 
 #[derive(Debug, Default, serde::Deserialize)]
+struct VaultCsvImportQuery {
+    #[serde(default)]
+    duplicate_mode: Option<String>,
+    #[serde(default)]
+    kind: Option<String>,
+}
+
+async fn download_vault_secrets_template_csv() -> Response {
+    let (filename, csv) = crate::vault_csv::vault_logins_template_csv();
+    csv_download_response(filename, csv)
+}
+
+async fn import_vault_secrets_csv_http(
+    State(s): State<AppState>,
+    Query(q): Query<VaultCsvImportQuery>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let (csv, body_mode, _) = match parse_csv_upload_payload(&headers, &body) {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
+    let mode = match body_mode {
+        Some(m) => m,
+        None => match crate::vault_csv::CsvDuplicateMode::from_opt_str(q.duplicate_mode.as_deref())
+        {
+            Ok(m) => m,
+            Err(e) => return e.into_response(),
+        },
+    };
+    match crate::vault_csv::import_vault_secrets_csv(&s.service, &csv, mode).await {
+        Ok(result) => {
+            if !result.created.is_empty() || !result.updated.is_empty() {
+                sync_launcher_vault_aliases(&s.service, &s.launcher).await;
+            }
+            (StatusCode::OK, Json(result)).into_response()
+        }
+        Err(e) => e.into_response(),
+    }
+}
+
+fn csv_download_response(filename: &str, csv: String) -> Response {
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "text/csv; charset=utf-8".to_string()),
+            (
+                header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"{filename}\""),
+            ),
+            (header::CACHE_CONTROL, "no-store".to_string()),
+        ],
+        csv,
+    )
+        .into_response()
+}
+
+fn parse_csv_upload_payload(
+    headers: &HeaderMap,
+    body: &[u8],
+) -> Result<
+    (
+        String,
+        Option<crate::vault_csv::CsvDuplicateMode>,
+        Option<String>,
+    ),
+    ApiError,
+> {
+    let is_json = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|ct| ct.to_ascii_lowercase().contains("application/json"));
+
+    if is_json || body.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'{') {
+        let parsed: crate::vault_csv::VaultCsvImportBody = serde_json::from_slice(body)
+            .map_err(|e| ApiError::BadRequest(format!("invalid JSON body: {e}")))?;
+        return Ok((parsed.csv, parsed.duplicate_mode, parsed.default_kind));
+    }
+
+    let text = String::from_utf8(body.to_vec())
+        .map_err(|_| ApiError::BadRequest("CSV upload must be UTF-8 encoded text".into()))?;
+    Ok((text, None, None))
+}
+
+#[derive(Debug, Default, serde::Deserialize)]
 struct AutofillListQuery {
     #[serde(default)]
     kind: Option<String>,
@@ -2868,6 +2970,70 @@ async fn update_autofill_preset(
 async fn delete_autofill_preset(State(s): State<AppState>, Path(id): Path<String>) -> Response {
     match s.service.delete_autofill_preset(&id).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn download_autofill_presets_template_csv(Query(q): Query<AutofillListQuery>) -> Response {
+    let kind = match q
+        .kind
+        .as_deref()
+        .map(str::trim)
+        .filter(|k| !k.is_empty() && !k.eq_ignore_ascii_case("all"))
+    {
+        Some(raw) => match hollow_store::AutofillPresetKind::from_str_strict(raw) {
+            Ok(k) => Some(k),
+            Err(_) => {
+                return ApiError::BadRequest(format!(
+                    "unsupported preset kind {raw:?} (use card, personal, entity, or all)"
+                ))
+                .into_response()
+            }
+        },
+        None => None,
+    };
+    let (filename, csv) = crate::vault_csv::autofill_presets_template_csv(kind);
+    csv_download_response(filename, csv)
+}
+
+async fn import_autofill_presets_csv_http(
+    State(s): State<AppState>,
+    Query(q): Query<VaultCsvImportQuery>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let (csv, body_mode, body_kind) = match parse_csv_upload_payload(&headers, &body) {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
+    let mode = match body_mode {
+        Some(m) => m,
+        None => match crate::vault_csv::CsvDuplicateMode::from_opt_str(q.duplicate_mode.as_deref())
+        {
+            Ok(m) => m,
+            Err(e) => return e.into_response(),
+        },
+    };
+    let raw_kind = body_kind.or(q.kind);
+    let default_kind = match raw_kind
+        .as_deref()
+        .map(str::trim)
+        .filter(|k| !k.is_empty() && !k.eq_ignore_ascii_case("all"))
+    {
+        Some(raw) => match hollow_store::AutofillPresetKind::from_str_strict(raw) {
+            Ok(k) => Some(k),
+            Err(_) => {
+                return ApiError::BadRequest(format!(
+                    "unsupported default_kind {raw:?} (use card, personal, or entity)"
+                ))
+                .into_response()
+            }
+        },
+        None => None,
+    };
+    match crate::vault_csv::import_autofill_presets_csv(&s.service, &csv, default_kind, mode).await
+    {
+        Ok(result) => (StatusCode::OK, Json(result)).into_response(),
         Err(e) => e.into_response(),
     }
 }
