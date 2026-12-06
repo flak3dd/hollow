@@ -123,6 +123,14 @@ export default function ProductPage({ path }: { path: string }) {
   if (!page) throw new Error(`Unknown product page ${path}`);
   usePageMeta(productPageMeta(path));
   useEffect(() => {
+    const hash = window.location.hash;
+    if (hash) {
+      const target = document.getElementById(hash.slice(1));
+      if (target) {
+        target.scrollIntoView({ block: "start" });
+        return;
+      }
+    }
     window.scrollTo(0, 0);
   }, [path]);
 

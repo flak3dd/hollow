@@ -70,7 +70,7 @@ export const INDEXABLE_PATHS = [
 
 const HOME_TITLE = "Hollow — Isolated Browser Profiles for macOS";
 const HOME_DESCRIPTION =
-  "Run separate browser profiles on your Mac with Chrome 146 presets, a 53-check coherence audit, proxies, cookies, a four-tier AI harness, and 76 MCP tools.";
+  "Run isolated Mac browser profiles with Chrome 146 presets, a 53-check audit, proxies, native Grok Build agents, a 4-tier harness, and 76 MCP tools.";
 
 export const homepageJsonLd = {
   "@context": "https://schema.org",
@@ -111,18 +111,28 @@ const HOME_FALLBACK = `<main class="fallback">
         <p>
           Hollow gives your Mac separate browser profiles—each with its own
           Chrome 146 device preset, optional Hollow Engine build, proxy, and
-          encrypted cookies—plus a four-tier AI harness and 76 MCP tools.
-          A 7-day trial needs no card. A Windows client and an iOS companion
-          are in preview.
+          encrypted cookies—plus native Grok Build (Grok 4.6 and 4.5 over ACP),
+          a four-tier AI harness, and 76 MCP tools. A 7-day trial needs no card.
+          A Windows client and an iOS companion are in preview.
         </p>
         <nav>
           <a href="#inside">Inside Hollow</a> ·
+          <a href="#grok-build">Grok Build</a> ·
           <a href="/automation">Automation</a> ·
           <a href="/integrations">Integrations</a> ·
           <a href="/self-host">Self-host</a> ·
           <a href="/pricing">Pricing</a> ·
           <a href="/download">Download</a>
         </nav>
+        <section id="grok-build">
+          <h2>Native Grok Build integration (Tier 1 ACP)</h2>
+          <p>
+            Run xAI Grok Build (grok agent stdio) inside a macOS Seatbelt
+            sandbox (hollow-grok.sb) per profile, with xAI OAuth sign-in for
+            Grok 4.6 and Grok 4.5, persistent GROK.md memory, read-only SKILL.md
+            playbooks, Plan Mode step approval, and a 14-tool worker MCP fence.
+          </p>
+        </section>
         <section id="inside">
           <h2>A closer look at Hollow for macOS</h2>
           <img
@@ -154,10 +164,12 @@ const HOME_FALLBACK = `<main class="fallback">
           />
           <p>
             Run multi-step tasks inside any profile. Hollow tries a recorded
-            playbook, then Grok, then Claude, Codex, or OpenCode, then your own
-            model (Ollama, vLLM, LM Studio, OpenRouter, or OpenAI). Connect
-            Claude Desktop, Cursor, or Codex with 76 MCP tools (hollow-mcp), or
-            script everything over the local API (127.0.0.1:8787).
+            playbook, then native Tier 1 Grok Build (Grok 4.6 and 4.5 over ACP
+            in a Seatbelt-fenced grok_workspace), then Claude, Codex, or
+            OpenCode, then your own model (Ollama, vLLM, LM Studio, OpenRouter,
+            or OpenAI). Connect Claude Desktop, Cursor, or Codex with 76 MCP
+            tools (hollow-mcp), or script everything over the local API
+            (127.0.0.1:8787).
           </p>
         </section>
         <section id="availability">
@@ -909,7 +921,7 @@ function macJsonLd() {
           "4-pillar, 10-gate coherence audit with 1-click auto-fix",
           "Cookie Studio",
           "Proxy route locks and geo identities",
-          "Four-tier agent harness: playbook, Grok, external ACP, bring-your-own model",
+          "Native Grok Build (Grok 4.6/4.5) over ACP with Seatbelt-fenced workspaces and 4-tier harness",
           "76 native stdio MCP tools",
           "Loopback API at 127.0.0.1:8787",
         ],

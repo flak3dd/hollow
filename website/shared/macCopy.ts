@@ -13,8 +13,8 @@ export const MAC_FAQS: readonly { q: string; a: string }[] = [
     a: "Start with a 7-day trial, no card required. Then Hollow is US$9.99 a month through Stripe Checkout (plus any local tax calculated at checkout), with unlimited profiles and no per-seat limits. You get your Access Key right after payment. There is no ongoing free plan.",
   },
   {
-    q: "Can I use Hollow with Claude, Cursor or Codex, or with a local model?",
-    a: "Yes. Hollow includes 76 MCP tools (`hollow-mcp`) for Claude Desktop, Cursor, Codex, or your own scripts. The built-in agent tries a recorded playbook, then Grok, then Claude, Codex, or OpenCode over the Agent Client Protocol, then a model you choose (Ollama, vLLM, LM Studio, OpenRouter, or OpenAI). The local API runs at `127.0.0.1:8787`.",
+    q: "Can I automate Hollow with Claude, Cursor, or an API?",
+    a: "Yes. Hollow includes native Tier 1 Grok Build (`grok agent stdio` for Grok 4.6 and Grok 4.5 with 1-click SHA-256 verified install, xAI OAuth sign-in, a Seatbelt-isolated `grok_workspace`, and per-profile `GROK.md` memory) at the front of its four-tier harness: recorded playbook, Grok Build, Claude/Codex/OpenCode over ACP, then a model you choose (Ollama, vLLM, LM Studio, OpenRouter, or OpenAI). For external editors and scripts, Hollow ships 76 MCP tools (`hollow-mcp`) for Claude Desktop, Cursor, or Codex, a 14-tool worker MCP fence, and a local API at `127.0.0.1:8787`.",
   },
   {
     q: "How do I download and open Hollow on macOS?",
@@ -85,7 +85,7 @@ export const MAC_COMPARE_ROWS: readonly {
   {
     feature: "Built-in AI agent / MCP",
     cells: [
-      "Four-tier harness (recorded playbook, Grok, Claude/Codex/OpenCode over ACP, then Ollama, vLLM, LM Studio, OpenRouter, or OpenAI) plus 76 MCP tools (`hollow-mcp`) for Claude Desktop, Cursor, or Codex, and a local API at `127.0.0.1:8787`.",
+      "Native Tier 1 Grok Build (`Grok 4.6 / 4.5` over ACP with 1-click install, xAI OAuth sign-in, Seatbelt-isolated `grok_workspace`, `GROK.md` memory & 14-tool worker fence) inside a four-tier harness (recorded playbook, Grok Build, Claude/Codex/OpenCode over ACP, then Ollama, vLLM, LM Studio, OpenRouter, or OpenAI), plus 76 MCP tools (`hollow-mcp`) and a local API at `127.0.0.1:8787`.",
       "Official MCP server for managing profiles, proxies, and sessions, plus an Agent Browser CLI. No built-in in-app agent is listed.",
       "REST API from the Base plan (€79 a month). No official MCP server or built-in AI agent was listed.",
       "Scenario builder plus Selenium, Puppeteer, and Playwright on paid plans, with docs for Dolphin MCP and `chrome-devtools-mcp`. Not included on the Free plan.",

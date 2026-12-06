@@ -21,6 +21,7 @@ import {
   Globe2,
   KeyRound,
   Layers3,
+  Lock,
   Menu,
   Radio,
   ScanSearch,
@@ -448,16 +449,16 @@ const automationSpotlights = [
     id: "model-hub-health",
     n: "02",
     icon: Activity,
-    eyebrow: "02 · LOCAL & CLOUD AI MODELS",
+    eyebrow: "02 · GROK BUILD & AI MODELS",
     title: "A four-tier harness, then your own model",
-    text: "Hollow tries a recorded playbook first, then Grok over the Agent Client Protocol, then Claude, Codex, or OpenCode, then a model you choose. Connect Ollama, LM Studio, or vLLM on your Mac, or OpenRouter and OpenAI. Test the connection in one click and set a spend limit before a task. If a reply does not match the expected result, Hollow asks once to repair it, then stops.",
+    text: "Hollow tries a recorded playbook first, then Tier 1 Grok Build (Grok 4.6 and Grok 4.5) over the Agent Client Protocol with native xAI sign-in and Seatbelt isolation, then Claude, Codex, or OpenCode, then a model you choose. Connect Ollama, LM Studio, or vLLM on your Mac, or OpenRouter and OpenAI. Test the connection in one click and set a spend limit before a task. If a reply does not match the expected result, Hollow asks once to repair it, then stops.",
     chips: [
-      "Playbook · Grok · ACP",
-      "Claude · Codex · OpenCode",
+      "Tier 1 Grok Build · Grok 4.6",
+      "Playbook · Claude · Codex · OpenCode",
       "Ollama · OpenRouter · OpenAI",
       "One Repair Turn · Spend Caps",
     ],
-    chromeLabel: "HOLLOW · AI MODELS & SPEND LIMITS",
+    chromeLabel: "HOLLOW · GROK BUILD, AI MODELS & SPEND LIMITS",
     image: "/manus-storage/screen-model-hub.webp",
     width: 2360,
     height: 1656,
@@ -501,7 +502,7 @@ const automationLayers = [
     n: "02",
     icon: Activity,
     title: "Four-tier agent harness",
-    text: "Replay a saved playbook with no model call, then Grok, then Claude, Codex, or OpenCode over ACP, then your own OpenAI-compatible model. One repair turn, then Hollow stops.",
+    text: "Replay a saved playbook with no model call, run Tier 1 Grok Build (Grok 4.6 / 4.5) in a Seatbelt-fenced workspace, fall back to Claude, Codex, or OpenCode over ACP, or use your own OpenAI-compatible model. One repair turn, then Hollow stops.",
   },
   {
     n: "03",
@@ -671,7 +672,11 @@ const faqs = [
   },
   {
     q: "Which AI models can I use?",
-    a: "Hollow runs a four-tier harness: a recorded playbook, then Grok, then Claude, Codex, or OpenCode over the Agent Client Protocol, then any OpenAI-compatible model. Local options are Ollama, LM Studio, and vLLM. Cloud options are OpenRouter and OpenAI, with encrypted keys and optional spend limits.",
+    a: "Hollow runs a four-tier harness: a recorded playbook (0 tokens), then native Tier 1 Grok Build (Grok 4.6 and Grok 4.5 via xAI OAuth sign-in or API key, with optional grok_strict profile pinning), then Claude, Codex, or OpenCode over the Agent Client Protocol, then any OpenAI-compatible model. Local options are Ollama, LM Studio, and vLLM. Cloud options are OpenRouter and OpenAI, with encrypted keys and optional spend limits.",
+  },
+  {
+    q: "How does the Grok Build integration work?",
+    a: "Hollow bundles or installs a pinned grok-build binary (verified by SHA-256 and an ACP v1 canary handshake, rejecting script shims) and spawns grok agent stdio inside a macOS Seatbelt sandbox (hollow-grok.sb). Each profile gets an isolated grok_workspace/ with persistent GROK.md site notes, read-only SKILL.md playbooks, host shell/write/search tools disabled in requirements.toml, Plan Mode step approval, and a 14-tool lease-fenced hollow-mcp --mode=worker server.",
   },
   {
     q: "How do billing, Access Keys, and cancellation work?",
@@ -722,6 +727,7 @@ function Header({
           <a href="#inside" onClick={() => onSelectTourMode("workspace")}>
             Workspace
           </a>
+          <a href="#grok-build">Grok Build</a>
           <Link href="/automation">Automation</Link>
           <Link href="/integrations">Integrations</Link>
           <Link href="/self-host">Self-host</Link>
@@ -751,6 +757,7 @@ function Header({
           <a href="#inside" onClick={() => onSelectTourMode("workspace")}>
             Workspace
           </a>
+          <a href="#grok-build">Grok Build</a>
           <a
             href="#profile-settings"
             onClick={() => onSelectTourMode("settings")}
@@ -1647,8 +1654,9 @@ function UnifiedAutomationStudio({
           </div>
           <p>
             Let AI work inside the exact same browser profiles you use by
-            hand—either with the built-in assistant or from Claude, Cursor, and
-            Codex over MCP.
+            hand—with native Tier 1 Grok Build (Grok 4.6 &amp; 4.5) in a
+            Seatbelt-fenced workspace, or from Claude, Cursor, and Codex over
+            MCP.
           </p>
         </div>
 
@@ -1933,6 +1941,597 @@ function AgentSpotlights() {
   );
 }
 
+const GROK_SEATBELT_SNIPPET = `# profiles/<id>/grok_workspace/.grok/requirements.toml
+[permissions]
+disallowed_tools = [
+  "run_terminal_command", "write", "search_replace", "web_search",
+  "scheduler_create", "scheduler_delete", "image_gen", "image_edit"
+]
+
+;; profiles/<id>/grok_workspace/hollow-grok.sb (macOS Seatbelt v1)
+(version 1)
+(allow default)
+(deny file-read* file-write*
+  (literal "<data>/api.token")   (literal "<data>/hollow.db")
+  (literal "<data>/master.key")  (subpath "<data>/grok-auth")
+  (subpath "~/.ssh")             (subpath "~/Library/Keychains")
+  (subpath "<data>/profiles"))   ;; blocks sibling browser profiles
+(allow file-read* file-write*
+  (subpath "<data>/profiles/<id>/grok_workspace"))`;
+
+const GROK_MEMORY_SNIPPET = `# profiles/berlin-ops/grok_workspace/GROK.md (persistent, profile-local)
+- Seller portal defaults to EUR net; switch VAT toggle before CSV export.
+- Cookie banner dismisses via role=button "Nur essenzielle".
+- Never touch sibling storefront tabs; invoice table paginates at /api/v2/invoices.
+
+# profiles/berlin-ops/grok_workspace/skills/vat-export-9f31a2c0/SKILL.md
+---
+name: Monthly VAT Export
+description: Read-only (chmod 0444) compiled Hollow browser playbook
+---
+> Submit broken-selector fixes via propose_playbook_heal (never self-edit SKILL.md).`;
+
+const GROK_WORKER_TOOLS = [
+  "open_session",
+  "get_session",
+  "session_observe",
+  "session_act",
+  "session_tabs",
+  "session_watch_network",
+  "session_read_network",
+  "session_downloads",
+  "list_vault_secrets",
+  "request_autofill",
+  "replay_trace",
+  "propose_playbook_heal",
+  "profile_coherence_audit",
+  "request_human",
+] as const;
+
+const GROK_PLAN_STEPS = [
+  {
+    step: "01",
+    title:
+      "Run profile_coherence_audit (verify proxy exit IP & G8–G10 card gates)",
+    badge: "COHERENCE PASS",
+    tone: "live",
+  },
+  {
+    step: "02",
+    title:
+      "Sign into merchant portal via {{secret:berlin_ops.login}} (plaintext hidden)",
+    badge: "OPAQUE HANDLE",
+    tone: "accent",
+  },
+  {
+    step: "03",
+    title:
+      "Request card autofill @vault:card:ops-visa (shows nickname + •••• 4821 only)",
+    badge: "MAC / IOS GATE",
+    tone: "accent",
+  },
+  {
+    step: "04",
+    title:
+      "Pause before final Pay / Submit Order button and hand control to operator",
+    badge: "NEVER CLICKS PAY",
+    tone: "live",
+  },
+] as const;
+
+function GrokBuildSection() {
+  const [activeTab, setActiveTab] = useState(0);
+  const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
+
+  const tabs = [
+    {
+      id: "signin",
+      num: "01",
+      label: "Native Grok 4.6 & xAI Sign-In",
+      meta: "Tier 1 ACP · 4-Tier Cascade",
+    },
+    {
+      id: "seatbelt",
+      num: "02",
+      label: "Seatbelt & 14-Tool Fence",
+      meta: "hollow-grok.sb · requirements.toml",
+    },
+    {
+      id: "memory",
+      num: "03",
+      label: "GROK.md Memory & SKILL.md",
+      meta: "Persistent Notes · 0444 Skills",
+    },
+    {
+      id: "gates",
+      num: "04",
+      label: "Plan Review & Vault Gates",
+      meta: "Plan Mode · Wallet Last-4",
+    },
+  ] as const;
+
+  const handleTabKeyDown = (
+    e: React.KeyboardEvent<HTMLButtonElement>,
+    idx: number
+  ) => {
+    let next = idx;
+    if (e.key === "ArrowRight" || e.key === "ArrowDown") {
+      e.preventDefault();
+      next = (idx + 1) % tabs.length;
+    } else if (e.key === "ArrowLeft" || e.key === "ArrowUp") {
+      e.preventDefault();
+      next = (idx - 1 + tabs.length) % tabs.length;
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      next = 0;
+    } else if (e.key === "End") {
+      e.preventDefault();
+      next = tabs.length - 1;
+    } else {
+      return;
+    }
+    setActiveTab(next);
+    tabRefs.current[next]?.focus();
+  };
+
+  return (
+    <section
+      className="grok-section"
+      id="grok-build"
+      aria-labelledby="grok-build-heading"
+    >
+      <div className="section-wrap">
+        <div className="section-heading compact-heading grok-heading">
+          <div>
+            <span className="eyebrow">
+              <span className="eyebrow-dot" /> NATIVE GROK BUILD INTEGRATION
+            </span>
+            <h2 id="grok-build-heading">
+              Built for Grok Build.
+              <br />
+              <span>Fenced per profile.</span>
+            </h2>
+          </div>
+          <p>
+            Hollow treats xAI&apos;s Grok Build (<code>grok agent stdio</code>)
+            as its primary Tier 1 agent harness—combining Grok 4.6 and Grok 4.5
+            reasoning with per-profile macOS Seatbelt confinement, persistent{" "}
+            <code>GROK.md</code> memory, and a 14-tool worker MCP fence.
+          </p>
+        </div>
+
+        <div
+          className="grok-pillars"
+          aria-label="Grok Build architectural highlights"
+        >
+          <div className="grok-pillar">
+            <span className="grok-pillar-kicker">TIER 1 ACP HARNESS</span>
+            <strong>Verified Mach-O + Canary</strong>
+            <span>
+              SHA-256 &amp; <code>hollow-harness.json</code> v1 check;{" "}
+              <code>#!</code> shims rejected
+            </span>
+          </div>
+          <div className="grok-pillar">
+            <span className="grok-pillar-kicker">GROK 4.6 &amp; GROK 4.5</span>
+            <strong>Sign in with Grok</strong>
+            <span>
+              Auto-refreshing xAI OAuth, BYO API key, or{" "}
+              <code>grok_strict</code> profile lock
+            </span>
+          </div>
+          <div className="grok-pillar">
+            <span className="grok-pillar-kicker">MACOS SEATBELT FENCE</span>
+            <strong>
+              Isolated <code>grok_workspace/</code>
+            </strong>
+            <span>
+              <code>hollow-grok.sb</code> blocks DB, tokens, Keychain &amp;
+              sibling profiles
+            </span>
+          </div>
+          <div className="grok-pillar">
+            <span className="grok-pillar-kicker">14-TOOL WORKER MCP</span>
+            <strong>
+              <code>hollow-mcp --mode=worker</code>
+            </strong>
+            <span>
+              Pinned to 1 profile, 1 session &amp; 1 lease; host shell disabled
+            </span>
+          </div>
+        </div>
+
+        <div
+          className="grok-console"
+          role="region"
+          aria-label="Grok Build Architecture and Workspace Console"
+        >
+          <div className="grok-console-topbar">
+            <div className="info-hub-brand">
+              <span className="frame-dots" aria-hidden="true">
+                <i />
+                <i />
+                <i />
+              </span>
+              <span className="info-hub-crumb">
+                HOLLOW / GROK BUILD ARCHITECTURE CONSOLE
+              </span>
+            </div>
+            <span className="grok-live-badge">
+              <span className="grok-live-dot" aria-hidden="true" />
+              TIER 1 STDIO ACP · SEATBELT ACTIVE
+            </span>
+          </div>
+
+          <div
+            className="grok-tablist"
+            role="tablist"
+            aria-label="Grok Build integration layers"
+          >
+            {tabs.map((t, i) => {
+              const selected = activeTab === i;
+              return (
+                <button
+                  key={t.id}
+                  ref={el => {
+                    tabRefs.current[i] = el;
+                  }}
+                  type="button"
+                  role="tab"
+                  id={`grok-tab-${t.id}`}
+                  aria-selected={selected}
+                  aria-controls={`grok-panel-${t.id}`}
+                  tabIndex={selected ? 0 : -1}
+                  className={selected ? "grok-tab active" : "grok-tab"}
+                  onClick={() => setActiveTab(i)}
+                  onKeyDown={e => handleTabKeyDown(e, i)}
+                >
+                  <span className="grok-tab-num">{t.num}</span>
+                  <span className="grok-tab-copy">
+                    <span className="grok-tab-title">{t.label}</span>
+                    <span className="grok-tab-meta">{t.meta}</span>
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          <div
+            id="grok-panel-signin"
+            role="tabpanel"
+            aria-labelledby="grok-tab-signin"
+            hidden={activeTab !== 0}
+            className="grok-panel"
+          >
+            <div className="grok-panel-copy">
+              <span className="tiny-label">
+                01 · TIER 1 STDIO ACP &amp; XAI SIGN-IN
+              </span>
+              <h3>
+                One-click Grok Build setup, xAI OAuth for Grok 4.6 &amp; 4.5, or
+                strict profile pinning.
+              </h3>
+              <p>
+                Install or update a pinned <code>grok-build</code> binary in one
+                click from Hollow&apos;s Automation Engine card. Before every
+                session, Hollow verifies the compiled Mach-O header (rejecting{" "}
+                <code>#!</code> script shims), validates the SHA-256 digest in{" "}
+                <code>hollow-harness.json</code>, and runs a cached{" "}
+                <code>initialize</code> canary handshake over stdio JSON-RPC.
+              </p>
+              <p>
+                Use <strong>Sign in with Grok</strong> for auto-refreshing xAI
+                OAuth credentials covering <strong>Grok 4.6</strong> and{" "}
+                <strong>Grok 4.5</strong>—synced ephemerally into the active
+                workspace—or supply an encrypted API key. Keep the 4-tier
+                fallback armed, or set a profile to <code>grok_strict</code> so
+                it never falls through to another provider.
+              </p>
+              <div className="chip-row compact-chips">
+                <span className="spec-chip">Grok 4.6 &amp; Grok 4.5</span>
+                <span className="spec-chip">Sign in with Grok (OAuth)</span>
+                <span className="spec-chip">SHA-256 + hollow-harness.json</span>
+                <span className="spec-chip">grok_strict Profile Pin</span>
+              </div>
+            </div>
+
+            <div className="grok-panel-inspector">
+              <div className="grok-cascade-card">
+                <div className="code-panel-bar">
+                  <span>HARNESS ROUTING · 4-TIER CASCADE</span>
+                  <span>hollow-harness.json · acp_schema: 1</span>
+                </div>
+                <ol className="grok-cascade-list">
+                  <li className="grok-cascade-item">
+                    <span className="grok-tier-tag">TIER 0</span>
+                    <div>
+                      <strong>Recorded Playbook Replay</strong>
+                      <p>
+                        Deterministic saved trace execution with 0 model tokens
+                        and quarantined selector heals.
+                      </p>
+                    </div>
+                  </li>
+                  <li className="grok-cascade-item grok-cascade-primary">
+                    <span className="grok-tier-tag grok-tier-tag-primary">
+                      TIER 1 · PRIMARY
+                    </span>
+                    <div>
+                      <strong>
+                        Grok Build (<code>grok agent stdio</code>)
+                      </strong>
+                      <p>
+                        Native Grok 4.6 &amp; Grok 4.5 over ACP, Seatbelt-fenced{" "}
+                        <code>grok_workspace/</code>, xAI OAuth or BYO key, plus{" "}
+                        <code>grok_strict</code> pinning.
+                      </p>
+                    </div>
+                  </li>
+                  <li className="grok-cascade-item">
+                    <span className="grok-tier-tag">TIER 2</span>
+                    <div>
+                      <strong>External ACP CLI</strong>
+                      <p>
+                        Claude Code, Codex, or OpenCode over the same
+                        Seatbelt-confined ACP protocol.
+                      </p>
+                    </div>
+                  </li>
+                  <li className="grok-cascade-item">
+                    <span className="grok-tier-tag">TIER 3</span>
+                    <div>
+                      <strong>Built-In BYOM Micro-Loop</strong>
+                      <p>
+                        Local Ollama, LM Studio, or vLLM on your Mac, or
+                        OpenRouter and OpenAI with per-task spend caps.
+                      </p>
+                    </div>
+                  </li>
+                </ol>
+              </div>
+            </div>
+          </div>
+
+          <div
+            id="grok-panel-seatbelt"
+            role="tabpanel"
+            aria-labelledby="grok-tab-seatbelt"
+            hidden={activeTab !== 1}
+            className="grok-panel"
+          >
+            <div className="grok-panel-copy">
+              <span className="tiny-label">
+                02 · KERNEL SEATBELT &amp; 14-TOOL WORKER FENCE
+              </span>
+              <h3>
+                Host shell and file writes disabled. Locked to one
+                profile&apos;s <code>grok_workspace/</code>.
+              </h3>
+              <p>
+                Every Grok Build process launches through{" "}
+                <code>/usr/bin/sandbox-exec -f hollow-grok.sb</code> with{" "}
+                <code>$HOME</code> set to{" "}
+                <code>profiles/&lt;id&gt;/grok_workspace/</code>. A generated{" "}
+                <code>.grok/requirements.toml</code> disables{" "}
+                <code>run_terminal_command</code>, <code>write</code>,{" "}
+                <code>search_replace</code>, and <code>web_search</code>, while
+                macOS Seatbelt blocks <code>api.token</code>,{" "}
+                <code>hollow.db</code>, <code>master.key</code>, sibling{" "}
+                <code>profiles/*</code>, <code>~/.ssh</code>, and Keychains.
+              </p>
+              <p>
+                Instead of the 76-tool operator MCP server, Grok Build connects
+                only to <code>hollow-mcp --mode=worker</code>—14 browser-safe
+                tools bound to a single profile ID, session ID, and{" "}
+                <code>X-Hollow-Lease-Id</code>.
+              </p>
+              <div className="chip-row compact-chips">
+                <span className="spec-chip">hollow-grok.sb Seatbelt</span>
+                <span className="spec-chip">Host Shell Disabled</span>
+                <span className="spec-chip">14 Lease-Fenced MCP Tools</span>
+                <span className="spec-chip">Zero Keychain / DB Access</span>
+              </div>
+            </div>
+
+            <div className="grok-panel-inspector">
+              <div
+                className="code-panel grok-code-panel"
+                role="region"
+                aria-label="Grok Build Seatbelt and requirements.toml policy"
+              >
+                <div className="code-panel-bar">
+                  <span>requirements.toml + hollow-grok.sb</span>
+                  <span>MACOS SEATBELT V1</span>
+                </div>
+                <pre>
+                  <code>{GROK_SEATBELT_SNIPPET}</code>
+                </pre>
+              </div>
+              <div
+                className="grok-tool-fence"
+                aria-label="14 allowed worker MCP tools"
+              >
+                <div className="grok-tool-fence-head">
+                  <span>
+                    <Lock size={13} aria-hidden="true" /> ALLOWED WORKER MCP
+                    SURFACE (14 TOOLS)
+                  </span>
+                  <span>PINNED LEASE</span>
+                </div>
+                <div className="grok-tool-pills">
+                  {GROK_WORKER_TOOLS.map(tool => (
+                    <code key={tool}>{tool}</code>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div
+            id="grok-panel-memory"
+            role="tabpanel"
+            aria-labelledby="grok-tab-memory"
+            hidden={activeTab !== 2}
+            className="grok-panel"
+          >
+            <div className="grok-panel-copy">
+              <span className="tiny-label">
+                03 · PER-PROFILE GROK.MD &amp; EXPORTED SKILL.MD
+              </span>
+              <h3>
+                Persistent site notes per profile and compiled playbooks mounted
+                read-only.
+              </h3>
+              <p>
+                Each profile maintains its own isolated{" "}
+                <code>grok_workspace/GROK.md</code> (up to 16 KB of site quirks,
+                preferred selectors, and account notes) that carries across runs
+                and never leaks to other profiles. Hollow also pre-seeds
+                perception micro-skills: <code>compact_delta=true</code> DOM
+                diffs (saving 60–80% of tokens), <code>include_som=true</code>{" "}
+                Set-of-Marks badges on dense visual UIs, and secret-scrubbed
+                JSON network capture.
+              </p>
+              <p>
+                Compile any recorded workflow into{" "}
+                <code>grok_workspace/skills/&lt;slug&gt;/SKILL.md</code> in one
+                click. Hollow mounts <code>SKILL.md</code> read-only (
+                <code>0444</code>) so agents cannot rewrite saved procedures—any
+                selector repair goes into <code>propose_playbook_heal</code>{" "}
+                quarantine for your review.
+              </p>
+              <div className="chip-row compact-chips">
+                <span className="spec-chip">Isolated GROK.md Notes</span>
+                <span className="spec-chip">Set-of-Marks Vision</span>
+                <span className="spec-chip">Delta DOM Observation</span>
+                <span className="spec-chip">Read-Only 0444 SKILL.md</span>
+              </div>
+            </div>
+
+            <div className="grok-panel-inspector">
+              <div
+                className="code-panel grok-code-panel"
+                role="region"
+                aria-label="Per-profile GROK.md memory and read-only SKILL.md export"
+              >
+                <div className="code-panel-bar">
+                  <span>profiles/berlin-ops/grok_workspace/</span>
+                  <span>CHMOD 0444 SKILLS</span>
+                </div>
+                <pre>
+                  <code>{GROK_MEMORY_SNIPPET}</code>
+                </pre>
+              </div>
+              <div className="grok-mini-shot">
+                <img
+                  src="/manus-storage/screen-profile-agent-drawer.webp"
+                  alt="Hollow Profile Settings Agent tab showing site notes, saved workflows, and approval rules"
+                  width={2160}
+                  height={1350}
+                  loading="lazy"
+                  decoding="async"
+                />
+                <span>
+                  PROFILE SETTINGS → AGENT · EDIT GROK.MD NOTES &amp; EXPORTED
+                  WORKFLOWS
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <div
+            id="grok-panel-gates"
+            role="tabpanel"
+            aria-labelledby="grok-tab-gates"
+            hidden={activeTab !== 3}
+            className="grok-panel"
+          >
+            <div className="grok-panel-copy">
+              <span className="tiny-label">
+                04 · PLAN MODE REVIEW &amp; ENCRYPTED VAULT GATES
+              </span>
+              <h3>
+                Approve or edit Grok&apos;s plan upfront—and keep cards and
+                passwords off the wire.
+              </h3>
+              <p>
+                Turn on <strong>Plan Mode</strong> so Grok Build streams its
+                proposed steps over ACP (<code>session/update → plan</code>) and
+                waits for you to approve or edit the plan before acting. Send
+                live mid-run steering notes over SSE, or let Grok call{" "}
+                <code>request_human</code> on CAPTCHAs, 2FA codes, and 3DS
+                prompts so you complete verification in the open browser window
+                and click Resume.
+              </p>
+              <p>
+                Logins and cards stay sealed on your Mac with
+                XChaCha20-Poly1305. Grok sees only opaque{" "}
+                <code>{"{{secret:alias.field}}"}</code> handles or a card&apos;s
+                nickname and last four digits, checks coherence gates G8–G10
+                (geo match, velocity, cooldown), requires Mac or paired iOS
+                approval per fill, and never clicks Pay.
+              </p>
+              <div className="chip-row compact-chips">
+                <span className="spec-chip">Plan Mode Step Review</span>
+                <span className="spec-chip">Live Mid-Run Steering</span>
+                <span className="spec-chip">Cards Expose Last 4 Only</span>
+                <span className="spec-chip">Never Clicks Pay</span>
+              </div>
+            </div>
+
+            <div className="grok-panel-inspector">
+              <div className="grok-plan-card">
+                <div className="code-panel-bar">
+                  <span>ACP PLAN MODE · GROK 4.6 EXECUTION PLAN</span>
+                  <span>AWAITING APPROVAL / EDIT</span>
+                </div>
+                <ol className="grok-plan-list">
+                  {GROK_PLAN_STEPS.map(item => (
+                    <li key={item.step} className="grok-plan-step">
+                      <span className="grok-plan-num">{item.step}</span>
+                      <span className="grok-plan-text">{item.title}</span>
+                      <span
+                        className={
+                          item.tone === "live"
+                            ? "grok-plan-badge grok-plan-badge-live"
+                            : "grok-plan-badge"
+                        }
+                      >
+                        {item.badge}
+                      </span>
+                    </li>
+                  ))}
+                </ol>
+                <div className="grok-plan-foot">
+                  <span>
+                    XChaCha20-Poly1305 Vault · Mac &amp; iOS Companion Approval
+                  </span>
+                  <span>HUMAN FINAL SUBMIT</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div className="grok-console-foot">
+            <span>
+              GROK BUILD (TIER 1 ACP) · GROK 4.6 &amp; 4.5 · SEATBELT SANDBOX ·
+              14 WORKER MCP TOOLS
+            </span>
+            <div className="grok-console-actions">
+              <a href="/automation#grok-build" className="text-link bright">
+                Full Grok Build specification <ArrowUpRight size={15} />
+              </a>
+              <a href="#availability" className="button secondary grok-cta-btn">
+                <Download size={14} /> Download for macOS
+              </a>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+}
+
 const SURFACES: readonly {
   name: string;
   status: string;
@@ -1946,9 +2545,9 @@ const SURFACES: readonly {
     href: "/download",
   },
   {
-    name: "Agents & harness",
+    name: "Agents & Grok Build",
     status: "In the app",
-    text: "Playbook, Grok, Claude/Codex/OpenCode, then your own model. Steer, pause, or take over.",
+    text: "Tier 1 Grok Build (Grok 4.6/4.5) in a Seatbelt workspace, plus Playbooks, Claude/Codex/OpenCode, and BYO models.",
     href: "/automation",
   },
   {
@@ -2196,8 +2795,16 @@ function Home() {
                 Each profile gets its own device fingerprint, proxy, cookies,
                 and browser window, on your Mac. Run a 53-check coherence audit
                 before you open a site, fix drift in one click, and hand the
-                profile to an agent when you want to.
+                profile to a Seatbelt-fenced Grok Build agent when you want to.
               </p>
+              <a href="#grok-build" className="hero-grok-pill">
+                <span className="hero-grok-pill-dot" aria-hidden="true" />
+                <span>
+                  Native Grok Build (<code>Grok 4.6</code> / ACP) ·
+                  Seatbelt-Fenced Per-Profile Agent · 4-Tier Harness
+                </span>
+                <ArrowUpRight size={14} aria-hidden="true" />
+              </a>
               <div className="hero-actions">
                 <a
                   href={DOWNLOADS.macOS.href}
@@ -2238,11 +2845,14 @@ function Home() {
               AI AUTOMATION
             </span>
             <span className="signal-right">
-              48 BLUEPRINTS <i /> HOLLOW ENGINE <i /> PROFILE AGENTS <i /> 76
-              MCP TOOLS
+              <span>48 BLUEPRINTS</span> <i aria-hidden="true" />{" "}
+              <span>HOLLOW ENGINE</span> <i aria-hidden="true" />{" "}
+              <span>GROK BUILD (TIER 1 ACP)</span> <i aria-hidden="true" />{" "}
+              <span>76 MCP TOOLS</span>
             </span>
           </div>
         </div>
+        <GrokBuildSection />
         <Surfaces />
         <AgentSpotlights />
         <div
@@ -2349,6 +2959,7 @@ function Home() {
               <a href="#inside" onClick={() => setTourMode("workspace")}>
                 Workspace
               </a>
+              <a href="#grok-build">Grok Build</a>
               <a
                 href="#profile-settings"
                 onClick={() => setTourMode("settings")}

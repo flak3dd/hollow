@@ -176,6 +176,29 @@ describe("homepage release information", () => {
     expect(liveAgentIdx).toBeGreaterThan(signalStripIdx);
   });
 
+  it("elevates Grok Build into a first-class interactive console on the homepage", () => {
+    expect(markup).toContain('href="#grok-build"');
+    expect(markup).toContain('id="grok-build"');
+    expect(markup).toContain("GROK BUILD (TIER 1 ACP)");
+    expect(markup).toContain("NATIVE GROK BUILD INTEGRATION");
+    expect(markup).toContain("Built for Grok Build.");
+    expect(markup).toContain("Fenced per profile.");
+    expect(markup).toContain("Grok 4.6");
+    expect(markup).toContain("Grok 4.5");
+    expect(markup).toContain("Sign in with Grok");
+    expect(markup).toContain("hollow-harness.json");
+    expect(markup).toContain("grok_strict");
+    expect(markup).toContain("hollow-grok.sb");
+    expect(markup).toContain("requirements.toml");
+    expect(markup).toContain("hollow-mcp --mode=worker");
+    expect(markup).toContain("ALLOWED WORKER MCP SURFACE (14 TOOLS)");
+    expect(markup).toContain("GROK.md");
+    expect(markup).toContain("SKILL.md");
+    expect(markup).toContain("Plan Mode");
+    expect(markup).toContain("How does the Grok Build integration work?");
+    expect(markup).toContain("Agents &amp; Grok Build");
+  });
+
   it("alternates light and dark section shading bands across the homepage", () => {
     expect(markup).toContain('class="tour-section band-light"');
     expect(markup).toContain(
@@ -230,8 +253,19 @@ describe("product pages", () => {
     expect(pricing).toContain("7 days free. Then US$9.99 a month.");
     expect(pricing).toContain("Subscribe — US$9.99 / mo");
 
-    expect(render("/integrations")).toContain("76 MCP tools");
+    const integrations = render("/integrations");
+    expect(integrations).toContain("76 MCP tools");
+    expect(integrations).toContain("Grok Build (Grok 4.6 / 4.5)");
+    expect(integrations).toContain("14-tool worker MCP");
+
     expect(render("/self-host")).toContain("hollow-node pair");
-    expect(render("/automation")).toContain("A four-tier harness");
+
+    const automation = render("/automation");
+    expect(automation).toContain("A four-tier harness");
+    expect(automation).toContain('id="grok-build"');
+    expect(automation).toContain("Native Grok Build integration (Tier 1 ACP)");
+    expect(automation).toContain("hollow-grok.sb");
+    expect(automation).toContain("GROK.md");
+    expect(automation).toContain("SKILL.md");
   });
 });

@@ -47,32 +47,67 @@ docker build -t hollow-node:latest .
 docker compose up -d
 docker exec -it hollow-node hollow-node pair --name "My iPhone" --scopes full`;
 
+export const GROK_SANDBOX_SNIPPET = `# profiles/<id>/grok_workspace/.grok/requirements.toml
+[permissions]
+disallowed_tools = [
+  "run_terminal_command", "write", "search_replace", "web_search",
+  "scheduler_create", "scheduler_delete", "image_gen", "image_edit"
+]
+
+;; profiles/<id>/grok_workspace/hollow-grok.sb (macOS Seatbelt v1)
+(version 1)
+(allow default)
+(deny file-read* file-write*
+  (literal "<data>/api.token")   (literal "<data>/hollow.db")
+  (literal "<data>/master.key")  (subpath "<data>/grok-auth")
+  (subpath "~/.ssh")             (subpath "~/Library/Keychains")
+  (subpath "<data>/profiles"))
+(allow file-read* file-write*
+  (subpath "<data>/profiles/<id>/grok_workspace"))`;
+
 export const AUTOMATION_PAGE: ProductPageCopy = {
   kind: "automation",
   path: "/automation",
   navLabel: "Automation",
-  eyebrow: "AGENTS & AUTOMATION",
-  title: "Browser agents you can steer and audit — Hollow",
+  eyebrow: "GROK BUILD, AGENTS & AUTOMATION",
+  title: "Browser agents & Grok Build you can audit — Hollow",
   description:
-    "Run AI browser tasks in isolated Hollow profiles: a four-tier harness, live steering, team runs, fleet batches, playbooks, schedules, and approval gates.",
+    "Run Grok Build (Grok 4.6) and 4-tier browser agents in Seatbelt-fenced Hollow profiles with GROK.md memory, live steering, batches, and approval gates.",
   h1: "Agents you can steer, pause, and audit.",
   lead: [
-    "Hollow runs browser tasks inside the same isolated profiles you use by hand. Every step is recorded with the model's decision and its result, and you can step in at any point.",
-    "Tasks start only from the app, the authenticated local API, or MCP. Web pages you visit can't start a task or read its prompt.",
+    "Hollow runs browser tasks inside the same isolated profiles you use by hand—led by native Tier 1 Grok Build (`grok agent stdio` with Grok 4.6 and Grok 4.5) inside a per-profile macOS Seatbelt workspace. Every step is recorded with the model's decision and its result, and you can step in at any point.",
+    `Tasks start only from the app, the authenticated local API, or MCP. Web pages you visit can't start a task, read its prompt, or step outside the profile's ${F.mcpWorkerTools}-tool worker lease.`,
   ],
   actions: "download",
   sections: [
     {
+      id: "grok-build",
+      heading: "Native Grok Build integration (Tier 1 ACP)",
+      paragraphs: [
+        "Grok Build (`grok-build`) is Hollow's primary Tier 1 agent harness over the Agent Client Protocol (`grok agent stdio`), combining xAI's reasoning models with strict per-profile OS and MCP boundaries:",
+      ],
+      code: {
+        label: "grok_workspace/.grok/requirements.toml + hollow-grok.sb",
+        text: GROK_SANDBOX_SNIPPET,
+      },
+      bullets: [
+        "Bundled or 1-click pinned `grok-build` binary verified before launch by compiled Mach-O/ELF header check (`#!` script shims rejected), SHA-256 digest in `hollow-harness.json`, and an ACP schema v1 canary handshake.",
+        "Native Sign in with Grok (auto-refreshing PKCE / device-code xAI OAuth for `Grok 4.6` and `Grok 4.5`) or bring-your-own encrypted API key—plus per-profile `grok_strict` mode when you want zero fallback to other providers.",
+        `Per-profile \`grok_workspace/\` confined by macOS Seatbelt (\`hollow-grok.sb\`) and \`.grok/requirements.toml\`: host shell (\`run_terminal_command\`), file-write, search-replace, and web-search tools are disabled; \`api.token\`, \`hollow.db\`, \`master.key\`, sibling profiles, \`~/.ssh\`, and Keychain are denied; actions route exclusively through the ${F.mcpWorkerTools}-tool \`hollow-mcp --mode=worker\` lease.`,
+        "Persistent per-profile `GROK.md` site memory (never shared across profiles), pre-seeded browser perception skills (Set-of-Marks vision, delta DOM observation, redacted JSON network capture), Plan Mode step review/editing before execution, and compiled playbooks exported to read-only (`0444`) `skills/<slug>/SKILL.md` bundles.",
+      ],
+    },
+    {
       id: "harness",
       heading: "A four-tier harness",
       paragraphs: [
-        "Each task goes to the cheapest tier that can do it, and drops to the next one only if that tier can't.",
+        "Each task goes to the cheapest tier that can do it, and drops to the next one only if that tier can't (unless pinned to `grok_strict`).",
       ],
       steps: [
-        "Recorded playbook: replay a saved trace with no model call.",
-        "Grok over the Agent Client Protocol (ACP), signed in from the app.",
-        "Claude, Codex, or OpenCode over ACP.",
-        "Your own OpenAI-compatible model: Ollama, LM Studio, or vLLM on your machine, or OpenRouter and OpenAI.",
+        "Recorded playbook: replay a saved trace with no model call (`0` tokens).",
+        "Tier 1 — Grok Build (`grok agent stdio`) over the Agent Client Protocol, signed in with xAI OAuth for Grok 4.6 and Grok 4.5 or an encrypted key.",
+        "Tier 2 — Claude, Codex, or OpenCode over ACP in the same Seatbelt workspace.",
+        "Tier 3 — Your own OpenAI-compatible model: Ollama, LM Studio, or vLLM on your machine, or OpenRouter and OpenAI.",
       ],
       bullets: [
         "If a reply doesn't match the expected result, Hollow asks once for a repair, then stops instead of guessing.",
@@ -120,9 +155,9 @@ export const INTEGRATIONS_PAGE: ProductPageCopy = {
   kind: "integrations",
   path: "/integrations",
   navLabel: "Integrations",
-  eyebrow: "MCP, API & MODELS",
+  eyebrow: "GROK BUILD, MCP, API & MODELS",
   title: `Hollow integrations: ${F.mcpTools} MCP tools, API, CLI, models`,
-  description: `Connect Claude Desktop, Cursor, or Codex with ${F.mcpTools} MCP tools, script the local API or hollow CLI, and bring Grok, Claude, Codex, OpenCode, or your own model.`,
+  description: `Run Grok Build (Grok 4.6/4.5) over ACP, connect Claude, Cursor, or Codex with ${F.mcpTools} MCP tools (${F.mcpWorkerTools}-tool worker fence), or script the local API and CLI.`,
   h1: "One local service. Every tool you already use.",
   lead: [
     "The Mac app, the Windows preview, the iOS companion, the CLI, the MCP server, and the control panel all drive the same local service. Anything you can do in the app, you can do from a script or an agent.",
@@ -156,22 +191,28 @@ export const INTEGRATIONS_PAGE: ProductPageCopy = {
     {
       id: "models",
       heading: "Agents and models",
+      paragraphs: [
+        `Grok Build (\`grok-build\`) leads Hollow's agent stack as a verified Tier 1 stdio ACP harness, paired with External ACP CLIs and OpenAI-compatible local or cloud endpoints:`,
+      ],
       table: {
         caption: "Which agents and model providers Hollow can use",
         columns: ["Integration", "How it connects"],
         rows: [
-          ["Grok", "Agent Client Protocol; sign in from the app"],
+          [
+            "Grok Build (Grok 4.6 / 4.5)",
+            `Tier 1 stdio ACP (\`grok agent stdio\`); 1-click SHA-256 verified install, native xAI OAuth sign-in or API key, \`grok_strict\` pinning, Seatbelt-fenced \`grok_workspace\`, \`GROK.md\` memory, read-only \`SKILL.md\` playbooks & ${F.mcpWorkerTools}-tool worker MCP`,
+          ],
           [
             "Claude, Codex, OpenCode",
-            "Agent Client Protocol; installed from the app",
+            "Tier 2 Agent Client Protocol (`stdio`); detected or configured from the app inside the same Seatbelt workspace",
           ],
           [
             "Ollama, LM Studio, vLLM",
-            "OpenAI-compatible endpoint on your machine",
+            "Tier 3 OpenAI-compatible endpoint on your machine (`$0` local inference)",
           ],
           [
             "OpenRouter, OpenAI",
-            "OpenAI-compatible endpoint with an encrypted API key",
+            "Tier 3 OpenAI-compatible endpoint with an encrypted API key and per-task spend limits",
           ],
           ["Browser Use Cloud", "Configured from the Agents hub"],
         ],

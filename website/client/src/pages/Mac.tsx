@@ -60,11 +60,13 @@ export default function Mac() {
             Hollow is an anti-detect browser made for Macs with Apple silicon.
             You get unlimited separate profiles—each with its own device
             settings, proxy, and cookies—plus an optional Hollow Engine browser
-            build, a four-tier AI harness, and 76 MCP tools. Start a 7-day trial
-            with no card, then US$9.99 a month. If you need a free plan,
-            cloud-synced team profiles, or a Windows or Linux app today, compare
-            GoLogin, Octo Browser, Dolphin Anty, and Donut in the{" "}
-            <a href="#comparison">table below</a>.
+            build, native Grok Build (<code>Grok 4.6 / 4.5</code> over ACP with
+            a Seatbelt-isolated <code>grok_workspace</code> and{" "}
+            <code>GROK.md</code> memory) inside a four-tier AI harness, and 76
+            MCP tools. Start a 7-day trial with no card, then US$9.99 a month.
+            If you need a free plan, cloud-synced team profiles, or a Windows or
+            Linux app today, compare GoLogin, Octo Browser, Dolphin Anty, and
+            Donut in the <a href="#comparison">table below</a>.
           </p>
           <p className="legal-lead">
             Hollow is the Mac app from <Link href="/">hollowbrowser.com</Link>.
@@ -303,7 +305,8 @@ export default function Mac() {
 
           <section id="agents" className="legal-section">
             <h2>
-              Four-tier AI harness &amp; 76 MCP tools, on the same profiles
+              Native Grok Build, four-tier AI harness &amp; 76 MCP tools, on the
+              same profiles
             </h2>
             <p>
               What makes Hollow practical is simple: an AI task and your own
@@ -313,12 +316,17 @@ export default function Mac() {
             <p>
               The built-in agent carries out multi-step tasks inside a profile
               while streaming each step live. It tries a recorded playbook
-              first, then Grok over the Agent Client Protocol, then Claude,
-              Codex, or OpenCode, then a model you choose: Ollama, vLLM, LM
-              Studio, OpenRouter, or OpenAI. It reads a text snapshot of the
-              page rather than sending screenshots to the model (screenshots
-              stay local for you to review). If a reply does not match the
-              expected result, Hollow asks once to repair it, then stops.
+              first, then native Tier 1 <strong>Grok Build</strong> (
+              <code>grok agent stdio</code> with <code>Grok 4.6</code> and{" "}
+              <code>Grok 4.5</code> via xAI OAuth sign-in or API key, confined
+              by macOS Seatbelt to that profile&apos;s{" "}
+              <code>grok_workspace/</code> with persistent <code>GROK.md</code>{" "}
+              site notes, read-only <code>SKILL.md</code> playbooks, and a
+              14-tool worker MCP fence), then Claude, Codex, or OpenCode over
+              ACP, then a model you choose: Ollama, vLLM, LM Studio, OpenRouter,
+              or OpenAI. You can review and edit Grok Build&apos;s proposed plan
+              steps before execution, and if a reply does not match the expected
+              result, Hollow asks once to repair it, then stops.
             </p>
             <p>
               Hollow also includes 76 MCP tools (<code>hollow-mcp</code>) for
@@ -384,9 +392,11 @@ export default function Mac() {
                 fields.
               </li>
               <li>
-                People who want AI tools built into the same browser profiles: a
-                four-tier harness, 76 MCP tools for Claude, Cursor, or Codex,
-                and a local API at <code>127.0.0.1:8787</code>.
+                People who want AI tools built into the same browser profiles:
+                native Grok Build (<code>Grok 4.6 / 4.5</code>) in a
+                Seatbelt-isolated workspace, a four-tier harness, 76 MCP tools
+                for Claude, Cursor, or Codex, and a local API at{" "}
+                <code>127.0.0.1:8787</code>.
               </li>
               <li>
                 Solo users and small setups on Apple silicon Macs (macOS 14+)
