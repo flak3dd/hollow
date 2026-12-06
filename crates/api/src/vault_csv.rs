@@ -1105,14 +1105,21 @@ pub async fn import_autofill_presets_csv(
                 }
             },
             None => {
-                if let Some(dk) = default_kind.filter(|k| *k != AutofillPresetKind::Document) {
-                    dk
-                } else if card_num_present {
+                // Mixed multi-type CSVs (the flagship use case) usually omit the
+                // `kind` column entirely, so each row's content must decide its
+                // kind before any caller-supplied default is considered. The
+                // Mac app always sends the currently selected tab as
+                // `default_kind`; letting it outrank inference would silently
+                // seal every row of a mixed file as that tab's preset kind.
+                if card_num_present {
                     AutofillPresetKind::Card
                 } else if legal_present {
                     AutofillPresetKind::Entity
                 } else if personal_present {
                     AutofillPresetKind::Personal
+                } else if let Some(dk) = default_kind.filter(|k| *k != AutofillPresetKind::Document)
+                {
+                    dk
                 } else {
                     errors.push(VaultCsvRowIssue {
                         line: row.line,
@@ -1651,6 +1658,95 @@ mod tests {
         let serialized = serde_json::to_string(&all).unwrap();
         assert!(!serialized.contains("4242424242424242"));
         assert!(!serialized.contains("ABN-12345678901"));
+    }
+
+    /// A mixed CSV without a `kind` column must still split into the three
+    /// preset kinds by content, even when the caller supplies a `default_kind`
+    /// (the Mac app always sends the selected tab). Prior to this guarantee the
+    /// default outranked inference and sealed every row as one kind.
+    #[tokio::test]
+    async fn autofill_mixed_rows_without_kind_column_infer_each_kind_over_default() {
+        let csv = "\
+alias,label,cardholder_name,card_number,card_exp,card_cvv,full_name,email,legal_name,tax_id\n\
+mixed_card,My Visa,Alex Morgan,4242424242424242,08/2029,123,,,,\n\
+mixed_personal,Home Shipping,,,,,Alex Morgan,alex@example.com,,\n\
+mixed_entity,Acme,,,,,,,Acme Labs Pty Ltd,ABN-12345678901\n";
+
+        // Every tab is exercised: the default must never override row content.
+        for default_kind in [
+            AutofillPresetKind::Card,
+            AutofillPresetKind::Personal,
+            AutofillPresetKind::Entity,
+        ] {
+            let service = test_service();
+            let res = import_autofill_presets_csv(
+                &service,
+                &csv,
+                Some(default_kind),
+                CsvDuplicateMode::Skip,
+            )
+            .await
+            .unwrap();
+
+            assert!(
+                res.errors.is_empty(),
+                "unexpected errors with default {:?}: {:?}",
+                default_kind,
+                res.errors
+            );
+            assert_eq!(res.created.len(), 3);
+
+            let kind_of = |alias: &str| {
+                res.created
+                    .iter()
+                    .find(|p| p.alias == alias)
+                    .unwrap_or_else(|| panic!("row {alias} was not imported"))
+                    .kind
+            };
+            assert_eq!(kind_of("mixed_card"), AutofillPresetKind::Card);
+            assert_eq!(kind_of("mixed_personal"), AutofillPresetKind::Personal);
+            assert_eq!(kind_of("mixed_entity"), AutofillPresetKind::Entity);
+        }
+    }
+
+    /// `default_kind` still applies when a row carries no kind signal at all.
+    #[tokio::test]
+    async fn autofill_default_kind_applies_when_row_has_no_kind_signal() {
+        let service = test_service();
+        // `phone` is a personal field but not one of the inference triggers, so
+        // only `default_kind` can classify this row; personal presets accept a
+        // single populated field.
+        let csv = "alias,label,phone\nbare_row,Just A Label,+1 555 010 0000\n";
+        let res = import_autofill_presets_csv(
+            &service,
+            csv,
+            Some(AutofillPresetKind::Personal),
+            CsvDuplicateMode::Skip,
+        )
+        .await
+        .unwrap();
+        assert!(res.errors.is_empty(), "unexpected errors: {:?}", res.errors);
+        assert_eq!(res.created.len(), 1);
+        assert_eq!(res.created[0].kind, AutofillPresetKind::Personal);
+    }
+
+    /// With neither a kind column, a content signal, nor a default, the row is
+    /// rejected with an actionable message instead of being guessed.
+    #[tokio::test]
+    async fn autofill_ambiguous_row_without_kind_or_default_is_rejected() {
+        let service = test_service();
+        let res = import_autofill_presets_csv(
+            &service,
+            "alias,label\nmystery_row,Just A Label\n",
+            None,
+            CsvDuplicateMode::Skip,
+        )
+        .await
+        .unwrap();
+        assert!(res.created.is_empty());
+        assert_eq!(res.errors.len(), 1);
+        assert_eq!(res.errors[0].line, 2);
+        assert!(res.errors[0].message.contains("kind is required"));
     }
 
     #[tokio::test]

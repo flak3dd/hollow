@@ -41,6 +41,17 @@ enum AutofillVaultTab: String, CaseIterable, Identifiable {
         case .document: "doc.badge.lock"
         }
     }
+
+    /// Maps the tab to a CSV preset kind. Document presets hold binary files
+    /// and are never importable, so they have no CSV kind.
+    var detectedKind: VaultCsvDetectedKind? {
+        switch self {
+        case .card: .card
+        case .personal: .personal
+        case .entity: .entity
+        case .document: nil
+        }
+    }
 }
 
 struct AutofillVaultSection: View {
@@ -59,6 +70,11 @@ struct AutofillVaultSection: View {
     @State private var csvDuplicateMode: VaultCsvDuplicateMode = .skip
     @State private var isImportingCsv = false
     @State private var lastCsvResult: AutofillCsvImportResultModel? = nil
+    /// Local verdict on the file the user picked or dropped, shown before upload.
+    @State private var csvPreflight: VaultCsvPreflight? = nil
+    /// File name of the pending upload, so the user can confirm what will seal.
+    @State private var csvPendingFilename: String? = nil
+    @State private var csvIsDropTargeted = false
 
     // Shared preset fields
     @State private var alias = ""
@@ -1101,12 +1117,13 @@ struct AutofillVaultSection: View {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(alignment: .center, spacing: 10) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Bulk Import \(selectedTab.label) (CSV)")
+                        Text("Bulk Import (CSV)")
                             .font(.system(size: 14, weight: .semibold))
                             .foregroundStyle(Palette.text)
-                        Text("Download a template with exact headers (single-type or combined multi-type), fill your details, and upload to seal locally.")
+                        Text("One file can mix saved cards, personal details and business entities — add a `kind` column, or let Hollow work each row out from the columns you fill.")
                             .font(Typo.small)
                             .foregroundStyle(Palette.textDim)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                     Spacer()
                     Picker("Duplicates", selection: $csvDuplicateMode) {
@@ -1117,6 +1134,8 @@ struct AutofillVaultSection: View {
                     .labelsHidden()
                     .frame(width: 195)
                 }
+
+                csvDropZone
 
                 HStack(spacing: 10) {
                     Button {
@@ -1133,15 +1152,28 @@ struct AutofillVaultSection: View {
                     }
                     .buttonStyle(SlabButtonStyle(tint: Palette.textDim, compact: true))
 
+                    Spacer()
+
+                    if csvPreflight?.isBlocking == true {
+                        Button("Choose Another…") {
+                            Task { await pickAutofillCsvForReview() }
+                        }
+                        .buttonStyle(SlabButtonStyle(tint: Palette.textDim, compact: true))
+                    }
+
                     Button {
-                        Task { await pickAndUploadAutofillCsv() }
+                        Task { await pickAutofillCsvForReview() }
                     } label: {
-                        Label(isImportingCsv ? "Importing…" : "Upload CSV…", systemImage: "square.and.arrow.up")
+                        Label(isImportingCsv ? "Importing…" : "Choose CSV…", systemImage: "square.and.arrow.up")
                     }
                     .buttonStyle(SlabButtonStyle(tint: Palette.accent, filled: true, compact: true))
                     .disabled(isImportingCsv || !model.serverState.isRunning)
 
                     Spacer()
+                }
+
+                if let report = csvPreflight {
+                    csvPreflightPanel(report)
                 }
 
                 if let summary = lastCsvResult {
@@ -1151,11 +1183,117 @@ struct AutofillVaultSection: View {
                         updatedCount: summary.updated.count,
                         skipped: summary.skipped,
                         errors: summary.errors,
-                        onDismiss: { lastCsvResult = nil }
+                        onDismiss: { lastCsvResult = nil },
+                        kindBreakdown: csvLastResultBreakdown
                     )
                 }
             }
         }
+    }
+
+    /// Per-kind tally of the last import, read back from the sealed presets so
+    /// the numbers report what actually landed rather than what was parsed.
+    private var csvLastResultBreakdown: String? {
+        guard let summary = lastCsvResult else { return nil }
+        let presets = summary.created + summary.updated
+        guard !presets.isEmpty else { return nil }
+        let parts = VaultCsvDetectedKind.allCases.compactMap { kind -> String? in
+            let count = presets.filter { $0.kind == kind.rawValue }.count
+            guard count > 0 else { return nil }
+            return "\(count) \(kind.singularLabel)"
+        }
+        guard !parts.isEmpty else { return nil }
+        return "Sealed: " + parts.joined(separator: ", ")
+    }
+
+    /// Drop target that accepts a CSV from Finder.
+    private var csvDropZone: some View {
+        VStack(spacing: 6) {
+            Image(systemName: csvIsDropTargeted ? "arrow.down.doc.fill" : "doc.badge.plus")
+                .font(.system(size: 18))
+                .foregroundStyle(csvIsDropTargeted ? Palette.accent : Palette.textFaint)
+            Text(csvIsDropTargeted ? "Drop to check the file" : "Drag a CSV here, or use Choose CSV…")
+                .font(Typo.small)
+                .foregroundStyle(csvIsDropTargeted ? Palette.text : Palette.textDim)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 14)
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Palette.inset))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(
+                    csvIsDropTargeted ? Palette.accent : Palette.stroke,
+                    style: StrokeStyle(lineWidth: 1, dash: [5, 4])
+                )
+        )
+        .animation(.easeOut(duration: 0.12), value: csvIsDropTargeted)
+        .onDrop(of: [.fileURL], isTargeted: $csvIsDropTargeted) { providers in
+            handleCsvDrop(providers)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("CSV drop target")
+        .accessibilityHint("Drop a CSV file to check it before importing.")
+    }
+
+    /// Pre-flight verdict: what the file holds, or exactly what blocks it.
+    @ViewBuilder
+    private func csvPreflightPanel(_ report: VaultCsvPreflight) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: report.isBlocking ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                    .font(.system(size: 11))
+                    .foregroundStyle(report.isBlocking ? Palette.startingInk : Palette.live)
+                Text(csvPendingFilename ?? "Selected file")
+                    .font(Typo.small.weight(.semibold))
+                    .foregroundStyle(Palette.text)
+                Spacer()
+                if !report.isBlocking {
+                    Text(csvDuplicateMode == .update ? "Will seal on upload" : "Ready to upload")
+                        .font(Typo.monoMicro)
+                        .foregroundStyle(Palette.textDim)
+                }
+            }
+
+            Text(VaultCsvPreflightChecker.summaryLine(for: report))
+                .font(Typo.monoMicro)
+                .foregroundStyle(Palette.textDim)
+
+            if report.isMixed {
+                Text("Mixed file: each row seals as the kind its columns describe.")
+                    .font(Typo.monoMicro)
+                    .foregroundStyle(Palette.textDim)
+            }
+
+            ForEach(report.problems.prefix(4)) { problem in
+                Text("Line \(problem.line): \(problem.message)")
+                    .font(Typo.monoMicro)
+                    .foregroundStyle(Palette.failed)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if report.problems.count > 4 {
+                Text("…and \(report.problems.count - 4) more problem(s).")
+                    .font(Typo.small)
+                    .foregroundStyle(Palette.textDim)
+            }
+
+            // Duplicate aliases only matter under the skip and error modes.
+            if !report.duplicateAliases.isEmpty, csvDuplicateMode != .update {
+                ForEach(report.duplicateAliases.prefix(3)) { duplicate in
+                    Text("Line \(duplicate.line): \(duplicate.message)")
+                        .font(Typo.monoMicro)
+                        .foregroundStyle(Palette.startingInk)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if report.duplicateAliases.count > 3 {
+                    Text("…and \(report.duplicateAliases.count - 3) more duplicate alias(es).")
+                        .font(Typo.small)
+                        .foregroundStyle(Palette.textDim)
+                }
+            }
+        }
+        .padding(8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Palette.inset))
     }
 
     @MainActor
@@ -1183,22 +1321,77 @@ struct AutofillVaultSection: View {
     }
 
     @MainActor
-    private func pickAndUploadAutofillCsv() async {
+    private func pickAutofillCsvForReview() async {
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
         panel.allowedContentTypes = [.commaSeparatedText, .plainText]
         guard panel.runModal() == .OK, let url = panel.url else { return }
+        await reviewAutofillCsv(at: url)
+    }
+
+    /// Reads a CSV, shows the local verdict, and uploads only when it is clean.
+    /// A file with blocking problems is left in the panel for the user to fix,
+    /// so nothing half-valid reaches the sealing path.
+    @MainActor
+    private func reviewAutofillCsv(at url: URL) async {
         guard let csv = try? String(contentsOf: url, encoding: .utf8) else {
+            csvPreflight = nil
+            csvPendingFilename = nil
             model.banner = Banner(level: .failure, text: "Could not read \(url.lastPathComponent) as UTF-8 CSV.")
             return
         }
+
+        // The file is mixed or carries its own `kind` column whenever the
+        // pre-flight finds more than one kind, so the selected tab must not be
+        // forced onto it. Sending it only as a fallback keeps `kind`-less
+        // single-kind sheets working from whichever tab the user is on.
+        let report = VaultCsvPreflightChecker.check(csv, defaultKind: selectedTab.detectedKind)
+        csvPreflight = report
+        csvPendingFilename = url.lastPathComponent
+
+        guard !report.isBlocking else {
+            model.banner = Banner(
+                level: .failure,
+                text: "\(url.lastPathComponent) has \(report.problems.count) problem\(report.problems.count == 1 ? "" : "s") — fix them and choose it again."
+            )
+            return
+        }
+
         isImportingCsv = true
         defer { isImportingCsv = false }
         lastCsvResult = await model.importAutofillPresetsCsv(
             csv: csv,
-            defaultKind: selectedTab.rawValue,
+            // Only a single-kind file with no `kind` column needs the tab hint.
+            defaultKind: report.isMixed ? nil : selectedTab.detectedKind?.rawValue,
             duplicateMode: csvDuplicateMode
         )
+    }
+
+    /// Handles a CSV dropped onto the drop zone.
+    private func handleCsvDrop(_ providers: [NSItemProvider]) -> Bool {
+        guard let provider = providers.first(where: { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }) else {
+            return false
+        }
+        provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+            let url: URL?
+            if let data = item as? Data {
+                url = URL(dataRepresentation: data, relativeTo: nil)
+            } else if let direct = item as? URL {
+                url = direct
+            } else {
+                url = nil
+            }
+            guard let url, url.pathExtension.lowercased() == "csv" else {
+                Task { @MainActor in
+                    model.banner = Banner(level: .failure, text: "Drop a .csv file — other formats are not read.")
+                }
+                return
+            }
+            Task { @MainActor in
+                await reviewAutofillCsv(at: url)
+            }
+        }
+        return true
     }
 }

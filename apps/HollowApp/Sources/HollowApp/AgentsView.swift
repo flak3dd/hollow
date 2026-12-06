@@ -1007,7 +1007,10 @@ struct VaultCsvImportSummaryBox: View {
     let updatedCount: Int
     let skipped: [VaultCsvRowIssueModel]
     let errors: [VaultCsvRowIssueModel]
-    let onDismiss: () -> Void
+    var onDismiss: () -> Void
+    /// Per-kind tally for mixed imports, e.g. `2 cards, 1 personal details`.
+    /// Empty for single-kind flows such as saved logins.
+    var kindBreakdown: String? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -1020,6 +1023,11 @@ struct VaultCsvImportSummaryBox: View {
                     .font(Typo.small)
                     .foregroundStyle(Palette.textDim)
                     .buttonStyle(.plain)
+            }
+            if let kindBreakdown {
+                Text(kindBreakdown)
+                    .font(Typo.monoMicro)
+                    .foregroundStyle(Palette.textDim)
             }
             ForEach(errors.prefix(4)) { err in
                 let prefix = err.alias.map { "@vault:\($0) · " } ?? ""
