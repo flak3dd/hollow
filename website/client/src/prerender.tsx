@@ -141,12 +141,18 @@ function upsertJsonLd(html: string, data: unknown | undefined): string {
 }
 
 function upsertPreloadImage(html: string, path: string): string {
-  const re = /\s*<link\s+rel=["']preload["']\s+as=["']image["'][^>]*>/i;
-  const without = html.replace(re, "");
-  if (path !== "/") return without;
-  return without.replace(
-    "</head>",
-    `    <link rel="preload" as="image" href="/manus-storage/hollow-hero-stack.webp?v=2" fetchpriority="high" />\n  </head>`
+  const headEnd = html.indexOf("</head>");
+  if (headEnd === -1) return html;
+  const re = /\s*<link\s+rel=["']preload["']\s+as=["']image["'][^>]*>/gi;
+  const cleanedHead = html.slice(0, headEnd).replace(re, "");
+  const rest = html.slice(headEnd);
+  if (path !== "/" || rest.includes("imageSrcSet=")) {
+    return cleanedHead + rest;
+  }
+  return (
+    cleanedHead +
+    `    <link rel="preload" as="image" imagesrcset="/manus-storage/hollow-hero-stack-960.webp 960w, /manus-storage/hollow-hero-stack.webp?v=2 2688w" imagesizes="100vw" fetchpriority="high" />\n` +
+    rest
   );
 }
 
