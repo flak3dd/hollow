@@ -22,7 +22,7 @@ jobs:
     name: Native Windows x64 (Rust + WPF .NET 10)
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
