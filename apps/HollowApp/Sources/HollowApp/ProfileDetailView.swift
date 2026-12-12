@@ -1221,6 +1221,58 @@ struct ProfileDetailView: View {
         }
     }
 
+    private func cleanIpCard(_ assessment: CleanIpAssessment) -> some View {
+        let tint: Color = switch assessment.status {
+        case "pass": Palette.live
+        case "warn": Palette.starting
+        case "fail": Palette.failed
+        default: Palette.textDim
+        }
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text("cleanip.io")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Palette.text)
+                Text(assessment.statusLabel)
+                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(Palette.readableInk(for: tint, scheme: colorScheme))
+                Spacer(minLength: 4)
+                if let score = assessment.score {
+                    Text("\(score)/100")
+                        .font(.system(size: 13, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(Palette.text)
+                }
+                if let grade = assessment.grade {
+                    Text(grade)
+                        .font(.system(size: 13, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(Palette.readableInk(for: tint, scheme: colorScheme))
+                }
+            }
+            Text(assessment.summary)
+                .font(.system(size: 12))
+                .foregroundStyle(Palette.textDim)
+                .fixedSize(horizontal: false, vertical: true)
+            if let flags = assessment.flagsSummary, !flags.isEmpty {
+                Text(flags)
+                    .font(.system(size: 12, design: .monospaced))
+                    .foregroundStyle(Palette.textDim)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+            }
+            if let url = assessment.safeReportURL {
+                Link(destination: url) {
+                    Text(assessment.linkTitle)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(Palette.accent)
+                }
+            }
+        }
+        .padding(11)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(tint.opacity(0.08))
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+    }
+
     // MARK: - Tab 3: Health (Score + 1-Click Auto-fix + Findings + Technical Gates & Cookies)
 
     private func healthSettingsTab(draft: Binding<ProfileDraft>) -> some View {
@@ -1270,6 +1322,10 @@ struct ProfileDetailView: View {
                 Text(healthShortCaption(coherence))
                     .font(.system(size: 13))
                     .foregroundStyle(Palette.textDim)
+            }
+
+            if let cleanip = coherence?.cleanip {
+                cleanIpCard(cleanip)
             }
 
             // Direct 1-click Auto-fix + Check actions

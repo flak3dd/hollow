@@ -259,7 +259,7 @@ export default function Mac() {
               </li>
             </ul>
             <p>
-              A 53-check coherence audit checks a running profile for mismatched
+              A 54-check coherence audit checks a running profile for mismatched
               settings; it does not certify stealth. Pre-launch health checks
               look across your proxy, browser headers, hardware settings, and
               cookies, warn if two profiles share the same IP, and let you clear
@@ -437,7 +437,7 @@ export default function Mac() {
             <p>
               Hollow is built to keep profiles separate and make browser
               settings easy to inspect. It does not guarantee anonymity or
-              bypass of third-party detection, and the 53-check audit spots
+              bypass of third-party detection, and the 54-check audit spots
               mismatches—it does not certify stealth. Always test your own setup
               and proxy before relying on it.
             </p>

@@ -5,7 +5,7 @@ Status as of 5 December 2026. Goals are written to match what ships; see `README
 - [x] A distinctive homepage in the Midnight Atlas visual direction (deep navy, electric indigo, orbital forms, editorial layout) that introduces Hollow without unverified security guarantees.
 - [x] Lead with what can be verified: the hero is "Separate browser profiles you can actually verify." No "undetectable", guaranteed-anonymity, or guaranteed-evasion claims anywhere on the site; diagnostic checks are described as diagnostics.
 - [x] Explain the shipped browser-profile, geo-identity, proxy, cookie, and fingerprint controls accurately, describing only supported cookie operations.
-- [x] Product numbers come from one place (`shared/productFacts.ts`: 76 MCP tools, 53 validator checks, 48 + 30 presets, 7-day trial) and are tested against the Rust and Swift sources.
+- [x] Product numbers come from one place (`shared/productFacts.ts`: 76 MCP tools, 54 validator checks, 48 + 30 presets, 7-day trial) and are tested against the Rust and Swift sources.
 - [x] Pages for automation (four-tier harness, steering, team runs, batches, schedules, approval gates), integrations (MCP, local API, CLI, models, tunnels), self-hosting (`hollow-node`, Docker), download (per-platform status), and pricing.
 - [x] Product gallery uses genuine, clearly labelled Hollow macOS screenshots; the unreferenced AI-generated image was removed from `client/public`.
 - [x] Windows and iOS are on the site with honest status: Windows is a developer preview built from source with no download; the iOS companion pairs over an HTTPS tunnel and is not on the App Store or TestFlight. Neither is sold separately.

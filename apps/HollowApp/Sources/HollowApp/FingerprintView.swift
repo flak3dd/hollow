@@ -592,6 +592,12 @@ struct FingerprintView: View {
                     .padding(14)
                 }
 
+                if !embeddedInHealthSettings, let cleanip = c.cleanip {
+                    HairlineDivider()
+                    cleanIpAssessmentBox(cleanip)
+                        .padding(14)
+                }
+
                 if !embeddedInHealthSettings && !c.shortReport.isEmpty {
                     HairlineDivider()
                     VStack(alignment: .leading, spacing: 6) {
@@ -930,6 +936,10 @@ struct FingerprintView: View {
                             amiuniqueSnapshotBox(am, autoFixableCount: c.autoFixableCount)
                         }
 
+                        if let cleanip = c.cleanip {
+                            cleanIpAssessmentBox(cleanip)
+                        }
+
                         if !c.shortReport.isEmpty || !c.auditFindings.isEmpty {
                             shortAuditReportBox(c)
                         }
@@ -1139,6 +1149,51 @@ struct FingerprintView: View {
                 .background(Palette.void.opacity(0.55), in: RoundedRectangle(cornerRadius: 7))
             }
         }
+    }
+
+    private func cleanIpAssessmentBox(_ assessment: CleanIpAssessment) -> some View {
+        let tint: Color = switch assessment.status {
+        case "pass": Palette.live
+        case "warn": Palette.starting
+        case "fail": Palette.failed
+        default: Palette.textDim
+        }
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                Text("cleanip.io")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Palette.text)
+                Text(assessment.statusLabel)
+                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                    .foregroundStyle(ink(tint))
+                if let score = assessment.score, let grade = assessment.grade {
+                    Text("\(score)/100 · \(grade)")
+                        .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(Palette.text)
+                }
+            }
+            Text(assessment.summary)
+                .font(Typo.small)
+                .foregroundStyle(Palette.textDim)
+                .fixedSize(horizontal: false, vertical: true)
+            if let flags = assessment.flagsSummary, !flags.isEmpty {
+                Text(flags)
+                    .font(Typo.monoMicro)
+                    .foregroundStyle(Palette.textDim)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+            }
+            if let url = assessment.safeReportURL {
+                Link(destination: url) {
+                    Text(assessment.linkTitle)
+                        .font(Typo.small.weight(.medium))
+                        .foregroundStyle(ink(Palette.accent))
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(10)
+        .background(tint.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
     }
 
     private func amiuniqueSnapshotBox(_ am: AmiUniqueSnapshot, autoFixableCount: Int) -> some View {

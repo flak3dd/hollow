@@ -101,6 +101,16 @@ public sealed record CoherenceGateSummary(
     string? Remedy
 );
 
+public sealed record CleanIpAssessmentSummary(
+    string Status,
+    string? Ip,
+    int? Score,
+    string? Grade,
+    string Summary,
+    string? FlagsSummary,
+    string? ReportUrl
+);
+
 public sealed record CoherenceAuditSummary(
     double Score,
     string Band,
@@ -111,7 +121,8 @@ public sealed record CoherenceAuditSummary(
     double CrowdSimilarityPct,
     int AutoFixableCount,
     string ShortReport,
-    IReadOnlyList<CoherenceGateSummary> Gates
+    IReadOnlyList<CoherenceGateSummary> Gates,
+    CleanIpAssessmentSummary? CleanIp = null
 );
 
 public sealed record CoherenceFixSummary(
@@ -220,6 +231,23 @@ public static class HollowCatalog
         )
     ];
 
+    public static CleanIpAssessmentSummary? ParseCleanIp(JsonObject? obj)
+    {
+        if (obj is null) return null;
+        int? score = null;
+        if (obj["score"] is JsonValue scoreValue && scoreValue.TryGetValue<int>(out var parsed))
+            score = parsed;
+        return new CleanIpAssessmentSummary(
+            Status: obj["status"]?.GetValue<string>() ?? "unknown",
+            Ip: obj["ip"]?.GetValue<string>(),
+            Score: score,
+            Grade: obj["grade"]?.GetValue<string>(),
+            Summary: obj["summary"]?.GetValue<string>() ?? "",
+            FlagsSummary: obj["flags_summary"]?.GetValue<string>(),
+            ReportUrl: obj["report_url"]?.GetValue<string>()
+        );
+    }
+
     public static CoherenceAuditSummary ParseCoherence(JsonNode? node)
     {
         if (node is not JsonObject obj)
@@ -250,7 +278,8 @@ public static class HollowCatalog
             CrowdSimilarityPct: obj["crowd_similarity_pct"]?.GetValue<double>() ?? 0,
             AutoFixableCount: obj["auto_fixable_count"]?.GetValue<int>() ?? 0,
             ShortReport: obj["short_report"]?.GetValue<string>() ?? "",
-            Gates: gates
+            Gates: gates,
+            CleanIp: ParseCleanIp(obj["cleanip"] as JsonObject)
         );
     }
 

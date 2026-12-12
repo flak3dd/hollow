@@ -33,6 +33,7 @@
 //! [`ProxyManager`]: manager::ProxyManager
 
 pub mod error;
+pub mod fetch;
 pub mod geo;
 pub mod ip_class;
 pub mod local;
@@ -42,6 +43,7 @@ pub mod socks5;
 pub mod upstream;
 
 pub use error::ProxyError;
+pub use fetch::{get_https_direct, get_https_through, HttpResponse};
 pub use geo::{check, resolve, verify, Egress, Expectations, WireTelemetry};
 pub use ip_class::{
     classify_builtin, classify_egress, classify_with_override_file, IpClass, IpClassification,

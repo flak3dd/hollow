@@ -1999,6 +1999,8 @@ struct FingerprintReport: Codable, Sendable {
     let fatalCount: Int
     let warningCount: Int
     let infoCount: Int
+    /// cleanip.io reading of the exit IP, when the server included one.
+    var cleanip: CleanIpAssessment?
     /// Whether the probe actually reached a browser.
     ///
     /// Separate from an empty `findings` list on purpose. "Checked, nothing
@@ -3720,11 +3722,12 @@ struct CoherenceReport: Decodable, Equatable, Sendable {
     let auditFindings: [CoherenceAuditFinding]
     let autoFixableCount: Int
     let shortReport: String
+    let cleanip: CleanIpAssessment?
 
     private enum CodingKeys: String, CodingKey {
         case score, band, pillars, gateProduct, gates, cardTerm, crowdSimilarityPct, storage
         case workspaceCollision, liveCdpIncluded, amiunique, disclaimer
-        case auditFindings, autoFixableCount, shortReport
+        case auditFindings, autoFixableCount, shortReport, cleanip
     }
 
     init(from decoder: Decoder) throws {
@@ -3744,6 +3747,51 @@ struct CoherenceReport: Decodable, Equatable, Sendable {
         auditFindings = try c.decodeIfPresent([CoherenceAuditFinding].self, forKey: .auditFindings) ?? []
         autoFixableCount = try c.decodeIfPresent(Int.self, forKey: .autoFixableCount) ?? 0
         shortReport = try c.decodeIfPresent(String.self, forKey: .shortReport) ?? ""
+        cleanip = try c.decodeIfPresent(CleanIpAssessment.self, forKey: .cleanip)
+    }
+}
+
+/// cleanip.io reading of the profile's exit IP.
+struct CleanIpAssessment: Codable, Equatable, Sendable {
+    var status: String
+    var ip: String?
+    var score: Int?
+    var grade: String?
+    var proxy: Bool?
+    var vpn: Bool?
+    var tor: Bool?
+    var abuseReports: Int?
+    var blacklists: Int?
+    var ipqsScore: Int?
+    var reportUrl: String?
+    var summary: String
+    var flagsSummary: String?
+    var skippedReason: String?
+
+    var statusLabel: String {
+        switch status {
+        case "pass": "Pass"
+        case "warn": "Warn"
+        case "fail": "Fail"
+        default: "Unknown"
+        }
+    }
+
+    var linkTitle: String {
+        if let ip, !ip.isEmpty {
+            "Open cleanip.io report for \(ip)"
+        } else {
+            "Open cleanip.io report"
+        }
+    }
+
+    /// Only the public cleanip.io report page. Anything else is not opened.
+    var safeReportURL: URL? {
+        guard let reportUrl, let url = URL(string: reportUrl), url.scheme == "https",
+              url.host?.lowercased() == "cleanip.io" else {
+            return nil
+        }
+        return url
     }
 }
 

@@ -29,6 +29,9 @@ struct ChecksPane: View {
 
             if let report {
                 scoreCard(report)
+                if let cleanip = report.cleanip {
+                    cleanIpCard(cleanip)
+                }
                 gates(report)
                 findings(report)
             } else if loading {
@@ -129,6 +132,41 @@ struct ChecksPane: View {
             }
             Spacer(minLength: 0)
         }
+        .card()
+    }
+
+    private func cleanIpCard(_ assessment: CleanIpAssessment) -> some View {
+        let tint: Color = switch assessment.status {
+        case "pass": Palette.live
+        case "warn": Palette.starting
+        case "fail": Palette.failed
+        default: Palette.textTertiary
+        }
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Text("cleanip.io").font(Typo.body.weight(.semibold)).foregroundStyle(Palette.text)
+                PillBadge(text: assessment.statusLabel.uppercased(), tint: tint)
+                Spacer(minLength: 4)
+                if let score = assessment.score {
+                    Text("\(score)/100").font(Typo.monoSmall).foregroundStyle(Palette.text)
+                }
+                if let grade = assessment.grade {
+                    Text(grade).font(Typo.monoSmall.weight(.semibold)).foregroundStyle(tint)
+                }
+            }
+            Text(assessment.summary).font(Typo.caption).foregroundStyle(Palette.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if let flags = assessment.flagsSummary, !flags.isEmpty {
+                Text(flags).font(Typo.monoSmall).foregroundStyle(Palette.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let url = assessment.safeReportURL {
+                Link(destination: url) {
+                    Text(assessment.linkTitle).font(Typo.caption.weight(.medium))
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .card()
     }
 

@@ -107,6 +107,10 @@ pub struct FingerprintReport {
     pub fatal_count: usize,
     pub warning_count: usize,
     pub info_count: usize,
+    /// cleanip.io reading of the profile's exit IP, when the health check ran it.
+    /// Omitted when this report was built without that lookup.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cleanip: Option<hollow_validator::cleanip::CleanIpAssessment>,
     /// Whether the probe actually inspected the browser.
     ///
     /// Distinct from `findings` being empty, and deliberately so: a report with
@@ -209,6 +213,7 @@ pub async fn inspect_with_profile(
         warning_count: report.count_at(Severity::Warning),
         info_count: report.count_at(Severity::Info),
         worst_severity: report.worst(),
+        cleanip: None,
         verified: true,
         report,
     })
@@ -866,6 +871,11 @@ pub async fn audit_coherence_with_options(
         });
     }
 
+    let known_exit = probed_egress
+        .map(|e| e.ip.clone())
+        .or_else(|| profile.observed_egress_ip.clone());
+    let cleanip_assessment = crate::cleanip::assess_profile(service, &profile, known_exit).await;
+
     let input = CoherenceInput {
         has_proxy: profile.proxy_id.is_some(),
         proxy_required: profile.proxy_required,
@@ -888,7 +898,8 @@ pub async fn audit_coherence_with_options(
         audit_findings,
     };
 
-    let report = evaluate_coherence(&input);
+    let mut report = evaluate_coherence(&input);
+    attach_cleanip(&mut report, cleanip_assessment);
     let _ = service.record_matrix_run(id, &report).await;
     if report.band == hollow_validator::coherence::CoherenceBand::Ready
         && matches!(
@@ -902,6 +913,32 @@ pub async fn audit_coherence_with_options(
             .await;
     }
     Ok(report)
+}
+
+/// Attaches the cleanip.io reading without changing the coherence score.
+/// Warn and fail also appear in `audit_findings`. Pass and unknown do not,
+/// so a missed lookup cannot veto the profile.
+fn attach_cleanip(
+    report: &mut CoherenceReport,
+    assessment: hollow_validator::cleanip::CleanIpAssessment,
+) {
+    if let Some(finding) = assessment.finding() {
+        let detail = if assessment.flags_summary.is_empty() {
+            finding.summary.clone()
+        } else {
+            format!("{} {}", finding.summary, assessment.flags_summary)
+        };
+        report.audit_findings.push(CoherenceAuditFinding {
+            id: finding.check,
+            category: "network".into(),
+            severity: finding.severity.as_str().into(),
+            title: "cleanip.io IP assessment".into(),
+            detail,
+            auto_fixable: false,
+            fix_action: None,
+        });
+    }
+    report.cleanip = Some(assessment);
 }
 
 /// Stateless offline coherence evaluator for portable diagnostics (`POST /diagnostics/coherence/evaluate`)

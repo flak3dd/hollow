@@ -1651,7 +1651,17 @@ async fn fingerprint_profile(State(s): State<AppState>, Path(id): Path<String>) 
     )
     .await
     {
-        Ok(report) => (StatusCode::OK, Json(report)).into_response(),
+        Ok(mut report) => {
+            report.cleanip = Some(
+                crate::cleanip::assess_profile(
+                    &s.service,
+                    &profile,
+                    profile.observed_egress_ip.clone(),
+                )
+                .await,
+            );
+            (StatusCode::OK, Json(report)).into_response()
+        }
         Err(crate::fingerprint::FingerprintError::NotRunning) => (
             StatusCode::CONFLICT,
             Json(serde_json::json!({
