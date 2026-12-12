@@ -70,7 +70,7 @@ export const INDEXABLE_PATHS = [
 
 const HOME_TITLE = "Hollow — Isolated Browser Profiles for macOS";
 const HOME_DESCRIPTION =
-  "Run isolated Mac browser profiles with Chrome 146 presets, a 53-check audit, proxies, native Grok Build agents, a 4-tier harness, and 76 MCP tools.";
+  "Run isolated Mac browser profiles with Chrome 146 presets, a 54-check audit, proxies, native Grok Build agents, a 4-tier harness, and 76 MCP tools.";
 
 export const homepageJsonLd = {
   "@context": "https://schema.org",
@@ -290,7 +290,7 @@ const NOTFOUND_FALLBACK = `<main class="fallback">
 
 const MAC_TITLE = "Anti-detect browser for Mac | Hollow";
 const MAC_DESCRIPTION =
-  "Hollow is a Mac anti-detect browser for Apple silicon (macOS 14+): unlimited separate profiles on your disk, a 53-check coherence audit, a four-tier AI harness, and 76 MCP tools. 7-day trial, then US$9.99 a month.";
+  "Hollow is a Mac anti-detect browser for Apple silicon (macOS 14+): unlimited separate profiles on your disk, a 54-check coherence audit, a four-tier AI harness, and 76 MCP tools. 7-day trial, then US$9.99 a month.";
 
 const MAC_FALLBACK = `<main class="fallback">
         <p><a href="/">Hollow</a></p>
@@ -928,7 +928,7 @@ function macJsonLd() {
           "Isolated browser profiles",
           "48 Chrome 146 hardware blueprints and 30 crowd presets",
           "Opt-in Hollow Engine Chromium 146 native startup fingerprinting",
-          "53-check coherence audit",
+          "54-check coherence audit",
           "4-pillar, 10-gate coherence audit with 1-click auto-fix",
           "Cookie Studio",
           "Proxy route locks and geo identities",

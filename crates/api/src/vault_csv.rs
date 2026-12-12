@@ -1681,7 +1681,7 @@ mixed_entity,Acme,,,,,,,Acme Labs Pty Ltd,ABN-12345678901\n";
             let service = test_service();
             let res = import_autofill_presets_csv(
                 &service,
-                &csv,
+                csv,
                 Some(default_kind),
                 CsvDuplicateMode::Skip,
             )

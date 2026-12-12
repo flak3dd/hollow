@@ -1,9 +1,10 @@
 # Validator check catalog
 
-Stable check identifiers emitted by `hollow_validator::check`. Callers (HTTP
-fingerprint, MCP, `hollow-validator` CLI) should key on `Finding.check`, not on
-summary prose — summaries may be reworded without a breaking change; ids are
-frozen.
+Stable check identifiers emitted by `hollow_validator::check`, plus
+`cleanip.ip_assessment` from the health-check lookup. Callers (HTTP
+fingerprint, the health check, `hollow-validator` CLI) should key on
+`Finding.check`, not on summary prose — summaries may be reworded without a
+breaking change; ids are frozen.
 
 Severities:
 
@@ -60,8 +61,11 @@ Some checks raise different severities depending on the [`Expectation`]
 | `media.h264_missing` | warning | Proprietary H.264 playback (`avc1.42E01E`) is unsupported. |
 | `network.webrtc_host_leak` | fatal | WebRTC ICE exposed a raw non-mDNS host IP while `Expectation.proxied` is true. |
 | `locale.quality_weight_leak` | fatal | `navigator.languages` contains raw HTTP `;q=` quality weights. |
+| `cleanip.ip_assessment` | warning / fatal | cleanip.io purity grade for the profile's exit IP. A and A+ pass (no finding). B and C warn. D and F fail. A missing key, rate limit, or transport error is unknown and emits no finding. The lookup runs through the profile proxy (`HOLLOW_CLEANIP_API_KEY`); without a key the health check links `https://cleanip.io/<exit-ip>`. |
 
-Source of truth: `crates/validator/src/lib.rs` (`check` and its helpers).
+Most rows are emitted by `hollow_validator::check`. `cleanip.ip_assessment` is emitted by the health-check lookup in `crates/validator/src/cleanip.rs`, because it needs the exit IP rather than a page probe. The id is still a stable `Finding.check`.
+
+Source of truth: `crates/validator/src/lib.rs` (`check` and its helpers) and `crates/validator/src/cleanip.rs`.
 
 ## CLI
 

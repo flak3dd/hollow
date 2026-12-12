@@ -294,7 +294,7 @@ pub const RESOLVE_TIMEOUT: Duration = Duration::from_secs(20);
 
 use std::sync::{Arc, OnceLock};
 
-fn tls_config() -> Arc<rustls::ClientConfig> {
+pub(crate) fn tls_config() -> Arc<rustls::ClientConfig> {
     static CONFIG: OnceLock<Arc<rustls::ClientConfig>> = OnceLock::new();
     CONFIG
         .get_or_init(|| {
@@ -458,7 +458,7 @@ fn exchange_http(
     Ok(raw)
 }
 
-fn split_host_port(hostport: &str, default_port: u16) -> (String, u16) {
+pub(crate) fn split_host_port(hostport: &str, default_port: u16) -> (String, u16) {
     if let Some(rest) = hostport.strip_prefix('[') {
         if let Some((inside, after)) = rest.split_once(']') {
             let port = after
@@ -478,7 +478,7 @@ fn split_host_port(hostport: &str, default_port: u16) -> (String, u16) {
     (hostport.to_string(), default_port)
 }
 
-fn split_http_response(raw: &[u8]) -> (&[u8], &[u8]) {
+pub(crate) fn split_http_response(raw: &[u8]) -> (&[u8], &[u8]) {
     for i in 0..raw.len() {
         if raw[i..].starts_with(b"\r\n\r\n") {
             return (&raw[..i], &raw[i + 4..]);
@@ -490,7 +490,7 @@ fn split_http_response(raw: &[u8]) -> (&[u8], &[u8]) {
     (raw, &[])
 }
 
-fn header_values<'a>(head: &'a str, name_lower: &str) -> impl Iterator<Item = &'a str> {
+pub(crate) fn header_values<'a>(head: &'a str, name_lower: &str) -> impl Iterator<Item = &'a str> {
     let want = name_lower.to_ascii_lowercase();
     head.lines().skip(1).filter_map(move |line| {
         let (k, v) = line.split_once(':')?;
@@ -500,7 +500,7 @@ fn header_values<'a>(head: &'a str, name_lower: &str) -> impl Iterator<Item = &'
     })
 }
 
-fn is_chunked_transfer_encoding(head: &str) -> bool {
+pub(crate) fn is_chunked_transfer_encoding(head: &str) -> bool {
     header_values(head, "transfer-encoding").any(|val| {
         val.split(',').any(|tok| {
             tok.trim_matches([' ', '\t'])
@@ -540,7 +540,7 @@ fn parse_http_geo_body(raw: &[u8]) -> Result<String, ProxyError> {
         .map_err(|e| ProxyError::Geo(format!("geo response body is not valid UTF-8: {e}")))
 }
 
-fn decode_chunked_bytes(mut input: &[u8]) -> Option<Vec<u8>> {
+pub(crate) fn decode_chunked_bytes(mut input: &[u8]) -> Option<Vec<u8>> {
     let mut out = Vec::new();
     loop {
         let nl = input.iter().position(|&b| b == b'\n')?;
@@ -669,13 +669,11 @@ pub fn check(observed: &Egress, expectations: &Expectations) -> Result<(), Proxy
 ///
 /// Returns `None` for a non-http scheme so the caller fails with a clear
 /// message rather than dialling a nonsense destination.
-fn split_url(url: &str) -> Option<(bool, String, Option<String>)> {
+pub(crate) fn split_url(url: &str) -> Option<(bool, String, Option<String>)> {
     let (is_https, rest) = if let Some(r) = url.strip_prefix("https://") {
         (true, r)
-    } else if let Some(r) = url.strip_prefix("http://") {
-        (false, r)
     } else {
-        return None;
+        (false, url.strip_prefix("http://")?)
     };
     let (hostport, path) = match rest.find('/') {
         Some(i) => (&rest[..i], Some(rest[i..].to_string())),
@@ -694,7 +692,7 @@ fn split_url(url: &str) -> Option<(bool, String, Option<String>)> {
 /// "which country am I in" is not a trade worth making, and a subtly wrong
 /// inflate would surface as a bogus country - the exact failure this module
 /// exists to prevent. An honest error is better than a wrong answer.
-fn require_plain(head: &str) -> Result<(), ProxyError> {
+pub(crate) fn require_plain(head: &str) -> Result<(), ProxyError> {
     for val in header_values(head, "content-encoding") {
         for enc in val.split(',') {
             let tok = enc.trim_matches([' ', '\t']);

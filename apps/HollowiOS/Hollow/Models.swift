@@ -668,18 +668,56 @@ nonisolated struct CoherenceAuditFinding: Decodable, Identifiable, Hashable, Sen
     let fixAction: String?
 }
 
+nonisolated struct CleanIpAssessment: Decodable, Hashable, Sendable {
+    var status: String
+    var ip: String?
+    var score: Int?
+    var grade: String?
+    var proxy: Bool?
+    var vpn: Bool?
+    var tor: Bool?
+    var abuseReports: Int?
+    var blacklists: Int?
+    var ipqsScore: Int?
+    var reportUrl: String?
+    var summary: String
+    var flagsSummary: String?
+    var skippedReason: String?
+
+    var statusLabel: String {
+        switch status {
+        case "pass": "Pass"
+        case "warn": "Warn"
+        case "fail": "Fail"
+        default: "Unknown"
+        }
+    }
+
+    var linkTitle: String {
+        if let ip, !ip.isEmpty { "Open cleanip.io report for \(ip)" } else { "Open cleanip.io report" }
+    }
+
+    var safeReportURL: URL? {
+        guard let reportUrl, let url = URL(string: reportUrl), url.scheme == "https",
+              url.host?.lowercased() == "cleanip.io" else { return nil }
+        return url
+    }
+}
+
 nonisolated struct CoherenceReport: Decodable, Hashable, Sendable {
     var score: Double
     var band: String
     var gates: [CoherenceGate]
     var auditFindings: [CoherenceAuditFinding]
     var shortReport: String
+    var cleanip: CleanIpAssessment?
 
-    enum CodingKeys: String, CodingKey { case score, band, gates, auditFindings, shortReport }
+    enum CodingKeys: String, CodingKey { case score, band, gates, auditFindings, shortReport, cleanip }
 
-    init(score: Double, band: String, gates: [CoherenceGate], auditFindings: [CoherenceAuditFinding], shortReport: String) {
+    init(score: Double, band: String, gates: [CoherenceGate], auditFindings: [CoherenceAuditFinding], shortReport: String, cleanip: CleanIpAssessment? = nil) {
         self.score = score; self.band = band; self.gates = gates
         self.auditFindings = auditFindings; self.shortReport = shortReport
+        self.cleanip = cleanip
     }
 
     init(from decoder: Decoder) throws {
@@ -689,6 +727,7 @@ nonisolated struct CoherenceReport: Decodable, Hashable, Sendable {
         gates = (try? c.decodeIfPresent([CoherenceGate].self, forKey: .gates)) ?? []
         auditFindings = (try? c.decodeIfPresent([CoherenceAuditFinding].self, forKey: .auditFindings)) ?? []
         shortReport = try c.decodeIfPresent(String.self, forKey: .shortReport) ?? ""
+        cleanip = try c.decodeIfPresent(CleanIpAssessment.self, forKey: .cleanip)
     }
 
     var bandLabel: String {

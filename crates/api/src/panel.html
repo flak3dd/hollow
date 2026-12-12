@@ -2132,6 +2132,14 @@
       color: var(--live-ink);
     }
 
+    .note-box.warn {
+      border-color: color-mix(in srgb, var(--status-starting) 40%, transparent);
+    }
+
+    .note-box.bad {
+      border-color: color-mix(in srgb, var(--status-failed) 40%, transparent);
+    }
+
     .finding-item {
       padding: 9px 11px;
       border-radius: var(--r-md);
@@ -3544,7 +3552,7 @@
                 <button type="button" class="ghost sm" id="download-cards-csv-tpl-btn">Card CSV Template</button>
                 <button type="button" class="ghost sm" id="download-autofill-csv-tpl-btn">All-in-One CSV Template</button>
                 <button type="button" class="sm" id="upload-autofill-csv-btn">Upload Vault CSV</button>
-                <input type="file" id="autofill-csv-file-input" accept=".csv,text/csv" class="is-hidden">
+                <input type="file" id="autofill-csv-file-input" accept=".csv,text/csv" class="is-hidden" aria-label="Upload vault CSV">
                 <button type="button" class="ghost sm" id="refresh-cards-btn">Refresh</button>
               </div>
             </div>
@@ -3574,7 +3582,7 @@
                 </select>
                 <button type="button" class="ghost sm" id="download-vault-csv-tpl-btn">Download CSV Template</button>
                 <button type="button" class="sm" id="upload-vault-csv-btn">Upload Logins CSV</button>
-                <input type="file" id="vault-csv-file-input" accept=".csv,text/csv" class="is-hidden">
+                <input type="file" id="vault-csv-file-input" accept=".csv,text/csv" class="is-hidden" aria-label="Upload logins CSV">
               </div>
             </div>
             <div id="vault-csv-summary" class="is-hidden" style="margin-bottom:10px"></div>
@@ -3880,6 +3888,7 @@
         </div>
 
         <div id="coh-autofix-banner" class="is-hidden"></div>
+        <div id="coh-cleanip" style="display:flex;flex-direction:column;gap:6px"></div>
         <div id="coh-findings-list" style="display:flex;flex-direction:column;gap:8px"></div>
 
         <div class="toggle-list">
@@ -5537,6 +5546,40 @@
       renderActivityForProfile(p.id);
     }
 
+    function cleanIpReportUrl(raw) {
+      try {
+        const url = new URL(String(raw || ""));
+        if (url.protocol !== "https:" || url.hostname !== "cleanip.io") return null;
+        return url.href;
+      } catch (e) {
+        return null;
+      }
+    }
+
+    function renderCleanIpAssessment(host, assessment) {
+      if (!host || !assessment) return;
+      const status = String(assessment.status || "unknown");
+      const label = status === "pass" ? "Pass" : status === "warn" ? "Warn" : status === "fail" ? "Fail" : "Unknown";
+      const tone = status === "pass" ? "ok" : status === "warn" ? "warn" : status === "fail" ? "bad" : "";
+      const score = assessment.score == null ? "" : (assessment.score + "/100");
+      const grade = assessment.grade ? String(assessment.grade) : "";
+      const headline = ["cleanip.io", label, score, grade].filter(Boolean).join(" · ");
+      const children = [
+        el("strong", {}, [headline]),
+        el("span", {}, [assessment.summary || ""]),
+      ];
+      if (assessment.flags_summary) {
+        children.push(el("span", { class: "mono" }, [assessment.flags_summary]));
+      }
+      const href = cleanIpReportUrl(assessment.report_url);
+      if (href) {
+        const ip = assessment.ip ? String(assessment.ip) : "";
+        const text = ip ? ("Open cleanip.io report for " + ip) : "Open cleanip.io report";
+        children.push(el("a", { href: href, target: "_blank", rel: "noopener noreferrer" }, [text]));
+      }
+      host.append(el("div", { class: tone ? ("note-box " + tone) : "note-box" }, children));
+    }
+
     function renderHealthTab(p) {
       const rep = cachedCoherence[p.id];
       const fix = cachedCoherenceFix[p.id];
@@ -5546,12 +5589,14 @@
       const autofixBtn = document.getElementById("stage2-autofix-btn");
       const fixBanner = document.getElementById("coh-autofix-banner");
       const findingsHost = document.getElementById("coh-findings-list");
+      const cleanipHost = document.getElementById("coh-cleanip");
       const amiHost = document.getElementById("coh-amiunique-box");
       const gatesHost = document.getElementById("coh-gates-grid");
 
       fixBanner.textContent = "";
       fixBanner.classList.add("is-hidden");
       findingsHost.textContent = "";
+      if (cleanipHost) cleanipHost.textContent = "";
       amiHost.textContent = "";
       gatesHost.textContent = "";
 
@@ -5586,6 +5631,8 @@
           "Fixed (" + Math.round(fix.before_score) + " → " + Math.round(fix.after_score) + "): " + fix.applied_fixes.join(" · "),
         ]));
       }
+
+      renderCleanIpAssessment(cleanipHost, rep.cleanip);
 
       for (const f of (rep.audit_findings || [])) {
         findingsHost.append(el("div", { class: "finding-item" + (f.severity === "fatal" ? " fatal" : "") }, [

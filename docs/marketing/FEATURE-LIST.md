@@ -33,7 +33,7 @@ AI agent, one flat price."**
 
 ## 🛡️ The 10-Gate Coherence Auditor (unique differentiator)
 
-- **Pre-flight coherence gate** audits 53 coherence checks across 10
+- **Pre-flight coherence gate** audits 54 coherence checks across 10
   deterministic gates *before a window even opens* — GPU vs UA, Client Hints vs
   UA, platform vs UA, headless brands, software renderer, and more
 - **One-click Quick Fix** — align Accept-Language, timezone and locale to the

@@ -391,6 +391,10 @@ pub struct CoherenceReport {
     /// Concise, human-readable executive audit report summarizing score, issues, and fixes.
     #[serde(default)]
     pub short_report: String,
+    /// cleanip.io reading of the exit IP. Absent on reports saved before this check existed.
+    /// Unknown means the lookup was skipped; it does not change `score` or `band`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cleanip: Option<crate::cleanip::CleanIpAssessment>,
 }
 
 /// Identifies whether a cookie name belongs to a known WAF / bot-management clearance system.
@@ -1057,6 +1061,7 @@ pub fn evaluate_coherence(input: &CoherenceInput) -> CoherenceReport {
         audit_findings,
         auto_fixable_count,
         short_report,
+        cleanip: None,
     }
 }
 

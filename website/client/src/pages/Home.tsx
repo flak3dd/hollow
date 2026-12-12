@@ -688,7 +688,7 @@ const faqs = [
   },
   {
     q: "Does Hollow promise I will not be detected?",
-    a: "No. Hollow keeps profiles separate and shows a 53-check coherence audit so you can see mismatches before you open a site. It does not guarantee anonymity, and it does not promise that another website will fail to link accounts. The Mac page states that limit in full.",
+    a: "No. Hollow keeps profiles separate and shows a 54-check coherence audit so you can see mismatches before you open a site. It does not guarantee anonymity, and it does not promise that another website will fail to link accounts. The Mac page states that limit in full.",
   },
   {
     q: "Is there a Windows or iPhone app?",
@@ -2793,7 +2793,7 @@ function Home() {
               </h1>
               <p>
                 Each profile gets its own device fingerprint, proxy, cookies,
-                and browser window, on your Mac. Run a 53-check coherence audit
+                and browser window, on your Mac. Run a 54-check coherence audit
                 before you open a site, fix drift in one click, and hand the
                 profile to a Seatbelt-fenced Grok Build agent when you want to.
               </p>

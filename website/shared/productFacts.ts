@@ -9,7 +9,7 @@ export const PRODUCT_FACTS = {
   /** Restricted worker view in `crates/api/src/mcp/worker.rs` (10 names shared with the operator server). */
   mcpWorkerTools: 14,
   /** Distinct `Finding::new` check ids in `crates/validator/src`. */
-  validatorChecks: 53,
+  validatorChecks: 54,
   /** Chrome 146 hardware blueprints in the catalog. */
   blueprints: 48,
   /** Crowd-blending presets in the catalog. */

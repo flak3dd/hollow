@@ -7,10 +7,12 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Diagnostics;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Data;
+using System.Windows.Documents;
 using System.Windows.Threading;
 using Hollow.Core;
 using Microsoft.Win32;
@@ -379,6 +381,7 @@ public sealed class DiagnosticsView : UserControl
         _coherenceDetails.Children.Clear();
         if (!string.IsNullOrWhiteSpace(report.ShortReport))
             _coherenceDetails.Children.Add(Paragraph(report.ShortReport));
+        AddCleanIpBlock(_coherenceDetails, report.CleanIp);
         foreach (var g in report.Gates)
         {
             var rem = string.IsNullOrWhiteSpace(g.Remedy) ? "" : $" → {g.Remedy}";
@@ -796,6 +799,8 @@ public sealed class DiagnosticsView : UserControl
                 _fingerprintDetails.Children.Add(Heading("Findings", 16));
                 foreach (var finding in rendered) _fingerprintDetails.Children.Add(Paragraph(finding));
             }
+            if (report["cleanip"] is JsonObject cleanip)
+                AddCleanIpBlock(_fingerprintDetails, HollowCatalog.ParseCleanIp(cleanip));
             _fingerprintDetails.Children.Add(Paragraph("This is a point-in-time diagnostic, not a guarantee of anonymity or detection resistance."));
         }
         catch (OperationCanceledException)
@@ -812,6 +817,51 @@ public sealed class DiagnosticsView : UserControl
             }
         }
         finally { FinishRequest(request); }
+    }
+
+    private static void AddCleanIpBlock(StackPanel host, CleanIpAssessmentSummary? assessment)
+    {
+        if (assessment is null) return;
+        var status = assessment.Status.ToLowerInvariant();
+        var label = status switch
+        {
+            "pass" => "Pass",
+            "warn" => "Warn",
+            "fail" => "Fail",
+            _ => "Unknown"
+        };
+        var headline = "cleanip.io · " + label;
+        if (assessment.Score is int score) headline += $" · {score}/100";
+        if (!string.IsNullOrWhiteSpace(assessment.Grade)) headline += " · " + assessment.Grade;
+        host.Children.Add(Heading(headline, 14));
+        if (!string.IsNullOrWhiteSpace(assessment.Summary))
+            host.Children.Add(Paragraph(assessment.Summary));
+        if (!string.IsNullOrWhiteSpace(assessment.FlagsSummary))
+            host.Children.Add(Paragraph(assessment.FlagsSummary));
+        if (CleanIpReportUri(assessment.ReportUrl) is Uri uri)
+        {
+            var text = string.IsNullOrWhiteSpace(assessment.Ip)
+                ? "Open cleanip.io report"
+                : "Open cleanip.io report for " + assessment.Ip;
+            var link = new Hyperlink(new Run(text)) { NavigateUri = uri };
+            link.RequestNavigate += (_, e) =>
+            {
+                if (CleanIpReportUri(e.Uri.AbsoluteUri) is null) return;
+                Process.Start(new ProcessStartInfo(e.Uri.AbsoluteUri) { UseShellExecute = true });
+                e.Handled = true;
+            };
+            var block = new TextBlock(link) { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 6) };
+            host.Children.Add(block);
+        }
+    }
+
+    private static Uri? CleanIpReportUri(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+        if (!Uri.TryCreate(raw, UriKind.Absolute, out var uri)) return null;
+        if (uri.Scheme != Uri.UriSchemeHttps) return null;
+        if (!string.Equals(uri.Host, "cleanip.io", StringComparison.OrdinalIgnoreCase)) return null;
+        return uri;
     }
 
     private void AddSnapshotLine(JsonObject snapshot, string label, string key)

@@ -13,6 +13,7 @@ pub mod archives;
 pub mod auth;
 pub mod autofill;
 pub mod batches;
+pub mod cleanip;
 pub mod cloud_sync;
 pub mod companion_sync;
 pub mod cookies;
