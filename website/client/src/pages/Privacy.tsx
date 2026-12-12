@@ -177,19 +177,15 @@ export default function Privacy() {
                 key file);
               </li>
               <li>
-                <strong>
-                  Fingerprint, Geo Identity &amp; agent configurations:
-                </strong>{" "}
-                Custom User-Agent strings, hardware/WebGL settings, 64-bit noise
-                seeds, Geo Identities, AI provider API keys, and local agent
-                task history;
+                <strong>Fingerprint and Geo Identity settings:</strong> Custom
+                User-Agent strings, hardware/WebGL settings, 64-bit noise seeds,
+                and Geo Identities;
               </li>
               <li>
-                <strong>Local API &amp; MCP traffic:</strong> Communication
-                between HollowApp, the loopback REST API (<code>127.0.0.1</code>
-                ), and stdio MCP clients (<code>hollow-mcp</code>) never leaves
-                your machine unless you explicitly expose it. A cloud model only
-                receives the prompt and page text when you configure one.
+                <strong>Local API traffic:</strong> Communication between
+                HollowApp and the loopback REST API (<code>127.0.0.1</code>)
+                stays on your machine unless you explicitly expose a companion
+                tunnel.
               </li>
             </ul>
           </section>
@@ -264,17 +260,6 @@ export default function Privacy() {
                 <strong>Websites &amp; proxies:</strong> Traffic from launched
                 browser windows travels directly (or through the HTTP/SOCKS5
                 proxy you attach) to the websites you visit;
-              </li>
-              <li>
-                <strong>AI model providers (optional):</strong> If you run Grok
-                Build or another agent with a cloud provider (such as xAI,
-                OpenRouter, or OpenAI) using your sign-in or your own API key,
-                the task prompt and a text snapshot of the page are sent
-                directly from your Mac to that provider under its privacy
-                policy. Screenshots stay on your Mac. Agent notes for a profile
-                stay in that profile’s folder on your Mac. If you use a local
-                model (such as Ollama or LM Studio), the model call stays on
-                your computer;
               </li>
               <li>
                 <strong>Browser engine downloads:</strong> Downloading a pinned
@@ -532,10 +517,7 @@ export default function Privacy() {
                   hollow<span className="brand-dot">.</span>
                 </span>
               </Link>
-              <p>
-                Separate browser profiles and AI tools for macOS. Windows coming
-                later.
-              </p>
+              <p>Separate browser profiles for macOS. Windows coming later.</p>
             </div>
             <div className="footer-links">
               <Link href="/">Home</Link>

@@ -91,23 +91,6 @@ pub enum LaunchError {
     Spawn(String),
 }
 
-/// Live element bounding box & pointer coordinates highlighted in the Mirrored
-/// Focus Browser Container while an autonomous agent manoeuvres a page.
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
-pub struct AgentFocusReticle {
-    pub x: f64,
-    pub y: f64,
-    pub width: f64,
-    pub height: f64,
-    pub cursor_x: f64,
-    pub cursor_y: f64,
-    pub action_verb: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ref_id: Option<String>,
-    pub label: String,
-    pub updated_at_ms: u64,
-}
-
 /// What a successful launch produced.
 #[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
 pub struct Launched {
@@ -547,13 +530,9 @@ async fn apply_identity_overrides(
     port: u16,
     overrides: &PostLaunchOverrides,
     mode: hollow_gateway::OverrideMode,
-    tap: Option<&hollow_gateway::OverlayTap>,
-    copilot: Option<&hollow_gateway::CopilotTap>,
     attach_timeout: Duration,
 ) -> Result<Option<hollow_gateway::OverrideWatch>, String> {
-    // Either half alone is a reason to watch: a profile with no overrides still
-    // installs the isolated-world Co-Pilot UI when `hollow-api` is active.
-    if !hollow_gateway::has_any(overrides) && tap.is_none() && copilot.is_none() {
+    if !hollow_gateway::has_any(overrides) {
         return Ok(None);
     }
 
@@ -600,18 +579,13 @@ async fn apply_identity_overrides(
                     || l.contains("ipad")
                     || l.contains("ipod")
             }));
-    if mode == hollow_gateway::OverrideMode::Native
-        && !needs_native_watch
-        && tap.is_none()
-        && copilot.is_none()
-    {
+    if mode == hollow_gateway::OverrideMode::Native && !needs_native_watch {
         return Ok(None);
     }
 
-    let watch =
-        hollow_gateway::supervise_with_copilot_and_mode(port, overrides, tap, copilot, mode)
-            .await
-            .map_err(|e| e.to_string())?;
+    let watch = hollow_gateway::supervise_with_mode(port, overrides, mode)
+        .await
+        .map_err(|e| e.to_string())?;
     Ok(Some(watch))
 }
 
@@ -628,13 +602,6 @@ pub struct Launcher {
     /// Profiles currently mid-launch or mid-stop inside this process.
     in_transition: std::sync::Mutex<std::collections::HashSet<ProfileId>>,
     data_root: PathBuf,
-    overlay_runs: Mutex<Option<tokio::sync::mpsc::UnboundedSender<hollow_gateway::OverlayRun>>>,
-    copilot_events:
-        Mutex<Option<tokio::sync::mpsc::UnboundedSender<hollow_gateway::CopilotEnvelope>>>,
-    sidepanel_runtime: Mutex<Option<crate::sidepanel_extension::SidepanelRuntimeConfig>>,
-    vault_aliases: Mutex<Vec<String>>,
-    recent_prompts: Mutex<Vec<String>>,
-    focus_reticles: Mutex<std::collections::HashMap<ProfileId, AgentFocusReticle>>,
     /// Active override watchers attached to cross-process leased browsers
     /// (e.g. profiles that stayed open across a `Hollow.app` restart).
     foreign_watches: Mutex<std::collections::HashMap<ProfileId, hollow_gateway::OverrideWatch>>,
@@ -648,112 +615,8 @@ impl Launcher {
             running: Mutex::new(std::collections::HashMap::new()),
             in_transition: std::sync::Mutex::new(std::collections::HashSet::new()),
             data_root: data_root.into(),
-            overlay_runs: Mutex::new(None),
-            copilot_events: Mutex::new(None),
-            sidepanel_runtime: Mutex::new(None),
-            vault_aliases: Mutex::new(Vec::new()),
-            recent_prompts: Mutex::new(Vec::new()),
-            focus_reticles: Mutex::new(std::collections::HashMap::new()),
             foreign_watches: Mutex::new(std::collections::HashMap::new()),
         }
-    }
-
-    pub async fn set_focus_reticle(&self, id: ProfileId, reticle: AgentFocusReticle) {
-        self.focus_reticles.lock().await.insert(id, reticle);
-    }
-
-    pub async fn clear_focus_reticle(&self, id: &ProfileId) {
-        self.focus_reticles.lock().await.remove(id);
-    }
-
-    pub async fn get_focus_reticle(&self, id: &ProfileId) -> Option<AgentFocusReticle> {
-        self.focus_reticles.lock().await.get(id).cloned()
-    }
-
-    /// Kept for API compatibility; page-world agent bar injection is disabled.
-    pub async fn set_overlay_runs(
-        &self,
-        runs: tokio::sync::mpsc::UnboundedSender<hollow_gateway::OverlayRun>,
-    ) {
-        *self.overlay_runs.lock().await = Some(runs);
-    }
-
-    /// Wires the isolated-world Co-Pilot channel (`Page.createIsolatedWorld` +
-    /// scoped `__hollowCopilot` binding) so every launched page gets `⌘K`,
-    /// `⌥Click`, selection pills, `⌘⇧E` snip, and the demonstration recorder.
-    pub async fn set_copilot_sender(
-        &self,
-        tx: tokio::sync::mpsc::UnboundedSender<hollow_gateway::CopilotEnvelope>,
-    ) {
-        *self.copilot_events.lock().await = Some(tx);
-    }
-
-    /// Updates the list of Vault aliases surfaced as `@vault:<alias>` chips in the
-    /// isolated-world `⌘K` bar (aliases only, never secret material).
-    pub async fn set_vault_aliases(&self, aliases: Vec<String>) {
-        *self.vault_aliases.lock().await = aliases;
-    }
-
-    /// Updates recent task prompts surfaced for fuzzy recall inside `⌘K` Spotlight.
-    pub async fn set_recent_prompts(&self, prompts: Vec<String>) {
-        *self.recent_prompts.lock().await = prompts;
-    }
-
-    /// Configures the Chrome Side Panel MV3 extension (`⌘⇧A`) loaded alongside
-    /// vendored themed Chrome launches when `hollow-api` is active.
-    pub async fn set_sidepanel_runtime(
-        &self,
-        cfg: crate::sidepanel_extension::SidepanelRuntimeConfig,
-    ) {
-        *self.sidepanel_runtime.lock().await = Some(cfg);
-    }
-
-    /// Pushes a live Surface Arbiter message (e.g. `presence` or `workspace`) into
-    /// the currently focused page of a running profile.
-    pub async fn push_copilot_to_profile(&self, id: &ProfileId, message: &serde_json::Value) {
-        let Some(port) = self.debug_port(id).await else {
-            return;
-        };
-        let Ok(target) = hollow_cdp::attach_active_page(port, Duration::from_millis(800)).await
-        else {
-            return;
-        };
-        let Ok(client) = hollow_cdp::CdpClient::connect(&target.ws_url).await else {
-            return;
-        };
-        hollow_gateway::copilot::push_to_page(&client, message).await;
-        client.close().await;
-    }
-
-    /// In-page CDP Co-Pilot (`Runtime.enable` + `Runtime.addBinding`) is disabled
-    /// by default to preserve Hollow's passive no-`Runtime.enable` invariant (which
-    /// otherwise activates V8 console/Error serialization on visited pages and breaks
-    /// third-party challenge widgets like Cloudflare Turnstile). Hollow's native MV3
-    /// Chrome Side Panel extension (`⌘⇧A`) provides the full in-browser Co-Pilot UI
-    /// with zero `Runtime.enable` overhead. Set `HOLLOW_ENABLE_CDP_COPILOT=1` only
-    /// when explicitly testing the legacy CDP isolated-world overlay.
-    async fn copilot_tap(&self, profile: &Profile) -> Option<hollow_gateway::CopilotTap> {
-        let enabled = std::env::var("HOLLOW_ENABLE_CDP_COPILOT")
-            .map(|v| matches!(v.trim(), "1" | "true" | "yes"))
-            .unwrap_or(false);
-        if !enabled {
-            return None;
-        }
-        let tx = self.copilot_events.lock().await.clone()?;
-        let aliases = self.vault_aliases.lock().await.clone();
-        let recent = self.recent_prompts.lock().await.clone();
-        Some(hollow_gateway::CopilotTap::new(
-            hollow_gateway::CopilotConfig::new(profile.id, profile.name.clone(), aliases)
-                .with_presence_and_recall(profile.settings.agent_presence, recent),
-            tx,
-        ))
-    }
-
-    /// Page-world agent bar (`__hollowRun`) is disabled so untrusted pages and
-    /// iframes cannot invoke browser tasks or inspect prompts.
-    async fn overlay_tap(&self, _profile: &Profile) -> Option<hollow_gateway::OverlayTap> {
-        let _ = &self.overlay_runs;
-        None
     }
 
     pub fn data_root(&self) -> &Path {
@@ -953,10 +816,11 @@ impl Launcher {
             }
         }
         let _ = std::fs::remove_file(self.data_root.join("locks").join(format!("{id}.lease")));
-        let _ = std::fs::remove_dir_all(crate::sidepanel_extension::profile_sidepanel_dir(
-            &self.data_root,
-            id,
-        ));
+        let _ = std::fs::remove_dir_all(
+            self.data_root
+                .join("agent-sidepanel-profiles")
+                .join(id.to_string()),
+        );
     }
 
     /// Starts a profile's browser.
@@ -1039,20 +903,6 @@ impl Launcher {
                 }
                 Err(e) => {
                     tracing::warn!(%e, "could not write the theme extension; launching unthemed")
-                }
-            }
-            if let Some(mut sp_cfg) = self.sidepanel_runtime.lock().await.clone() {
-                sp_cfg.default_profile_id = Some(profile.id);
-                sp_cfg.default_profile_name = Some(profile.name.clone());
-                sp_cfg.default_presence =
-                    Some(profile.settings.agent_presence.as_str().to_string());
-                let sp_dir =
-                    crate::sidepanel_extension::profile_sidepanel_dir(&self.data_root, &profile.id);
-                match crate::sidepanel_extension::write_sidepanel_extension_at(&sp_dir, &sp_cfg) {
-                    Ok(dir) => extensions.push(dir),
-                    Err(e) => {
-                        tracing::warn!(%e, "could not write sidepanel companion extension")
-                    }
                 }
             }
         }
@@ -1238,14 +1088,10 @@ impl Launcher {
         // In `Native` mode a verification mismatch ALWAYS fails and unwinds the
         // launch (never run half-masked). In `Injected` mode, failure is warned
         // unless `require_coherence_ready` is enabled.
-        let tap = self.overlay_tap(profile).await;
-        let copilot = self.copilot_tap(profile).await;
         let watch = match apply_identity_overrides(
             port,
             &resolved_overrides,
             override_mode,
-            tap.as_ref(),
-            copilot.as_ref(),
             attach_timeout,
         )
         .await
@@ -1460,11 +1306,9 @@ impl Launcher {
             resolved_overrides.accept_languages.as_deref(),
             is_mobile,
         );
-        let tap = self.overlay_tap(profile).await;
-        let copilot = self.copilot_tap(profile).await;
-        // In `Injected` mode, attach `supervise_with_copilot_and_mode` directly
-        // without opening a throwaway validation session first—otherwise closing
-        // that validation session asynchronously triggers `EmulationAgent::Disable()`
+        // In `Injected` mode, attach `supervise_with_mode` directly without
+        // opening a throwaway validation session first—otherwise closing that
+        // validation session asynchronously triggers `EmulationAgent::Disable()`
         // in Chromium and reverts `navigator.platform` right after `supervise` runs.
         //
         // In `Native` mode (`EngineKind::Hollow`), `fingerprint.json` was loaded
@@ -1475,22 +1319,13 @@ impl Launcher {
         // while the next cold launch uses `OverrideMode::Native` from disk.
         let watch_res = match effective_mode {
             hollow_gateway::OverrideMode::Injected => {
-                if !hollow_gateway::has_any(&resolved_overrides)
-                    && tap.is_none()
-                    && copilot.is_none()
-                {
+                if !hollow_gateway::has_any(&resolved_overrides) {
                     Ok(None)
                 } else {
-                    hollow_gateway::supervise_with_copilot_and_mode(
-                        port,
-                        &resolved_overrides,
-                        tap.as_ref(),
-                        copilot.as_ref(),
-                        effective_mode,
-                    )
-                    .await
-                    .map(Some)
-                    .map_err(|e| e.to_string())
+                    hollow_gateway::supervise_with_mode(port, &resolved_overrides, effective_mode)
+                        .await
+                        .map(Some)
+                        .map_err(|e| e.to_string())
                 }
             }
             hollow_gateway::OverrideMode::Native => {
@@ -1498,8 +1333,6 @@ impl Launcher {
                     port,
                     &resolved_overrides,
                     effective_mode,
-                    tap.as_ref(),
-                    copilot.as_ref(),
                     attach_timeout,
                 )
                 .await
@@ -1512,11 +1345,9 @@ impl Launcher {
                             "live Hollow engine ConfigStore differs after hot-switch; applying updated blueprint over CDP until next relaunch"
                         );
                         effective_mode = hollow_gateway::OverrideMode::Injected;
-                        hollow_gateway::supervise_with_copilot_and_mode(
+                        hollow_gateway::supervise_with_mode(
                             port,
                             &resolved_overrides,
-                            tap.as_ref(),
-                            copilot.as_ref(),
                             effective_mode,
                         )
                         .await

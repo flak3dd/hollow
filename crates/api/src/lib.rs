@@ -1,12 +1,8 @@
-//! Local HTTP API and MCP server for Hollow.
+//! Local HTTP API for Hollow.
 //!
 //! See [`auth`] for the security model and [`service`] for the operations. This
-//! module only assembles the two front ends onto that shared layer.
+//! module assembles the HTTP front end onto that shared layer.
 
-/// Compatibility namespace re-exporting [`harness`] task/config types and [`HarnessCoordinator`].
-pub mod agent {
-    pub use crate::harness::*;
-}
 pub mod api_port;
 pub mod appearance;
 pub mod archives;
@@ -18,22 +14,17 @@ pub mod companion_sync;
 pub mod cookies;
 pub mod fingerprint;
 pub mod fleet;
-pub mod harness;
 pub mod http;
 pub mod launch;
 pub mod mailbox_worker;
-pub mod mcp;
-pub mod mcp_clients;
-pub mod mcp_forward;
 pub mod node;
 pub mod panel;
 pub mod playbooks;
 pub mod proofs;
 pub mod redact;
-pub mod schedule;
+pub mod runtime;
 pub mod service;
 pub mod sessions;
-pub mod sidepanel_extension;
 pub mod team;
 pub mod theme_extension;
 pub mod tunnel;
@@ -62,15 +53,6 @@ pub use companion_sync::{
 };
 pub use cookies::{CookieImportResult, CookieOpError};
 pub use fingerprint::{FingerprintError, FingerprintReport};
-pub use harness::{
-    ActionRisk, AgentConfig, AgentConfigHealth, AgentConfigInput, AgentConfigView, AgentError,
-    AgentMirrorFrameView, AgentRunner, ExternalAcpDriver, FailureClass, GrokBuildAcpDriver,
-    HarnessConfig, HarnessConfigInput, HarnessConfigView, HarnessCoordinator, HarnessDriver,
-    HarnessEngine, HarnessKind, HarnessSource, HarnessStatusView, LocalEndpoint,
-    LocalEndpointInput, LocalEndpointView, MinimalBuiltinDriver, NudgeTaskRequest, OutputFormat,
-    PendingApproval, ResumeTaskRequest, SiteCredential, TaskEvent, TaskGuardrails, TaskId,
-    TaskSpec, TaskState, TaskView, TokenUsage, VisionClipSpec, YieldTaskRequest,
-};
 pub use http::{serve, serve_with_role, ServerHandle};
 pub use launch::OpenWindowView;
 pub use node::{
@@ -78,15 +60,11 @@ pub use node::{
     parse_companion_scopes, render_terminal_qr, NodeInfoView, NodeMetadata, NodeRole,
 };
 pub use playbooks::{
-    export_playbook_readonly_skill, LocatorMissPolicy, PendingHealView, PlaybookInput,
-    PlaybookParameter, PlaybookRunResult, PlaybookStep, PlaybookStepTrace, PlaybookView,
-    PromoteHealsRequest, RunPlaybookRequest,
+    LocatorMissPolicy, PendingHealView, PlaybookInput, PlaybookParameter, PlaybookRunResult,
+    PlaybookStep, PlaybookStepTrace, PlaybookView, PromoteHealsRequest, RunPlaybookRequest,
 };
 pub use proofs::{ClosureTier, HumanGateView, HumanTimeoutPolicy, ProofResult, ProofSpec};
-pub use schedule::{
-    ObserveSpec, ScheduleCoordinator, ScheduleError, ScheduleRunRow, ScheduleSpec, ScheduleView,
-    MAX_OBSERVES, MAX_POSITIONS, MAX_RULE_BYTES, MAX_SCHEDULE_NAME_BYTES,
-};
+pub use runtime::Runtime;
 pub use service::{ApiError, IdentityInput, ProxyInput, ProxyView, Service};
 pub use sessions::{
     ActionJournalEntry, InputRealismMode, SessionActResult, SessionAction, SessionError,

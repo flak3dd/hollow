@@ -57,13 +57,18 @@ impl ActionBudget {
     /// `fetch_update` rather than a load-then-store so two callers cannot both
     /// observe the last action and both spend it.
     pub fn spend(&self) -> Result<(), BudgetError> {
-        self.remaining
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+        // `try_update` replaced `fetch_update` in Rust 1.95. Keep the older name
+        // until the workspace MSRV moves past 1.89.
+        #[allow(deprecated)]
+        let updated = self
+            .remaining
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1));
+        updated
             .map(|_| ())
             .map_err(|_| BudgetError { total: self.total })
     }
 
-    /// Actions left. Reported to the caller on every reply, so a model can see
+    /// Actions left. Reported to the caller on every reply, so a script can see
     /// itself approaching the ceiling rather than being surprised by it.
     pub fn remaining(&self) -> u32 {
         self.remaining.load(Ordering::SeqCst)

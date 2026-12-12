@@ -136,38 +136,6 @@ pub const MAX_SCREEN_DIMENSION: u32 = 16384;
 
 /// 3-stop browser Co-Pilot presence dial controlling viewport pixel budget,
 /// ambient sentinels, field affordances, and Side Panel deduplication.
-#[derive(
-    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema,
-)]
-#[serde(rename_all = "snake_case")]
-pub enum AgentPresenceMode {
-    /// `0 px` at rest; selection pill + `⌃Space` in inputs; explicit user watches only.
-    #[default]
-    Whisper,
-    /// Focused-input `"✦ fill"` glyph, active workspace ribbon, and calm form/error chips.
-    CoPilot,
-    /// Full Side Panel (`⌘⇧A`) inspector, scratchpads, and step debugger; evicts duplicate in-page capsule.
-    Cockpit,
-}
-
-impl AgentPresenceMode {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Whisper => "whisper",
-            Self::CoPilot => "co_pilot",
-            Self::Cockpit => "cockpit",
-        }
-    }
-
-    pub fn from_str_lossy(raw: &str) -> Self {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "co_pilot" | "copilot" => Self::CoPilot,
-            "cockpit" => Self::Cockpit,
-            _ => Self::Whisper,
-        }
-    }
-}
-
 /// The per-profile browser configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(default)]
@@ -279,20 +247,11 @@ pub struct BrowserSettings {
     #[serde(default)]
     pub auto_purge_waf_on_egress_change: bool,
 
-    /// When true, sessions and profile agent tasks default to profile-seeded
-    /// human-cadence pointer paths, keystroke timings, and inertia scroll bursts
-    /// (`InputRealism::NaturalSeeded`) instead of zero-latency synthetic input.
+    /// When true, scripted sessions default to profile-seeded pointer paths,
+    /// keystroke timings, and inertia scroll bursts (`InputRealism::NaturalSeeded`)
+    /// instead of zero-latency synthetic input.
     #[serde(default)]
     pub humanize_input: bool,
-
-    /// 3-stop Co-Pilot presence mode (`whisper` default, `co_pilot`, `cockpit`).
-    #[serde(default)]
-    pub agent_presence: AgentPresenceMode,
-
-    /// Per-profile automation harness policy (`vendored` default, `grok_strict`,
-    /// `external_acp`, `minimal_builtin`).
-    #[serde(default)]
-    pub harness: crate::profile::ProfileHarness,
 
     /// Fail-closed pre-launch coherence gate: when `true`, launch is refused
     /// unless the profile's Coherence Audit scores in the `ready` band (`>= 75.0`).
@@ -304,11 +263,6 @@ pub struct BrowserSettings {
     /// Berlin timezone is refused until the operator aligns it or opts in.
     #[serde(default)]
     pub allow_geo_mismatch: bool,
-
-    /// Optional per-browser default step limit (`1..=200`) for autonomous agent tasks
-    /// when a caller does not specify an explicit per-run `max_steps`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub default_max_steps: Option<u32>,
 
     /// Extra Chrome arguments, subject to [`RESERVED_ARGS`].
     pub extra_args: Vec<String>,
@@ -364,11 +318,8 @@ impl Default for BrowserSettings {
             screen_height: None,
             auto_purge_waf_on_egress_change: false,
             humanize_input: false,
-            agent_presence: AgentPresenceMode::Whisper,
-            harness: crate::profile::ProfileHarness::Vendored,
             require_coherence_ready: false,
             allow_geo_mismatch: false,
-            default_max_steps: None,
             extra_args: Vec::new(),
             extensions: Vec::new(),
         }
@@ -632,15 +583,6 @@ impl BrowserSettings {
 
         if let Some(home) = &self.homepage {
             validate_homepage(home)?;
-        }
-
-        if let Some(steps) = self.default_max_steps {
-            if steps == 0 || steps > 200 {
-                return Err(DomainError::InvalidDefaultMaxSteps {
-                    max: 200,
-                    got: steps,
-                });
-            }
         }
 
         if let Some(cores) = self.hardware_concurrency {
@@ -1204,11 +1146,8 @@ mod tests {
             hide_automation: true,
             auto_purge_waf_on_egress_change: true,
             humanize_input: true,
-            agent_presence: AgentPresenceMode::CoPilot,
-            harness: crate::profile::ProfileHarness::GrokStrict,
             require_coherence_ready: true,
             allow_geo_mismatch: true,
-            default_max_steps: Some(40),
             hardware_concurrency: Some(8),
             device_memory: Some(16),
             webgl_vendor: Some("Google Inc. (NVIDIA)".into()),

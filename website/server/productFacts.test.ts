@@ -7,28 +7,7 @@ import { SUBSCRIPTION_UNIT_AMOUNT, TRIAL_DAYS } from "../worker/billing";
 const websiteRoot = path.resolve(import.meta.dirname, "..");
 const repoRoot = path.resolve(websiteRoot, "..");
 const read = (rel: string) => fs.readFileSync(path.join(repoRoot, rel), "utf8");
-const hasRepo = fs.existsSync(path.join(repoRoot, "crates/api/src/mcp/mod.rs"));
-
-/** Counts `#[tool]` / `#[tool(...)]` attributes, the way rmcp registers tools. */
-function toolNames(source: string): string[] {
-  const names: string[] = [];
-  const lines = source.split("\n");
-  let pending = false;
-  for (const line of lines) {
-    if (/^\s*#\[tool\b/.test(line) && !/#\[tool_router/.test(line)) {
-      pending = true;
-      continue;
-    }
-    if (pending) {
-      const m = /fn\s+([a-z0-9_]+)/.exec(line);
-      if (m) {
-        names.push(m[1]);
-        pending = false;
-      }
-    }
-  }
-  return names;
-}
+const hasRepo = fs.existsSync(path.join(repoRoot, "crates/validator/src"));
 
 function walk(dir: string): string[] {
   return fs.readdirSync(dir, { withFileTypes: true }).flatMap(entry => {
@@ -38,14 +17,6 @@ function walk(dir: string): string[] {
 }
 
 describe.skipIf(!hasRepo)("product facts match the Hollow sources", () => {
-  it("MCP tool counts come from the operator and worker servers", () => {
-    const operator = toolNames(read("crates/api/src/mcp/mod.rs"));
-    const worker = toolNames(read("crates/api/src/mcp/worker.rs"));
-    expect(new Set(operator).size).toBe(operator.length);
-    expect(operator.length).toBe(PRODUCT_FACTS.mcpTools);
-    expect(worker.length).toBe(PRODUCT_FACTS.mcpWorkerTools);
-  });
-
   it("validator check count is the number of distinct Finding ids", () => {
     const ids = new Set<string>();
     for (const file of walk(path.join(repoRoot, "crates/validator/src"))) {
@@ -62,18 +33,6 @@ describe.skipIf(!hasRepo)("product facts match the Hollow sources", () => {
     const swift = read("apps/HollowApp/Sources/HollowApp/TrialManager.swift");
     const m = /static let trialDays = (\d+)/.exec(swift);
     expect(Number(m?.[1])).toBe(PRODUCT_FACTS.trialDays);
-  });
-
-  it("the customer guide quotes the operator tool count", () => {
-    const guide = read("docs/CUSTOMER-GUIDE.md");
-    expect(guide).toContain(`${PRODUCT_FACTS.mcpTools} tools`);
-    expect(guide).not.toContain("70 tools");
-  });
-
-  it("the app's MCP catalogue lists every operator tool", () => {
-    const swift = read("apps/HollowApp/Sources/HollowApp/AgentsView.swift");
-    const operator = toolNames(read("crates/api/src/mcp/mod.rs"));
-    for (const name of operator) expect(swift).toContain(`("${name}", "`);
   });
 });
 

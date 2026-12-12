@@ -69,7 +69,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map(std::path::PathBuf::from)
         .ok_or("HOLLOW_DATA_DIR must point at the Hollow data directory")?;
 
-    // Shared with `hollow-mcp`: on macOS with an unlocked login keychain,
+    // On macOS with an unlocked login keychain,
     // Keychain → file → env; otherwise file → env. The file is always the
     // persist target so headless / portable installs keep working. Preferring
     // env would let a stray shell variable shadow the real key and strand
@@ -114,7 +114,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Err(e) => tracing::warn!(error = %e, "task history scrub failed; will retry next start"),
     }
     let launcher = std::sync::Arc::new(launch::Launcher::new(&data_root));
-    let agents = std::sync::Arc::new(hollow_api::AgentRunner::new(
+    let runtime = std::sync::Arc::new(hollow_api::Runtime::new(
         launcher.clone(),
         service.clone(),
         &data_root,
@@ -129,7 +129,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .transpose()?
         .unwrap_or(8787);
     let startup_launcher = launcher.clone();
-    let handle = http::serve(service, &data_root, port, launcher, agents).await?;
+    let handle = http::serve(service, &data_root, port, launcher, runtime).await?;
     tokio::spawn(async move {
         startup_launcher.fit_running_windows_to_screen().await;
     });

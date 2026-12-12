@@ -34,7 +34,7 @@ jobs:
         with:
           dotnet-version: "10.0.x"
 
-      - name: Build Rust Windows binaries (hollow-api, hollow-mcp, hollow)
+      - name: Build Rust Windows binaries (hollow-api, hollow)
         run: cargo build --release -p hollow-api --bins
 
       - name: Run Rust Windows tests

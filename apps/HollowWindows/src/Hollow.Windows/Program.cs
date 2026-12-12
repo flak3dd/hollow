@@ -449,7 +449,6 @@ public sealed class MainWindow : Window
         _pageFactories["Workspace & profiles"] = () => new ProfilesView(_context);
         _pageFactories["Proxies & identities"] = () => new ConnectionsView(_context);
         _pageFactories["Cookies & fingerprint"] = () => new DiagnosticsView(_context);
-        _pageFactories["Agents & automation"] = () => new AgentsView(_context);
         _pageFactories["Archives & settings"] = () => new ManagementView(_context);
 
         var root = new DockPanel();

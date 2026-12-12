@@ -460,18 +460,11 @@ pub struct Service {
     /// Needed to seal credentials on write. Held here rather than passed per
     /// call so no handler can forget it, and never handed back out.
     secrets: Arc<SecretBox>,
-    /// The control panel's skin. Owned here so the HTTP route and the MCP tool
-    /// are one operation on one value rather than two that can disagree.
+    /// The control panel's skin. Owned here so every route reads one value.
     appearance: Arc<Appearance>,
 }
 
 impl Service {
-    /// The master-key box, for crate code that seals its own files
-    /// (`agent.json` model keys).
-    pub(crate) fn secret_box(&self) -> &SecretBox {
-        &self.secrets
-    }
-
     pub fn new(conn: Connection, secrets: Arc<SecretBox>, appearance: Arc<Appearance>) -> Self {
         Self {
             conn: Mutex::new(conn),

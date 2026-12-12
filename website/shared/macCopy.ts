@@ -2,7 +2,7 @@
 export const MAC_FAQS: readonly { q: string; a: string }[] = [
   {
     q: "What is the best anti-detect browser for Mac?",
-    a: "If you want an Apple silicon Mac app that keeps profiles on your own disk—with unlimited profiles, device and proxy controls, a built-in AI assistant, and MCP tools for US$9.99 a month—Hollow is the best fit. If you want a free 3-profile plan and cloud profiles, start with GoLogin. If you want a cloud team browser starting at €10 a month with no free plan, look at Octo Browser. If you want a free plan plus Selenium, Puppeteer, or Playwright on paid tiers, look at Dolphin Anty. If you want a free, open-source local browser, look at Donut.",
+    a: "If you want an Apple silicon Mac app that keeps profiles on your own disk—with unlimited profiles, device and proxy controls, and a local API for US$9.99 a month—Hollow is the best fit. If you want a free 3-profile plan and cloud profiles, start with GoLogin. If you want a cloud team browser starting at €10 a month with no free plan, look at Octo Browser. If you want a free plan plus Selenium, Puppeteer, or Playwright on paid tiers, look at Dolphin Anty. If you want a free, open-source local browser, look at Donut.",
   },
   {
     q: "Does Hollow work on Apple silicon, including M1, M2, M3 and M4?",
@@ -13,8 +13,8 @@ export const MAC_FAQS: readonly { q: string; a: string }[] = [
     a: "Start with a 7-day trial, no card required. Then Hollow is US$9.99 a month through Stripe Checkout (plus any local tax calculated at checkout), with unlimited profiles and no per-seat limits. You get your Access Key right after payment. There is no ongoing free plan.",
   },
   {
-    q: "Can I automate Hollow with Claude, Cursor, or an API?",
-    a: "Yes. Hollow includes native Tier 1 Grok Build (`grok agent stdio` for Grok 4.6 and Grok 4.5 with 1-click SHA-256 verified install, xAI OAuth sign-in, a Seatbelt-isolated `grok_workspace`, and per-profile `GROK.md` memory) at the front of its four-tier harness: recorded playbook, Grok Build, Claude/Codex/OpenCode over ACP, then a model you choose (Ollama, vLLM, LM Studio, OpenRouter, or OpenAI). For external editors and scripts, Hollow ships 76 MCP tools (`hollow-mcp`) for Claude Desktop, Cursor, or Codex, a 14-tool worker MCP fence, and a local API at `127.0.0.1:8787`.",
+    q: "Can I automate Hollow from a script on my Mac?",
+    a: "Yes. A local API at `127.0.0.1:8787` can launch profiles and run scripted browser sessions and saved playbooks. The bearer token stays on your machine.",
   },
   {
     q: "How do I download and open Hollow on macOS?",
@@ -83,9 +83,9 @@ export const MAC_COMPARE_ROWS: readonly {
     ],
   },
   {
-    feature: "Built-in AI agent / MCP",
+    feature: "Scripting",
     cells: [
-      "Native Tier 1 Grok Build (`Grok 4.6 / 4.5` over ACP with 1-click install, xAI OAuth sign-in, Seatbelt-isolated `grok_workspace`, `GROK.md` memory & 14-tool worker fence) inside a four-tier harness (recorded playbook, Grok Build, Claude/Codex/OpenCode over ACP, then Ollama, vLLM, LM Studio, OpenRouter, or OpenAI), plus 76 MCP tools (`hollow-mcp`) and a local API at `127.0.0.1:8787`.",
+      "Local API at `127.0.0.1:8787`, scripted browser sessions, and saved playbooks. The token stays on your Mac.",
       "Official MCP server for managing profiles, proxies, and sessions, plus an Agent Browser CLI. No built-in in-app agent is listed.",
       "REST API from the Base plan (€79 a month). No official MCP server or built-in AI agent was listed.",
       "Scenario builder plus Selenium, Puppeteer, and Playwright on paid plans, with docs for Dolphin MCP and `chrome-devtools-mcp`. Not included on the Free plan.",

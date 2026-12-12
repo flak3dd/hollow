@@ -157,7 +157,7 @@ pub async fn inspect_with_profile(
         .await
         .ok_or(FingerprintError::NotRunning)?;
 
-    let target = crate::agent::attach_active_with_backoff(port)
+    let target = hollow_cdp::attach_first_page(port, std::time::Duration::from_secs(5))
         .await
         .map_err(|e| FingerprintError::Attach(e.to_string()))?;
     let client = hollow_cdp::CdpClient::connect(&target.ws_url)
@@ -1857,7 +1857,7 @@ fn collect_profile_audit_findings(
             category: "entropy".into(),
             severity: "info".into(),
             title: "Humanized pointer & keystroke cadence is off".into(),
-            detail: "Enabling humanize_input applies profile-seeded pointer trajectories and keystroke timing to agent actions.".into(),
+            detail: "Enabling humanize_input applies profile-seeded pointer trajectories and keystroke timing to scripted input.".into(),
             auto_fixable: true,
             fix_action: Some("Enable humanize_input.".into()),
         });

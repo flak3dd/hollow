@@ -52,15 +52,15 @@ describe("homepage release information", () => {
     expect(markup).toContain("Sign-In &amp; 2FA");
     expect(markup).toContain("Downloading Invoices");
     expect(markup).toContain("Multi-Country Store Check");
-    expect(markup).toContain("76 Native MCP Tools");
-    expect(markup).toContain("Contents/Resources/hollow-mcp");
+    expect(markup).toContain("Local HTTP API");
+    expect(markup).toContain("127.0.0.1:8787");
     expect(markup).toContain(
       "Device presets, custom hardware, and Hollow Engine."
     );
     expect(markup).toContain("Hollow Engine (Optional)");
     expect(markup).toContain("48 Chrome 146 Presets");
-    expect(markup).toContain("Four-tier agent harness");
-    expect(markup).toContain("One Repair Turn · Spend Caps");
+    expect(markup).toContain("Saved playbooks");
+    expect(markup).toContain("127.0.0.1:8787");
     expect(markup).toContain("Pre-launch checks, one-click fixes");
     expect(markup).toContain("Portable backups.");
     expect(markup).toContain("Encrypted Vault &amp; Wallet.");
@@ -102,7 +102,7 @@ describe("homepage release information", () => {
       "Browser signals",
       "Network &amp; location",
       "Cookies &amp; checks",
-      "Agents &amp; secrets",
+      "Vault &amp; secrets",
       "Automation",
       "Separate profiles.",
       "48 Chrome 146 presets.",
@@ -113,9 +113,9 @@ describe("homepage release information", () => {
       "Proxy route locks.",
       "Portable backups.",
       "Encrypted Vault &amp; Wallet.",
-      "Guided agent &amp; limits.",
+      "Approve each fill.",
       "Sessions &amp; Workflows.",
-      "76 MCP tools &amp; Batches.",
+      "Sessions &amp; batches.",
       "DEVICE PRESETS",
       "HOLLOW ENGINE",
       "CONSISTENT NOISE",
@@ -136,20 +136,20 @@ describe("homepage release information", () => {
       markup.indexOf('id="download"')
     );
     expect(automationSection).toContain('id="agent-spotlights"');
-    expect(automationSection).toContain("AGENT WORKSPACE, MODELS &amp; WALLET");
-    expect(automationSection).toContain("Live agent control, model hub");
+    expect(automationSection).toContain("PROFILES, AUTOMATION &amp; WALLET");
+    expect(automationSection).toContain("Device presets, scripted sessions");
     expect(automationSection).toContain("auto-spotlight-stack");
     expect(automationSection).toContain("Saved Cards &amp; Addresses");
     expect(automationSection).toContain("Approve Every Fill");
     expect(automationSection).toContain("Never Auto-Submits Payment");
     expect(automationSection).toContain(
-      "Built-In Profile Agent you can watch and guide live"
+      "Device presets, custom hardware, and Hollow Engine."
     );
     expect(automationSection).toContain(
-      "/manus-storage/screen-profile-agent.webp"
+      "/manus-storage/screen-profile-browser.webp"
     );
     expect(automationSection).toContain(
-      "A four-tier harness, then your own model"
+      "Scripted sessions, saved playbooks, and a local API"
     );
     expect(automationSection).toContain("/manus-storage/screen-model-hub.webp");
     expect(automationSection).toContain(
@@ -164,39 +164,21 @@ describe("homepage release information", () => {
       3
     );
 
-    const automationIdx = markup.indexOf("Built-in AI agents,");
+    const automationIdx = markup.indexOf("Scripted sessions,");
     const signalStripIdx = markup.indexOf(
-      "PROFILE ISOLATION, SIGNAL ALIGNMENT &amp; AI AUTOMATION"
-    );
-    const liveAgentIdx = markup.indexOf(
-      "Built-In Profile Agent you can watch and guide live"
+      "PROFILE ISOLATION, SIGNAL ALIGNMENT &amp; LOCAL AUTOMATION"
     );
     expect(automationIdx).toBeGreaterThan(-1);
     expect(signalStripIdx).toBeGreaterThan(automationIdx);
-    expect(liveAgentIdx).toBeGreaterThan(signalStripIdx);
   });
 
-  it("elevates Grok Build into a first-class interactive console on the homepage", () => {
-    expect(markup).toContain('href="#grok-build"');
-    expect(markup).toContain('id="grok-build"');
-    expect(markup).toContain("GROK BUILD (TIER 1 ACP)");
-    expect(markup).toContain("NATIVE GROK BUILD INTEGRATION");
-    expect(markup).toContain("Built for Grok Build.");
-    expect(markup).toContain("Fenced per profile.");
-    expect(markup).toContain("Grok 4.6");
-    expect(markup).toContain("Grok 4.5");
-    expect(markup).toContain("Sign in with Grok");
-    expect(markup).toContain("hollow-harness.json");
-    expect(markup).toContain("grok_strict");
-    expect(markup).toContain("hollow-grok.sb");
-    expect(markup).toContain("requirements.toml");
-    expect(markup).toContain("hollow-mcp --mode=worker");
-    expect(markup).toContain("ALLOWED WORKER MCP SURFACE (14 TOOLS)");
-    expect(markup).toContain("GROK.md");
-    expect(markup).toContain("SKILL.md");
-    expect(markup).toContain("Plan Mode");
-    expect(markup).toContain("How does the Grok Build integration work?");
-    expect(markup).toContain("Agents &amp; Grok Build");
+  it("describes scripted automation and the local API without model or MCP copy", () => {
+    expect(markup).toContain('id="automation-api"');
+    expect(markup).toContain("No model in the loop.");
+    expect(markup).toContain("Can I script a profile without leaving my Mac?");
+    expect(markup).not.toContain("Grok Build");
+    expect(markup).not.toContain("hollow-mcp");
+    expect(markup).not.toContain("MCP");
   });
 
   it("alternates light and dark section shading bands across the homepage", () => {
@@ -254,18 +236,16 @@ describe("product pages", () => {
     expect(pricing).toContain("Subscribe — US$9.99 / mo");
 
     const integrations = render("/integrations");
-    expect(integrations).toContain("76 MCP tools");
-    expect(integrations).toContain("Grok Build (Grok 4.6 / 4.5)");
-    expect(integrations).toContain("14-tool worker MCP");
+    expect(integrations).toContain("Local HTTP API, control panel, and CLI");
+    expect(integrations).not.toContain("MCP");
+    expect(integrations).not.toContain("Grok");
 
     expect(render("/self-host")).toContain("hollow-node pair");
 
     const automation = render("/automation");
-    expect(automation).toContain("A four-tier harness");
-    expect(automation).toContain('id="grok-build"');
-    expect(automation).toContain("Native Grok Build integration (Tier 1 ACP)");
-    expect(automation).toContain("hollow-grok.sb");
-    expect(automation).toContain("GROK.md");
-    expect(automation).toContain("SKILL.md");
+    expect(automation).toContain("Automation you can read back as steps.");
+    expect(automation).toContain('id="sessions"');
+    expect(automation).not.toContain("Grok");
+    expect(automation).not.toContain("MCP");
   });
 });

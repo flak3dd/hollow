@@ -122,10 +122,10 @@ export default function Terms() {
             <p>
               Hollow is a Mac app for running separate browser profiles (Windows
               is coming later). Each profile can have its own user-agent,
-              hardware, WebGL, language, location, cookies, proxy, local API,
-              MCP tools, and AI assistant settings. Your browser profiles,
-              cookies, and encrypted proxy passwords stay on your own computer
-              unless you export them or connect them to a third-party service.
+              hardware, WebGL, language, location, cookies, proxy, and local API
+              settings. Your browser profiles, cookies, and encrypted proxy
+              passwords stay on your own computer unless you export them or
+              connect them to a third-party service.
             </p>
           </section>
 
@@ -275,19 +275,17 @@ export default function Terms() {
               <span className="legal-num" aria-hidden="true">
                 07
               </span>{" "}
-              Third-Party Proxies, AI Providers &amp; Engines
+              Third-Party Proxies &amp; Engines
             </h2>
             <p>
               Hollow allows you to connect your own HTTP/SOCKS5 proxies,
-              Chromium browser engines, Chrome extensions, MCP clients, and
-              local or cloud AI model providers (such as xAI / Grok Build,
-              Ollama, LM Studio, OpenAI, OpenRouter, Claude, Codex, OpenCode, or
-              Browser Use Cloud). Those third-party services are governed
-              exclusively by their own terms and privacy policies. Hollow does
-              not operate, resell, or warrant any third-party proxy network, AI
-              provider, or target website, and is not responsible for fees,
-              outages, rate limits, or data handling by third parties you
-              configure.
+              Chromium browser engines, and Chrome extensions. Hollow does not
+              send page text or prompts to a model provider. Those third-party
+              services are governed exclusively by their own terms and privacy
+              policies. Hollow does not operate, resell, or warrant any
+              third-party proxy network or target website, and is not
+              responsible for fees, outages, rate limits, or data handling by
+              third parties you configure.
             </p>
           </section>
 
@@ -430,10 +428,7 @@ export default function Terms() {
                   hollow<span className="brand-dot">.</span>
                 </span>
               </Link>
-              <p>
-                Separate browser profiles and AI tools for macOS. Windows coming
-                later.
-              </p>
+              <p>Separate browser profiles for macOS. Windows coming later.</p>
             </div>
             <div className="footer-links">
               <Link href="/">Home</Link>

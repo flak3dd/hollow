@@ -1927,11 +1927,9 @@ try {{
             let page = attach_first_page(port, STARTUP_GRACE)
                 .await
                 .expect("attach first page");
-            let watch = hollow_gateway::supervise_with_copilot_and_mode(
+            let watch = hollow_gateway::supervise_with_mode(
                 port,
                 &overrides,
-                None,
-                None,
                 hollow_gateway::OverrideMode::Injected,
             )
             .await

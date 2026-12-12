@@ -13,13 +13,12 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
-use crate::agent::{AgentRunner, ResumeTaskRequest, TaskId, TaskSpec, TaskView};
 use crate::autofill::{AutofillCoordinator, PendingFillApprovalView};
 use crate::batches::{BatchSpec, BatchView};
 use crate::launch::Launcher;
 use crate::node::NodeInfoView;
 use crate::playbooks::{PlaybookView, RunPlaybookRequest};
-use crate::schedule::{ScheduleCoordinator, ScheduleView};
+use crate::runtime::Runtime;
 use crate::service::{ApiError, ProfileSpec, ProxyView, Service};
 
 const MAX_LEDGER_ENTRIES: usize = 512;
@@ -36,9 +35,7 @@ pub struct WorkspaceSnapshotView {
     pub running: HashMap<ProfileId, u16>,
     pub proxies: Vec<ProxyView>,
     pub identities: Vec<GeoIdentity>,
-    pub tasks: Vec<TaskView>,
     pub playbooks: Vec<PlaybookView>,
-    pub schedules: Vec<ScheduleView>,
     pub batches: Vec<BatchView>,
     pub triggers: Vec<serde_json::Value>,
     pub orchestrations: Vec<serde_json::Value>,
@@ -59,6 +56,7 @@ pub struct QueuedActionEnvelope {
 
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
+#[allow(clippy::large_enum_variant)]
 pub enum QueuedActionPayload {
     CreateProfile {
         spec: ProfileSpec,
@@ -69,7 +67,8 @@ pub enum QueuedActionPayload {
     },
     StartTask {
         profile_id: ProfileId,
-        spec: TaskSpec,
+        #[serde(default)]
+        spec: serde_json::Value,
     },
     RunPlaybook {
         playbook_id: String,
@@ -81,7 +80,7 @@ pub enum QueuedActionPayload {
         spec: BatchSpec,
     },
     TaskControl {
-        task_id: TaskId,
+        task_id: String,
         /// One of `approve`, `cancel`, `pause`, `resume`, `nudge`, `auto_approve`, `skip`, `max_steps`.
         operation: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -157,8 +156,7 @@ impl CompanionSyncCoordinator {
         node: NodeInfoView,
         service: &Service,
         launcher: &Launcher,
-        agents: &AgentRunner,
-        schedules: &ScheduleCoordinator,
+        runtime: &Runtime,
         autofill: &AutofillCoordinator,
         scoped: Option<&ScopedTokenRecord>,
     ) -> Result<WorkspaceSnapshotView, ApiError> {
@@ -195,29 +193,15 @@ impl CompanionSyncCoordinator {
             service.list_identities().await.unwrap_or_default()
         };
 
-        let tasks: Vec<TaskView> = agents
-            .list()
-            .await
-            .into_iter()
-            .filter(|t| allows_profile(&t.profile_id))
-            .collect();
-
         let playbooks = if restricted {
             Vec::new()
         } else {
             service.list_playbooks().await.unwrap_or_default()
         };
-        let schedule_views = schedules
-            .list(false)
-            .await
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|s| allows_profile(&s.profile_id))
-            .collect();
         let batches = if restricted {
             Vec::new()
         } else {
-            agents.batches().list().await.unwrap_or_default()
+            runtime.batches().list().await.unwrap_or_default()
         };
         let triggers: Vec<serde_json::Value> = Vec::new();
         let orchestrations: Vec<serde_json::Value> = Vec::new();
@@ -237,9 +221,7 @@ impl CompanionSyncCoordinator {
             "running": &running,
             "proxies": &proxies,
             "identities": &identities,
-            "tasks": &tasks,
             "playbooks": &playbooks,
-            "schedules": &schedule_views,
             "batches": &batches,
             "triggers": &triggers,
             "orchestrations": &orchestrations,
@@ -259,9 +241,7 @@ impl CompanionSyncCoordinator {
             running,
             proxies,
             identities,
-            tasks,
             playbooks,
-            schedules: schedule_views,
             batches,
             triggers,
             orchestrations,
@@ -279,7 +259,7 @@ impl CompanionSyncCoordinator {
         actions: Vec<QueuedActionEnvelope>,
         service: &Arc<Service>,
         launcher: &Arc<Launcher>,
-        agents: &Arc<AgentRunner>,
+        agents: &Arc<Runtime>,
         scoped: Option<&ScopedTokenRecord>,
     ) -> DrainQueueResponse {
         let mut outcomes = Vec::with_capacity(actions.len());
@@ -312,7 +292,7 @@ impl CompanionSyncCoordinator {
 
             // 2. Enforce scoped token capabilities & profile ACLs when applicable.
             if let Some(rec) = scoped {
-                if let Err(reason) = authorize_queued_payload(rec, &action.payload, agents).await {
+                if let Err(reason) = authorize_queued_payload(rec, &action.payload).await {
                     failed_count += 1;
                     outcomes.push(ActionDrainOutcome {
                         action_id: trimmed_id,
@@ -393,7 +373,6 @@ impl CompanionSyncCoordinator {
 async fn authorize_queued_payload(
     rec: &ScopedTokenRecord,
     payload: &QueuedActionPayload,
-    agents: &AgentRunner,
 ) -> Result<(), String> {
     let caps = &rec.capabilities;
     let restricted = !rec.allowed_profiles.is_empty();
@@ -417,11 +396,8 @@ async fn authorize_queued_payload(
             }
             check_profile(profile_id)?;
         }
-        QueuedActionPayload::StartTask { profile_id, .. } => {
-            if !caps.run_tasks {
-                return Err("token lacks `run_tasks` scope".into());
-            }
-            check_profile(profile_id)?;
+        QueuedActionPayload::StartTask { .. } | QueuedActionPayload::TaskControl { .. } => {
+            return Err("natural-language tasks have been removed".into());
         }
         QueuedActionPayload::RunPlaybook { profile_id, .. } => {
             if !caps.run_playbooks {
@@ -434,15 +410,6 @@ async fn authorize_queued_payload(
                 return Err("token lacks `run_batches` scope".into());
             }
         }
-        QueuedActionPayload::TaskControl { task_id, .. } => {
-            if !caps.run_tasks {
-                return Err("token lacks `run_tasks` scope".into());
-            }
-            if restricted {
-                let task = agents.get(task_id).await.map_err(|e| e.to_string())?;
-                check_profile(&task.profile_id)?;
-            }
-        }
         QueuedActionPayload::AutoFixCoherence { profile_id } => {
             if !caps.manage_profiles && !caps.fingerprint {
                 return Err("token lacks `fingerprint` or `manage_profiles` scope".into());
@@ -451,8 +418,8 @@ async fn authorize_queued_payload(
         }
         QueuedActionPayload::LaunchProfile { profile_id, .. }
         | QueuedActionPayload::StopProfile { profile_id } => {
-            if !caps.session_act && !caps.run_tasks && !caps.run_playbooks {
-                return Err("token lacks `session_act` or `run_tasks` scope".into());
+            if !caps.session_act && !caps.run_playbooks {
+                return Err("token lacks `session_act` or `run_playbooks` scope".into());
             }
             check_profile(profile_id)?;
         }
@@ -464,7 +431,7 @@ async fn execute_single_payload(
     payload: QueuedActionPayload,
     service: &Arc<Service>,
     launcher: &Arc<Launcher>,
-    agents: &Arc<AgentRunner>,
+    agents: &Arc<Runtime>,
 ) -> Result<serde_json::Value, String> {
     match payload {
         QueuedActionPayload::CreateProfile { spec } => {
@@ -512,12 +479,8 @@ async fn execute_single_payload(
             }
             serde_json::to_value(updated).map_err(|e| e.to_string())
         }
-        QueuedActionPayload::StartTask { profile_id, spec } => {
-            let view = agents
-                .start(profile_id, spec)
-                .await
-                .map_err(|e| e.to_string())?;
-            serde_json::to_value(view).map_err(|e| e.to_string())
+        QueuedActionPayload::StartTask { .. } | QueuedActionPayload::TaskControl { .. } => {
+            Err("natural-language tasks have been removed".into())
         }
         QueuedActionPayload::RunPlaybook {
             playbook_id,
@@ -527,7 +490,6 @@ async fn execute_single_payload(
             let res = crate::playbooks::execute_playbook(
                 service,
                 launcher,
-                agents.harness(),
                 profile_id,
                 &playbook_id,
                 request,
@@ -539,57 +501,9 @@ async fn execute_single_payload(
         QueuedActionPayload::CreateBatch { spec } => {
             let view = agents
                 .batches()
-                .start(agents.harness().clone(), spec)
+                .start(spec)
                 .await
                 .map_err(|e| e.sentence())?;
-            serde_json::to_value(view).map_err(|e| e.to_string())
-        }
-        QueuedActionPayload::TaskControl {
-            task_id,
-            operation,
-            note,
-            enabled,
-            max_steps,
-        } => {
-            let op = operation.trim().to_ascii_lowercase();
-            let view = match op.as_str() {
-                "approve" => agents.approve(&task_id).await.map_err(|e| e.to_string())?,
-                "cancel" => agents.cancel(&task_id).await.map_err(|e| e.to_string())?,
-                "pause" => agents.pause(&task_id).await.map_err(|e| e.to_string())?,
-                "resume" => agents
-                    .resume(
-                        &task_id,
-                        ResumeTaskRequest {
-                            operator_note: note,
-                            ..Default::default()
-                        },
-                    )
-                    .await
-                    .map_err(|e| e.to_string())?,
-                "nudge" | "message" => {
-                    let msg = note.unwrap_or_default();
-                    if msg.trim().is_empty() {
-                        return Err("nudge operation requires non-empty `note`".into());
-                    }
-                    agents
-                        .message_task(&task_id, &msg)
-                        .await
-                        .map_err(|e| e.to_string())?
-                }
-                "auto_approve" => agents
-                    .set_auto_approve(&task_id, enabled.unwrap_or(true))
-                    .await
-                    .map_err(|e| e.to_string())?,
-                "skip" => agents
-                    .skip_approval(&task_id)
-                    .await
-                    .map_err(|e| e.to_string())?,
-                "max_steps" => agents
-                    .set_max_steps(&task_id, max_steps.unwrap_or(24))
-                    .await
-                    .map_err(|e| e.to_string())?,
-                other => return Err(format!("unsupported task control operation `{other}`")),
-            };
             serde_json::to_value(view).map_err(|e| e.to_string())
         }
         QueuedActionPayload::AutoFixCoherence { profile_id } => {

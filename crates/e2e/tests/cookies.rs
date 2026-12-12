@@ -23,7 +23,7 @@
 use hollow_api::appearance::Appearance;
 use hollow_api::auth::token_path;
 use hollow_api::launch::Launcher;
-use hollow_api::{serve, AgentRunner, Service};
+use hollow_api::{serve, Runtime, Service};
 use hollow_store::{MasterKey, SecretBox};
 use serde_json::Value;
 use std::net::SocketAddr;
@@ -82,11 +82,7 @@ impl Fixture {
         let appearance = Arc::new(Appearance::load(dir.path()));
         let service = Arc::new(Service::new(conn, secrets, appearance));
         let launcher = Arc::new(Launcher::new(dir.path()));
-        let agents = Arc::new(AgentRunner::new(
-            launcher.clone(),
-            service.clone(),
-            dir.path(),
-        ));
+        let agents = Arc::new(Runtime::new(launcher.clone(), service.clone(), dir.path()));
         let handle = serve(service.clone(), dir.path(), 0, launcher, agents)
             .await
             .expect("serve");

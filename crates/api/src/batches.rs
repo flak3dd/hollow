@@ -16,8 +16,6 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, Mutex, Semaphore};
 use uuid::Uuid;
 
-use crate::agent::{TaskSpec, TaskState};
-use crate::harness::HarnessCoordinator;
 use crate::launch::Launcher;
 use crate::playbooks::{execute_playbook, RunPlaybookRequest};
 use crate::proofs::ClosureTier;
@@ -35,9 +33,6 @@ pub enum BatchWorkload {
         playbook_id: String,
         #[serde(default)]
         params: HashMap<String, String>,
-    },
-    Task {
-        spec: TaskSpec,
     },
 }
 
@@ -149,11 +144,7 @@ impl BatchCoordinator {
         }
     }
 
-    pub async fn start(
-        self: &Arc<Self>,
-        harness: Arc<HarnessCoordinator>,
-        spec: BatchSpec,
-    ) -> Result<BatchView, ApiError> {
+    pub async fn start(self: &Arc<Self>, spec: BatchSpec) -> Result<BatchView, ApiError> {
         let name = spec.name.trim().to_string();
         if name.is_empty() || name.len() > 128 {
             return Err(ApiError::BadRequest(
@@ -254,12 +245,8 @@ impl BatchCoordinator {
             }
         }
 
-        if let BatchWorkload::Playbook {
-            ref playbook_id, ..
-        } = spec.workload
-        {
-            let _ = self.service.get_playbook(playbook_id).await?;
-        }
+        let BatchWorkload::Playbook { playbook_id, .. } = &spec.workload;
+        let _ = self.service.get_playbook(playbook_id).await?;
 
         let concurrency = spec
             .concurrency
@@ -296,15 +283,7 @@ impl BatchCoordinator {
         let spawn_id = batch_id.clone();
         tokio::spawn(async move {
             coord
-                .run_batch_loop(
-                    spawn_id,
-                    spec,
-                    partitions,
-                    concurrency,
-                    harness,
-                    cancelled,
-                    tx,
-                )
+                .run_batch_loop(spawn_id, spec, partitions, concurrency, cancelled, tx)
                 .await;
         });
 
@@ -422,7 +401,6 @@ impl BatchCoordinator {
         spec: BatchSpec,
         initial_partitions: Vec<BatchPartitionView>,
         concurrency: usize,
-        harness: Arc<HarnessCoordinator>,
         cancelled: Arc<AtomicBool>,
         events: broadcast::Sender<BatchEvent>,
     ) {
@@ -460,7 +438,7 @@ impl BatchCoordinator {
         };
         let mut join_handles = Vec::new();
 
-        for (idx, pid, part_idem, shard_opt) in partition_plan {
+        for (idx, pid, _part_idem, shard_opt) in partition_plan {
             if cancelled.load(Ordering::SeqCst) {
                 break;
             }
@@ -492,7 +470,6 @@ impl BatchCoordinator {
             let parts_ref = shared_parts.clone();
             let cancel_ref = cancelled.clone();
             let ev_ref = events.clone();
-            let harness_ref = harness.clone();
 
             join_handles.push(tokio::spawn(async move {
                 let _permit = permit;
@@ -532,7 +509,6 @@ impl BatchCoordinator {
                         let res = execute_playbook(
                             &coord.service,
                             &coord.launcher,
-                            &harness_ref,
                             pid,
                             &playbook_id,
                             RunPlaybookRequest {
@@ -589,76 +565,6 @@ impl BatchCoordinator {
                                     state: "failed".into(),
                                     detail: Some(msg),
                                 });
-                            }
-                        }
-                    }
-                    BatchWorkload::Task { mut spec } => {
-                        if let Some(ref shard_map) = shard_opt {
-                            spec.task = apply_shard_placeholders(&spec.task, shard_map);
-                            spec.url = spec.url.map(|u| apply_shard_placeholders(&u, shard_map));
-                        }
-                        spec.idempotency_key = Some(part_idem);
-                        spec.closure_tier = tier;
-                        match harness_ref.start(pid, spec).await {
-                            Ok(mut view) => {
-                                coord
-                                    .update_partition(&b_id, idx, &parts_ref, |p| {
-                                        p.task_id = Some(view.id.to_string());
-                                    })
-                                    .await;
-                                let deadline = std::time::Instant::now() + Duration::from_secs(600);
-                                while view.state.is_live() && std::time::Instant::now() < deadline {
-                                    if cancel_ref.load(Ordering::SeqCst) {
-                                        let _ = harness_ref.cancel(&view.id).await;
-                                        break;
-                                    }
-                                    tokio::time::sleep(Duration::from_millis(300)).await;
-                                    if let Ok(next) = harness_ref.get(&view.id).await {
-                                        if next.state == TaskState::AwaitingHuman {
-                                            coord
-                                                .update_partition(&b_id, idx, &parts_ref, |p| {
-                                                    p.state = PartitionState::AwaitingHuman;
-                                                })
-                                                .await;
-                                        }
-                                        view = next;
-                                    } else {
-                                        break;
-                                    }
-                                }
-                                if stop_after && view.state != TaskState::Detached {
-                                    let _ = coord.launcher.stop(&pid).await;
-                                }
-                                let final_pstate = match view.state {
-                                    TaskState::Done => PartitionState::Done,
-                                    TaskState::Cancelled => PartitionState::Cancelled,
-                                    _ => PartitionState::Failed,
-                                };
-                                coord
-                                    .update_partition(&b_id, idx, &parts_ref, |p| {
-                                        p.state = final_pstate.clone();
-                                        p.output = view
-                                            .structured_result
-                                            .or_else(|| view.result.map(serde_json::Value::String));
-                                        p.error = view.error.clone();
-                                    })
-                                    .await;
-                                let _ = ev_ref.send(BatchEvent {
-                                    batch_id: b_id.clone(),
-                                    kind: "partition_finished".into(),
-                                    profile_id: Some(pid),
-                                    state: format!("{:?}", view.state).to_ascii_lowercase(),
-                                    detail: view.error,
-                                });
-                            }
-                            Err(e) => {
-                                let msg = e.to_string();
-                                coord
-                                    .update_partition(&b_id, idx, &parts_ref, |p| {
-                                        p.state = PartitionState::Failed;
-                                        p.error = Some(msg.clone());
-                                    })
-                                    .await;
                             }
                         }
                     }
@@ -775,14 +681,6 @@ impl BatchCoordinator {
             updated_at: row.updated_at,
         }
     }
-}
-
-fn apply_shard_placeholders(template: &str, shard: &HashMap<String, String>) -> String {
-    let mut out = template.to_string();
-    for (k, v) in shard {
-        out = out.replace(&format!("{{{{shard.{k}}}}}"), v);
-    }
-    out
 }
 
 fn csv_cell(raw: &str) -> String {

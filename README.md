@@ -1,14 +1,14 @@
 # Hollow
 
-Profile-isolated browser automation with per-profile proxying, a local API, and
-an environment consistency validator.
+Profile-isolated browsers with per-profile proxying, a local API, scripted
+sessions and playbooks, and an environment consistency validator.
 
 Status: **Phases 0–8 complete as documented.** Profiles, persistence,
 archives, process supervision, CDP automation, per-profile proxying,
 encryption at rest (macOS keychain preferred when unlocked), validator CLI,
-threat ADR, cookie jar HTTP/MCP/Swift/e2e, identity and archives API+UI,
-agentic automation with multi-agent team runs, and seven front ends over one
-service layer: loopback HTTP API, MCP stdio,
+threat ADR, cookie jar HTTP/Swift/e2e, identity and archives API+UI,
+scripted sessions and playbooks, and these front ends over one
+service layer: loopback HTTP API,
 HTML control panel, **HollowApp** (`apps/HollowApp`), **HollowWindows**
 (`apps/HollowWindows`), **HollowiOS** (`apps/HollowiOS`), and the thin
 `hollow` HTTP CLI — plus `hollow-node`, a headless always-on node with a
@@ -38,11 +38,10 @@ crates/
   supervisor/   process spawn, port allocation, locks, pid liveness
   cdp/          Chrome DevTools Protocol client and automation verbs
   proxy/        local SOCKS5 endpoint, upstream clients, geo resolution
-  api/          the shared service layer, the HTTP listener, the panel, the MCP
-                server; binaries: hollow-api, hollow-mcp, hollow, hollow-node
+  api/          the shared service layer, the HTTP listener, and the panel;
+                binaries: hollow-api, hollow, hollow-node
   gateway/      live session orchestration (CDP + proxy + supervisor ordering)
   validator/    environment consistency checks + hollow-validator CLI
-  spark/        Browser Use Cloud config contract (see docs/adr/2026-09-30-hollow-spark.md)
   e2e/          tests that drive a real Chrome
 apps/
   HollowApp/     native macOS shell (SwiftUI) over the same HTTP API
@@ -58,7 +57,7 @@ tools/
 ### HollowApp
 
 `apps/HollowApp` is the first-class native macOS UI. It talks to the same
-loopback HTTP API as the control panel and MCP tools. Build and run it with
+loopback HTTP API as the control panel. Build and run it with
 Swift Package Manager from that directory (`swift build`, `swift test`), or
 assemble a double-clickable app:
 

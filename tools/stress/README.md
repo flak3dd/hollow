@@ -13,7 +13,7 @@ would pick the same steps.
 ```sh
 # 1. Build the release binaries (any target dir; the harness reads CARGO_TARGET_DIR)
 export CARGO_TARGET_DIR=/tmp/hollow-stress-target
-cargo build --release -p hollow-api --bin hollow-api --bin hollow-mcp
+cargo build --release -p hollow-api --bin hollow-api
 
 # 2. Nightly tier (phases 1-4) with a baseline diff
 tools/stress/run-nightly.sh            # or SKIP_BUILD=1 to reuse the build
@@ -33,7 +33,7 @@ or `expected_fail` and is now `fail`) or on any canary leak.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `CARGO_TARGET_DIR` / `HOLLOW_STRESS_BIN_DIR` | `<repo>/target` | where `release/hollow-api` and `release/hollow-mcp` are |
+| `CARGO_TARGET_DIR` / `HOLLOW_STRESS_BIN_DIR` | `<repo>/target` | where `release/hollow-api` is |
 | `HOLLOW_STRESS_DATA_ROOT` | `/tmp/hollow-stress-runs` | parent of the per-run scratch data dir; must be under a temp dir |
 | `HOLLOW_STRESS_RESULTS` | `tools/stress/results` | results root |
 | `HOLLOW_STRESS_PORT_BASE` | `18987` | api, stub, fixtures and proxy use base..base+3 |

@@ -101,7 +101,7 @@ async fn companion_host_blocks_panel_and_root_token_but_allows_scoped_token() {
     let appearance = Arc::new(crate::appearance::Appearance::load(&dir));
     let service = Arc::new(Service::new(conn, secrets, appearance));
     let launcher = Arc::new(Launcher::new(&dir));
-    let agents = Arc::new(crate::agent::AgentRunner::new(
+    let agents = Arc::new(crate::runtime::Runtime::new(
         launcher.clone(),
         service.clone(),
         &dir,
@@ -853,7 +853,7 @@ impl MailboxTestHarness {
         let appearance = Arc::new(crate::appearance::Appearance::load(dir.path()));
         let service = Arc::new(Service::new(conn, secrets, appearance));
         let launcher = Arc::new(Launcher::new(dir.path()));
-        let agents = Arc::new(AgentRunner::new(
+        let agents = Arc::new(crate::runtime::Runtime::new(
             launcher.clone(),
             service.clone(),
             dir.path(),

@@ -6,7 +6,6 @@ import {
   MAC_COMPARE_COLUMNS,
   MAC_COMPARE_ROWS,
   MAC_FAQS,
-  MAC_MCP_SNIPPET,
   MAC_SOURCE_GROUPS,
 } from "@shared/macCopy";
 import { usePageMeta } from "@/usePageMeta";
@@ -60,13 +59,12 @@ export default function Mac() {
             Hollow is an anti-detect browser made for Macs with Apple silicon.
             You get unlimited separate profiles—each with its own device
             settings, proxy, and cookies—plus an optional Hollow Engine browser
-            build, native Grok Build (<code>Grok 4.6 / 4.5</code> over ACP with
-            a Seatbelt-isolated <code>grok_workspace</code> and{" "}
-            <code>GROK.md</code> memory) inside a four-tier AI harness, and 76
-            MCP tools. Start a 7-day trial with no card, then US$9.99 a month.
-            If you need a free plan, cloud-synced team profiles, or a Windows or
-            Linux app today, compare GoLogin, Octo Browser, Dolphin Anty, and
-            Donut in the <a href="#comparison">table below</a>.
+            build, saved playbooks, and a local API at{" "}
+            <code>127.0.0.1:8787</code>. Start a 7-day trial with no card, then
+            US$9.99 a month. If you need a free plan, cloud-synced team
+            profiles, or a Windows or Linux app today, compare GoLogin, Octo
+            Browser, Dolphin Anty, and Donut in the{" "}
+            <a href="#comparison">table below</a>.
           </p>
           <p className="legal-lead">
             Hollow is the Mac app from <Link href="/">hollowbrowser.com</Link>.
@@ -303,59 +301,23 @@ export default function Mac() {
             </p>
           </section>
 
-          <section id="agents" className="legal-section">
-            <h2>
-              Native Grok Build, four-tier AI harness &amp; 76 MCP tools, on the
-              same profiles
-            </h2>
+          <section id="automation" className="legal-section">
+            <h2>Local API, sessions, and playbooks</h2>
             <p>
-              What makes Hollow practical is simple: an AI task and your own
-              manual browsing share the exact same profile folder, proxy lock,
-              and browser settings on your Mac.
+              The same profile folder, proxy, and browser settings are what you
+              use by hand and what a script on your Mac can drive.
             </p>
             <p>
-              The built-in agent carries out multi-step tasks inside a profile
-              while streaming each step live. It tries a recorded playbook
-              first, then native Tier 1 <strong>Grok Build</strong> (
-              <code>grok agent stdio</code> with <code>Grok 4.6</code> and{" "}
-              <code>Grok 4.5</code> via xAI OAuth sign-in or API key, confined
-              by macOS Seatbelt to that profile&apos;s{" "}
-              <code>grok_workspace/</code> with persistent <code>GROK.md</code>{" "}
-              site notes, read-only <code>SKILL.md</code> playbooks, and a
-              14-tool worker MCP fence), then Claude, Codex, or OpenCode over
-              ACP, then a model you choose: Ollama, vLLM, LM Studio, OpenRouter,
-              or OpenAI. You can review and edit Grok Build&apos;s proposed plan
-              steps before execution, and if a reply does not match the expected
-              result, Hollow asks once to repair it, then stops.
+              The local API at <code>127.0.0.1:8787</code> uses a bearer token
+              that stays in the data directory. Scoped <code>hlw_tok_</code>{" "}
+              tokens are for companions and scripts. You can open a session and
+              control tabs step by step (click, type, press keys, scroll, and
+              screenshot), save those steps as a playbook, and run one playbook
+              across several profiles.
             </p>
             <p>
-              Hollow also includes 76 MCP tools (<code>hollow-mcp</code>) for
-              Claude Desktop, Cursor, Codex, or your own scripts, plus a local
-              REST API at <code>127.0.0.1:8787</code> with per-profile{" "}
-              <code>hlw_tok_</code> tokens and a localhost web panel. You can
-              control tabs step by step (click, type, press keys, choose menus,
-              scroll, upload files, handle pop-ups, and take screenshots),
-              record steps to replay later, and split one job across profiles
-              with a shard value, a completion webhook, and checksummed
-              downloads.
-            </p>
-            <p>Here is the MCP config for Claude Desktop, Cursor, or Codex:</p>
-            <div
-              className="code-panel"
-              role="region"
-              aria-label="hollow-mcp stdio configuration"
-            >
-              <div className="code-panel-bar">
-                <span>mcp_config.json</span>
-                <span>STDIO · LOCAL ONLY</span>
-              </div>
-              <pre>
-                <code>{MAC_MCP_SNIPPET}</code>
-              </pre>
-            </div>
-            <p>
-              All MCP and local API traffic stays on your Mac unless you choose
-              to share it over a tunnel.
+              API traffic stays on your Mac unless you choose to share the
+              companion tunnel.
             </p>
           </section>
 
@@ -392,11 +354,8 @@ export default function Mac() {
                 fields.
               </li>
               <li>
-                People who want AI tools built into the same browser profiles:
-                native Grok Build (<code>Grok 4.6 / 4.5</code>) in a
-                Seatbelt-isolated workspace, a four-tier harness, 76 MCP tools
-                for Claude, Cursor, or Codex, and a local API at{" "}
-                <code>127.0.0.1:8787</code>.
+                People who want to script those profiles from the same Mac, with
+                saved playbooks and a local API at <code>127.0.0.1:8787</code>.
               </li>
               <li>
                 Solo users and small setups on Apple silicon Macs (macOS 14+)
@@ -473,8 +432,8 @@ export default function Mac() {
                 </span>
               </Link>
               <p>
-                Anti-detect browser profiles for Mac, with MCP tools for AI
-                agents.
+                Anti-detect browser profiles for Mac, with a local API and saved
+                playbooks.
               </p>
             </div>
             <div className="footer-links">
@@ -539,7 +498,7 @@ function MacHeader() {
           <a href="#comparison">Compare</a>
           <a href="#download">How to open</a>
           <a href="#fingerprint">Fingerprint</a>
-          <a href="#agents">MCP</a>
+          <a href="#automation">Automation</a>
           <a href="#questions">FAQ</a>
           <Link href="/automation">Automation</Link>
           <Link href="/integrations">Integrations</Link>

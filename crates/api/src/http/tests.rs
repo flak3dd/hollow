@@ -46,7 +46,7 @@ pub(super) async fn boot_full() -> (ServerHandle, String, TempDir, Arc<Launcher>
     let appearance = Arc::new(crate::appearance::Appearance::load(&dir.0));
     let service = Arc::new(Service::new(conn, secrets, appearance));
     let launcher = Arc::new(Launcher::new(&dir.0));
-    let agents = Arc::new(crate::agent::AgentRunner::new(
+    let agents = Arc::new(crate::runtime::Runtime::new(
         launcher.clone(),
         service.clone(),
         &dir.0,
@@ -971,7 +971,7 @@ pub(super) async fn send_inner(
 }
 
 #[tokio::test]
-async fn partial_profile_patch_tags_folder_mcp_tools_ttl_zero_and_recipes_work() {
+async fn partial_profile_patch_tags_folder_and_ttl_zero_work() {
     let (handle, token, dir) = boot().await;
     let addr = handle.local_addr();
     let auth = format!("Bearer {token}");
@@ -979,16 +979,7 @@ async fn partial_profile_patch_tags_folder_mcp_tools_ttl_zero_and_recipes_work()
     // 1. api.port is written on serve().
     assert_eq!(crate::api_port::read_port(dir.path()), Some(addr.port()));
 
-    // 2. GET /mcp/tools and GET /mcp/clients return valid payloads.
-    let tools = get(addr, &[("authorization", &auth)], "/mcp/tools").await;
-    assert_eq!(tools.0, 200, "{}", tools.1);
-    let tools_json: serde_json::Value = serde_json::from_str(&tools.1).unwrap();
-    assert!(tools_json["count"].as_u64().unwrap_or(0) >= 68);
-
-    let clients = get(addr, &[("authorization", &auth)], "/mcp/clients").await;
-    assert_eq!(clients.0, 200, "{}", clients.1);
-
-    // 3. POST /auth/tokens rejects ttl_seconds: 0 with 400.
+    // POST /auth/tokens rejects ttl_seconds: 0 with 400.
     let ttl_zero = send(
         addr,
         "POST",
@@ -1062,12 +1053,6 @@ async fn partial_profile_patch_tags_folder_mcp_tools_ttl_zero_and_recipes_work()
     )
     .await;
     assert_eq!(bad_patch.0, 400, "{}", bad_patch.1);
-
-    // 5. GET /harnesses/status reports the active harness tier.
-    let harnesses = get(addr, &[("authorization", &auth)], "/harnesses/status").await;
-    assert_eq!(harnesses.0, 200, "{}", harnesses.1);
-    let harnesses_json: serde_json::Value = serde_json::from_str(&harnesses.1).unwrap();
-    assert!(harnesses_json["active_tier"].is_string());
 
     handle.shutdown().await;
     assert_eq!(crate::api_port::read_port(dir.path()), None);

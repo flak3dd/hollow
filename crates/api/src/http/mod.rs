@@ -19,20 +19,13 @@
 //! that carries the token. `panicking` in the sense that matters: the exemption
 //! is one route, visible in the router below, not a flag someone can set.
 //!
-//! The MCP server has no equivalent exemption, because it has no equivalent
-//! problem - see `mcp.rs`.
-
 pub mod idempotency;
 
-use crate::agent::{
-    AgentConfigInput, AgentError, AgentRunner, NudgeTaskRequest, ResumeTaskRequest, TaskId,
-    TaskSpec, YieldTaskRequest,
-};
 use crate::auth::Auth;
 use crate::batches::BatchSpec;
 use crate::launch::{LaunchError, Launcher};
 use crate::playbooks::{PlaybookInput, PromoteHealsRequest, RunPlaybookRequest};
-use crate::schedule::{OverlayRunBody, OverlayRunResult, ScheduleSpec};
+use crate::runtime::Runtime;
 use crate::service::{ApiError, IdentityInput, ProfileSpec, ProxyInput, Service};
 use crate::sessions::{
     SessionAction, SessionError, SessionNetworkConfigRequest, SessionObserveRequest,
@@ -62,13 +55,10 @@ struct AppState {
     /// that a launch, which starts a process, is separable from the store
     /// operations that only read and write rows.
     launcher: Arc<Launcher>,
-    /// The agent task runner, shared with the MCP front end so a task started
-    /// from either is visible to both.
-    agents: Arc<AgentRunner>,
+    /// CDP sessions, playbook batches, cloud sync, and autofill.
+    runtime: Arc<Runtime>,
     /// Per-minute sliding rate-limit counters keyed by `ScopedTokenRecord.id`.
     rate_windows: Arc<std::sync::Mutex<HashMap<String, (Instant, u32)>>>,
-    /// The schedule CRUD/firing coordinator, wired once at startup.
-    schedule_coordinator: Arc<crate::schedule::ScheduleCoordinator>,
     /// Optional zero-knowledge client-side encrypted Cloud Vault coordinator.
     cloud_sync: Arc<crate::cloud_sync::CloudSyncCoordinator>,
     /// Blind-handle encrypted autofill coordinator (cards, personal presets, entities, docs).
@@ -87,12 +77,8 @@ pub fn router(
     service: Arc<Service>,
     auth: Arc<Auth>,
     launcher: Arc<Launcher>,
-    agents: Arc<AgentRunner>,
+    runtime: Arc<Runtime>,
 ) -> Router {
-    let schedules = Arc::new(crate::schedule::ScheduleCoordinator::new(
-        service.clone(),
-        agents.harness().clone(),
-    ));
     let local_port = auth
         .allowed_hosts()
         .first()
@@ -110,12 +96,11 @@ pub fn router(
         ),
     ));
     let companion_sync = crate::companion_sync::CompanionSyncCoordinator::new(launcher.data_root());
-    router_with_schedules(
+    router_with_companions(
         service,
         auth,
         launcher,
-        agents,
-        schedules,
+        runtime,
         tunnel,
         node_meta,
         companion_sync,
@@ -123,26 +108,24 @@ pub fn router(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn router_with_schedules(
+fn router_with_companions(
     service: Arc<Service>,
     auth: Arc<Auth>,
     launcher: Arc<Launcher>,
-    agents: Arc<AgentRunner>,
-    schedule_coordinator: Arc<crate::schedule::ScheduleCoordinator>,
+    runtime: Arc<Runtime>,
     tunnel: Arc<crate::tunnel::TunnelCoordinator>,
     node_meta: Arc<std::sync::Mutex<crate::node::NodeMetadata>>,
     companion_sync: Arc<crate::companion_sync::CompanionSyncCoordinator>,
 ) -> Router {
-    let cloud_sync = agents.cloud_sync().clone();
-    let autofill = agents.autofill().clone();
+    let cloud_sync = runtime.cloud_sync().clone();
+    let autofill = runtime.autofill().clone();
     let idempotency = idempotency::IdempotencyStore::new(launcher.data_root());
     let state = AppState {
         rate_windows: Arc::new(std::sync::Mutex::new(HashMap::new())),
         service,
         auth,
         launcher,
-        agents,
-        schedule_coordinator,
+        runtime,
         cloud_sync,
         autofill,
         tunnel,
@@ -270,8 +253,6 @@ fn router_with_schedules(
         .route("/profiles/{id}/route", get(get_profile_route))
         .route("/appearance", get(get_appearance).put(put_appearance))
         .route("/running", get(list_running))
-        .route("/mcp/tools", get(list_mcp_tools))
-        .route("/mcp/clients", get(list_mcp_clients))
         .route("/profiles/{id}/launch", post(launch_profile))
         .route("/profiles/{id}/stop", post(stop_profile))
         .route("/profiles/{id}/open-window", post(open_profile_window))
@@ -280,10 +261,6 @@ fn router_with_schedules(
         .route(
             "/profiles/{id}/trust",
             get(list_profile_trust).delete(reset_profile_trust),
-        )
-        .route(
-            "/profiles/{id}/sidepanel-presence",
-            post(post_sidepanel_presence),
         )
         .route("/profiles/{id}/fingerprint", post(fingerprint_profile))
         .route(
@@ -378,71 +355,11 @@ fn router_with_schedules(
             "/profiles/{id}/playbooks/record",
             post(record_profile_playbook),
         )
-        // Tier 3: Durable autonomous sagas + SSE + Human Gate + Fleet Batches + Mirrored Focus + Memory Cloud
-        .route("/profiles/{id}/agent-mirror", get(get_profile_agent_mirror))
-        .route(
-            "/profiles/{id}/agent-notes",
-            get(get_profile_agent_notes_http).put(put_profile_agent_notes_http),
-        )
-        .route("/profiles/{id}/task", post(start_task))
-        .route("/profiles/{id}/tasks", post(start_task))
-        .route("/tasks", get(list_tasks))
-        .route("/tasks/{id}", get(get_task))
-        .route("/tasks/{id}/cancel", post(cancel_task))
-        .route("/tasks/{id}/yield", post(yield_task))
-        .route("/tasks/{id}/nudge", post(nudge_task))
-        .route("/tasks/{id}/resume", post(resume_task))
-        .route("/tasks/{id}/pause", post(pause_task))
-        .route("/tasks/{id}/takeover", post(takeover_task))
-        .route("/tasks/{id}/handback", post(handback_task))
-        .route("/tasks/{id}/message", post(message_task))
-        .route("/tasks/{id}/pin", post(pin_element_task_http))
-        .route(
-            "/tasks/{id}/compile-playbook",
-            post(compile_task_playbook_http),
-        )
-        .route("/tasks/{id}/extend", post(extend_task))
-        .route("/tasks/{id}/approve", post(approve_task))
-        .route("/tasks/{id}/auto-approve", post(auto_approve_task))
-        .route("/tasks/{id}/max-steps", post(set_task_max_steps))
-        .route("/tasks/{id}/skip", post(skip_task))
-        .route("/tasks/{id}/continue", post(continue_task_run))
-        .route("/tasks/{id}/prompt", get(task_prompt))
-        .route("/tasks/{id}/artifacts/{name}", get(task_artifact))
-        .route(
-            "/tasks/{id}/events",
-            get(stream_task_events).post(stream_task_events),
-        )
-        .route(
-            "/agent/events",
-            get(stream_all_agent_events).post(stream_all_agent_events),
-        )
-        .route("/agent/activity", get(list_activity))
-        .route("/agent/models", get(list_provider_models))
-        .route("/agent/providers/detect", get(detect_providers))
         .route("/batches", get(list_batches).post(start_batch))
         .route("/batches/{id}", get(get_batch))
         .route("/batches/{id}/cancel", post(cancel_batch))
         .route("/batches/{id}/export", get(export_batch_http))
         .route("/batches/{id}/events", get(stream_batch_events))
-        .route("/agent/config", get(get_agent_config).put(put_agent_config))
-        .route("/agent/config/health", get(get_agent_config_health))
-        .route("/harnesses/status", get(get_harness_status_http))
-        .route("/harnesses/install", post(install_harness_http))
-        .route("/harnesses/grok/auth", get(get_grok_auth_http))
-        .route("/harnesses/grok/login", post(start_grok_login_http))
-        .route("/harnesses/grok/logout", post(logout_grok_http))
-        .route("/agent/schedules", get(list_schedules))
-        .route("/agent/schedules", post(upsert_schedule))
-        .route("/agent/schedules/{id}", get(get_schedule))
-        .route(
-            "/agent/schedules/{id}/active",
-            put(set_schedule_active).post(set_schedule_active),
-        )
-        .route("/agent/schedules/{id}/runs", get(list_schedule_runs))
-        .route("/agent/schedules/{id}", delete(delete_schedule))
-        .route("/agent/budget", get(budget_snapshot))
-        .route("/agent/overlay-run", post(overlay_run))
         // `from_fn` cannot extract `State`; `from_fn_with_state` is the variant
         // that can. The layer is the only place a request is admitted, so this
         // is also the only place a future route could bypass it.
@@ -482,7 +399,7 @@ async fn admit(
             )
                 .into_response();
         }
-        if authorize_scoped_request(&rec, req.method(), req.uri().path(), &state.agents).await {
+        if authorize_scoped_request(&rec, req.method(), req.uri().path(), &state.runtime).await {
             let principal = format!("tok:{}", rec.id);
             return state.idempotency.execute(&principal, req, next).await;
         }
@@ -503,8 +420,13 @@ async fn admit(
                         )
                             .into_response();
                     }
-                    if authorize_scoped_request(&rec, req.method(), req.uri().path(), &state.agents)
-                        .await
+                    if authorize_scoped_request(
+                        &rec,
+                        req.method(),
+                        req.uri().path(),
+                        &state.runtime,
+                    )
+                    .await
                     {
                         let principal = format!("tok:{}", rec.id);
                         return state.idempotency.execute(&principal, req, next).await;
@@ -547,7 +469,7 @@ async fn authorize_scoped_request(
     rec: &hollow_store::ScopedTokenRecord,
     method: &Method,
     path: &str,
-    agents: &AgentRunner,
+    runtime: &Runtime,
 ) -> bool {
     let caps = &rec.capabilities;
     let is_read = matches!(*method, Method::GET | Method::HEAD);
@@ -586,7 +508,7 @@ async fn authorize_scoped_request(
     }
     if path.starts_with("/cloud-sync/") {
         if is_read && path.starts_with("/cloud-sync/mailbox/receipts/") {
-            return caps.observe || caps.run_tasks || caps.manage_profiles;
+            return caps.observe || caps.manage_profiles;
         }
         return is_read
             && path == "/cloud-sync/status"
@@ -634,7 +556,7 @@ async fn authorize_scoped_request(
                 (*method == Method::POST)
                     && (segs.as_slice() == ["autofill", "transactions"]
                         || segs.as_slice() == ["cards", "transactions"])
-                    && (caps.session_act || caps.run_tasks || caps.manage_vault)
+                    && (caps.session_act || caps.manage_vault)
             }
         }
         ["autofill", "presets", _, "reset-cooldown"] | ["cards", _, "reset-cooldown"] => {
@@ -644,7 +566,7 @@ async fn authorize_scoped_request(
             *method == Method::POST && caps.session_act && !rec.name.starts_with("ios-companion:")
         }
         ["autofill", "approvals", _, "approve"] | ["autofill", "approvals", _, "reject"] => {
-            *method == Method::POST && caps.run_tasks
+            *method == Method::POST && (caps.manage_vault || caps.session_act)
         }
         ["autofill", ..] => false,
         ["proxies", ..] => {
@@ -682,7 +604,6 @@ async fn authorize_scoped_request(
             }
         }
         ["running"] => !restricted && caps.observe,
-        ["mcp", "tools"] | ["mcp", "clients"] => !restricted && is_read && caps.observe,
         ["profiles"] => {
             if restricted {
                 return false;
@@ -721,25 +642,14 @@ async fn authorize_scoped_request(
                 },
                 ["route"] | ["tabs"] => caps.observe,
                 ["viewport", "frame"] => is_read && caps.observe,
-                ["agent-mirror"] => *method == Method::GET && caps.observe,
-                ["agent-notes"] => {
-                    if is_read {
-                        caps.observe || caps.run_tasks
-                    } else {
-                        caps.manage_profiles || caps.run_tasks
-                    }
-                }
                 ["trust"] => {
                     if is_read {
-                        caps.observe || caps.run_tasks
+                        caps.observe
                     } else {
-                        caps.manage_profiles || caps.run_tasks
+                        caps.manage_profiles
                     }
                 }
-                ["sidepanel-presence"] => caps.observe || caps.run_tasks,
-                ["launch"] | ["stop"] | ["open-window"] => {
-                    caps.session_act || caps.run_tasks || caps.run_playbooks
-                }
+                ["launch"] | ["stop"] | ["open-window"] => caps.session_act || caps.run_playbooks,
                 ["fingerprint"] => caps.fingerprint,
                 ["coherence"] | ["coherence", "history"] | ["coherence", "receipt"] => {
                     caps.fingerprint || caps.observe
@@ -753,7 +663,6 @@ async fn authorize_scoped_request(
                 ["cookies", ..] => caps.manage_cookies,
                 ["export"] | ["handoff"] => caps.manage_profiles,
                 ["sessions"] => caps.observe || caps.session_act,
-                ["task"] | ["tasks"] => caps.run_tasks,
                 ["playbooks", "record"] => caps.run_playbooks,
                 ["playbooks", _, "run"] => caps.run_playbooks,
                 _ => false,
@@ -762,7 +671,7 @@ async fn authorize_scoped_request(
         ["sessions"] => !restricted && caps.observe,
         ["sessions", sid, rest @ ..] => {
             if restricted {
-                let Ok(pid) = agents.sessions().profile_of(sid).await else {
+                let Ok(pid) = runtime.sessions().profile_of(sid).await else {
                     return false;
                 };
                 if !profile_allowed(pid) {
@@ -789,25 +698,6 @@ async fn authorize_scoped_request(
                 !restricted && caps.run_playbooks
             }
         }
-        ["tasks"] => !restricted && is_read && (caps.observe || caps.run_tasks),
-        ["tasks", tid, ..] => {
-            if restricted {
-                let Ok(uid) = uuid::Uuid::parse_str(tid) else {
-                    return false;
-                };
-                let Ok(task) = agents.get(&TaskId::from(uid)).await else {
-                    return false;
-                };
-                if !profile_allowed(task.profile_id) {
-                    return false;
-                }
-            }
-            if is_read {
-                caps.observe || caps.run_tasks
-            } else {
-                caps.run_tasks
-            }
-        }
         ["batches", ..] => {
             if restricted {
                 return false;
@@ -817,55 +707,6 @@ async fn authorize_scoped_request(
             } else {
                 caps.run_batches
             }
-        }
-        ["agent", "config"] | ["agent", "config", "health"] => {
-            !restricted && is_read && caps.observe
-        }
-        ["agent", "recipes"] | ["agent", "recipes", _] => {
-            (is_read && caps.observe) || (!restricted && caps.run_tasks)
-        }
-        ["agent", "activity"] | ["agent", "models"] | ["agent", "providers", "detect"] => {
-            !restricted && is_read && caps.observe
-        }
-        ["agent", "schedules"] => {
-            if is_read {
-                !restricted && (caps.observe || caps.manage_profiles)
-            } else {
-                !restricted && caps.manage_profiles
-            }
-        }
-        ["agent", "schedules", id_str, "active"] => {
-            if !is_valid_schedule_id(id_str) {
-                return false;
-            }
-            !restricted && caps.manage_profiles
-        }
-        ["agent", "schedules", id_str, "runs"] => {
-            if !is_valid_schedule_id(id_str) {
-                return false;
-            }
-            !restricted && is_read && (caps.observe || caps.manage_profiles)
-        }
-        ["agent", "schedules", id_str] => {
-            if !is_valid_schedule_id(id_str) {
-                return false;
-            }
-            if is_read {
-                !restricted && (caps.observe || caps.manage_profiles)
-            } else {
-                !restricted && caps.manage_profiles
-            }
-        }
-        ["agent", "budget"] => !restricted && is_read && caps.observe,
-        ["agent", "events"] => {
-            !restricted && (is_read || *method == Method::POST) && (caps.observe || caps.run_tasks)
-        }
-        ["harnesses", "status"] => !restricted && is_read && caps.observe,
-        ["agent", "overlay-run"] => {
-            if restricted {
-                return false;
-            }
-            caps.run_tasks || caps.run_playbooks || caps.session_act
         }
         ["archives", ..] => !restricted && caps.manage_profiles,
         _ => false,
@@ -953,19 +794,6 @@ async fn put_appearance(State(state): State<AppState>, Json(skin): Json<Skin>) -
 
 async fn healthz() -> Response {
     (StatusCode::OK, "ok").into_response()
-}
-
-async fn list_mcp_tools() -> Response {
-    let tools: Vec<serde_json::Value> = crate::mcp::Toolset::tool_catalog()
-        .into_iter()
-        .map(|(name, description)| serde_json::json!({ "name": name, "description": description }))
-        .collect();
-    Json(serde_json::json!({ "count": tools.len(), "tools": tools })).into_response()
-}
-
-async fn list_mcp_clients(State(s): State<AppState>) -> Response {
-    let clients = crate::mcp_clients::list(s.launcher.data_root(), crate::mcp_clients::now_secs());
-    Json(serde_json::json!({ "clients": clients })).into_response()
 }
 
 /// Every live browser profile and its CDP debug port (`{ "<profile_id>": port }`).
@@ -1236,15 +1064,6 @@ async fn update_profile(
                 s.launcher
                     .refresh_running_profile(&v, upstream.as_ref(), identity.as_ref())
                     .await;
-                s.launcher
-                    .push_copilot_to_profile(
-                        &id,
-                        &serde_json::json!({
-                            "type": "presence",
-                            "presence": v.settings.agent_presence.as_str(),
-                        }),
-                    )
-                    .await;
             }
             Json(v).into_response()
         }
@@ -1484,9 +1303,9 @@ async fn delete_profile(
         Ok(id) => id,
         Err(e) => return e.into_response(),
     };
-    for sess in s.agents.sessions().list().await {
+    for sess in s.runtime.sessions().list().await {
         if sess.profile_id == id {
-            let _ = s.agents.sessions().close(&sess.id, Some(false)).await;
+            let _ = s.runtime.sessions().close(&sess.id, Some(false)).await;
         }
     }
     // Best effort is not enough here: `stop` is a no-op for a profile that is
@@ -1506,7 +1325,6 @@ async fn delete_profile(
             let _ = std::fs::remove_file(root.join("locks").join(format!("{id}.lease")));
             let _ =
                 std::fs::remove_dir_all(root.join("agent-sidepanel-profiles").join(id.to_string()));
-            s.launcher.clear_focus_reticle(&id).await;
             let _ = s.cloud_sync.force_release_lease(&id).await;
             StatusCode::NO_CONTENT.into_response()
         }
@@ -2086,501 +1904,6 @@ fn archive_error_response(e: crate::archives::ArchiveOpError) -> Response {
     (status, Json(serde_json::json!({ "error": message }))).into_response()
 }
 
-// ---- agent tasks ----
-
-/// Starts an agent task on a profile.
-///
-/// The task runs in the background and this returns at once with its initial
-/// state, because a task is minutes long and holding the request open for it
-/// would make every proxy and timeout in between the API's problem. A caller
-/// follows progress on `GET /tasks/{id}`.
-async fn start_task(
-    State(s): State<AppState>,
-    Path(id): Path<String>,
-    Json(spec): Json<TaskSpec>,
-) -> Response {
-    let id = match parse_id(&id) {
-        Ok(id) => id,
-        Err(e) => return e.into_response(),
-    };
-    match s.agents.start(id, spec).await {
-        Ok(view) => (StatusCode::CREATED, Json(view)).into_response(),
-        Err(e) => agent_error_response(&e),
-    }
-}
-
-async fn list_tasks(State(s): State<AppState>) -> Response {
-    Json(s.agents.list().await).into_response()
-}
-
-async fn get_task(State(s): State<AppState>, Path(id): Path<String>) -> Response {
-    match parse_task_id(&id) {
-        Err(e) => e.into_response(),
-        Ok(id) => match s.agents.get(&id).await {
-            Ok(view) => Json(view).into_response(),
-            Err(e) => agent_error_response(&e),
-        },
-    }
-}
-
-/// Cancels a task. Idempotent: cancelling a finished task returns its final
-/// state, because the caller asking is a question, not a race.
-async fn cancel_task(State(s): State<AppState>, Path(id): Path<String>) -> Response {
-    match parse_task_id(&id) {
-        Err(e) => e.into_response(),
-        Ok(id) => match s.agents.cancel(&id).await {
-            Ok(view) => Json(view).into_response(),
-            Err(e) => agent_error_response(&e),
-        },
-    }
-}
-
-/// Lists all schedules. Supports `?active_only=true` to drop inactive ones.
-///
-/// A schedule is a cron-ish (or `repeat_window_secs`) thing that the agent tick
-/// loop fires: when due, it starts a task on the schedule's profile using the
-/// schedule's task string and first position URL. Reading schedules is cheap
-/// and does not touch profile state; writing needs manage_profiles.
-fn is_valid_schedule_id(id: &str) -> bool {
-    !id.is_empty()
-        && id.len() <= 128
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-}
-
-async fn list_schedules(
-    State(s): State<AppState>,
-    Query(q): Query<HashMap<String, String>>,
-) -> Response {
-    let active_only = q.get("active_only").is_some_and(|v| v == "true");
-    match s.schedule_coordinator.list(active_only).await {
-        Ok(view) => Json(view).into_response(),
-        Err(e) => ApiError::from(e).into_response(),
-    }
-}
-
-async fn list_schedule_runs(State(s): State<AppState>, Path(id): Path<String>) -> Response {
-    let runs = s.schedule_coordinator.runs(&id).await;
-    Json(runs).into_response()
-}
-
-/// Gets one schedule by id.
-async fn get_schedule(State(s): State<AppState>, Path(id): Path<String>) -> Response {
-    match s.schedule_coordinator.get(&id).await {
-        Ok(view) => Json(view).into_response(),
-        Err(e) => ApiError::from(e).into_response(),
-    }
-}
-
-/// Upserts a schedule. `PUT` semantics: the same call is used to create and to
-/// replace an existing schedule (identified by name + profile). On replace, the
-/// new spec wins; runs history is preserved per schedule id.
-///
-/// Body is a [`ScheduleSpec`] (JSON). Cron-ish uses five fields plus the named
-/// shorthands `hourly` / `daily`. Without `cronish`, set `repeat_window_secs` to
-/// fire on a fixed cadence inside the launch window.
-async fn upsert_schedule(State(s): State<AppState>, Json(spec): Json<ScheduleSpec>) -> Response {
-    match s.schedule_coordinator.upsert(spec).await {
-        Ok(view) => (StatusCode::OK, Json(view)).into_response(),
-        Err(e) => ApiError::from(e).into_response(),
-    }
-}
-
-/// Sets a schedule active / inactive. Inactive schedules are skipped by the tick
-/// loop but keep their runs history and spec.
-async fn set_schedule_active(
-    State(s): State<AppState>,
-    Path(id): Path<String>,
-    Json(body): Json<HashMap<String, bool>>,
-) -> Response {
-    let active = body.get("active").copied().unwrap_or(false);
-    match s.schedule_coordinator.set_active(&id, active).await {
-        Ok(view) => Json(view).into_response(),
-        Err(e) => ApiError::from(e).into_response(),
-    }
-}
-
-/// Deletes a schedule and its runs. Idempotent: a schedule that does not exist
-/// is a success (nothing to delete).
-async fn delete_schedule(State(s): State<AppState>, Path(id): Path<String>) -> Response {
-    match s.schedule_coordinator.delete(&id).await {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
-        Err(e) => ApiError::from(e).into_response(),
-    }
-}
-
-/// Budget snapshot: how many tasks / sessions / batch partitions are live and how
-/// much action budget the open sessions have left. Read-only, cheap, meant for
-/// dashboards and the scheduled-run gate that refuses to start a task when the
-/// agent is saturated.
-async fn budget_snapshot(State(s): State<AppState>) -> Response {
-    let snap = crate::schedule::budget_snapshot(s.agents.harness()).await;
-    Json(snap).into_response()
-}
-
-#[derive(Debug, serde::Deserialize)]
-struct OverlayRunHttpBody {
-    #[serde(alias = "profile_id")]
-    profile: String,
-    task: String,
-    #[serde(default)]
-    url: Option<String>,
-}
-
-/// Overlay-run passthrough: same body the in-page bar sends through the
-/// `__hollowRun` binding. Starts a task on the profile named in the body and
-/// returns the task id or a refusal message. This is the HTTP mirror of the bar
-/// path, so scripts and remote runners can drive a profile the same way the UI
-/// does.
-async fn overlay_run(State(s): State<AppState>, Json(body): Json<OverlayRunHttpBody>) -> Response {
-    let profile = match parse_id(&body.profile) {
-        Ok(pid) => pid,
-        Err(_) => {
-            return Json(OverlayRunResult {
-                ok: false,
-                message: "Bad profile id.".into(),
-                task_id: None,
-            })
-            .into_response();
-        }
-    };
-    let result = crate::schedule::run_overlay(
-        s.agents.harness(),
-        profile,
-        OverlayRunBody {
-            task: body.task,
-            url: body.url,
-        },
-    )
-    .await;
-    Json(result).into_response()
-}
-
-async fn get_agent_config(State(s): State<AppState>) -> Response {
-    Json(s.agents.config()).into_response()
-}
-
-async fn get_agent_config_health(State(s): State<AppState>) -> Response {
-    Json(s.agents.probe_config_health().await).into_response()
-}
-
-#[derive(Debug, Default, serde::Deserialize)]
-struct InstallHarnessBody {
-    #[serde(default)]
-    version: Option<String>,
-}
-
-#[derive(Debug, Default, serde::Deserialize)]
-struct GrokLoginBody {
-    /// `"oauth"` (default PKCE browser sign-in) or `"device_code"`.
-    #[serde(default)]
-    mode: Option<String>,
-}
-
-async fn get_harness_status_http(State(s): State<AppState>) -> Response {
-    Json(s.agents.status().await).into_response()
-}
-
-async fn get_grok_auth_http(State(s): State<AppState>) -> Response {
-    Json(s.agents.grok_auth_status().await).into_response()
-}
-
-async fn start_grok_login_http(
-    State(s): State<AppState>,
-    body: Option<Json<GrokLoginBody>>,
-) -> Response {
-    let mode = body.and_then(|Json(b)| b.mode);
-    match s.agents.start_grok_login(mode.as_deref()).await {
-        Ok(view) => Json(view).into_response(),
-        Err(msg) => (
-            StatusCode::BAD_GATEWAY,
-            Json(serde_json::json!({ "error": msg, "code": "grok_login_failed" })),
-        )
-            .into_response(),
-    }
-}
-
-async fn logout_grok_http(State(s): State<AppState>) -> Response {
-    match s.agents.logout_grok().await {
-        Ok(view) => Json(view).into_response(),
-        Err(msg) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": msg, "code": "grok_logout_failed" })),
-        )
-            .into_response(),
-    }
-}
-
-async fn install_harness_http(
-    State(s): State<AppState>,
-    body: Option<Json<InstallHarnessBody>>,
-) -> Response {
-    let requested_version = body.and_then(|Json(b)| b.version);
-    match s
-        .agents
-        .install_grok_build(requested_version.as_deref())
-        .await
-    {
-        Ok(view) => Json(view).into_response(),
-        Err(msg) => (
-            StatusCode::BAD_GATEWAY,
-            Json(serde_json::json!({ "error": msg, "code": "harness_install_failed" })),
-        )
-            .into_response(),
-    }
-}
-
-/// Replaces parts of the agent's model configuration.
-///
-/// A merge, not a replacement, and the one field that cannot be read back -
-/// the API key - is the one that is kept when omitted, so changing the model
-/// does not silently drop the key the caller can never see again.
-async fn put_agent_config(
-    State(s): State<AppState>,
-    Json(input): Json<AgentConfigInput>,
-) -> Response {
-    match s.agents.set_config(input).await {
-        Ok(view) => Json(view).into_response(),
-        Err(e) => agent_error_response(&e),
-    }
-}
-
-/// Maps an agent failure onto a status code, for the same reason as
-/// [`launch_error_response`]: 409 means "a task is already running on that
-/// profile", which the caller resolves itself, and everything else sends it
-/// somewhere different.
-fn agent_error_response(e: &AgentError) -> Response {
-    let status = match e {
-        AgentError::BadRequest(_) => StatusCode::BAD_REQUEST,
-        AgentError::NoSuchProfile | AgentError::NoSuchTask => StatusCode::NOT_FOUND,
-        AgentError::TaskAlreadyRunning(_)
-        | AgentError::NotAwaitingHuman(_)
-        | AgentError::NotPaused(_)
-        | AgentError::ModelNotConfigured => StatusCode::CONFLICT,
-        AgentError::Busy(_) => StatusCode::TOO_MANY_REQUESTS,
-        AgentError::ConfigStore(_) => StatusCode::INTERNAL_SERVER_ERROR,
-    };
-    (
-        status,
-        Json(serde_json::json!({ "error": e.to_string(), "code": e.code() })),
-    )
-        .into_response()
-}
-
-async fn pause_task(State(s): State<AppState>, Path(id): Path<String>) -> Response {
-    match parse_task_id(&id) {
-        Err(e) => e.into_response(),
-        Ok(id) => match s.agents.pause(&id).await {
-            Ok(view) => Json(view).into_response(),
-            Err(e) => agent_error_response(&e),
-        },
-    }
-}
-
-async fn takeover_task(State(s): State<AppState>, Path(id): Path<String>) -> Response {
-    match parse_task_id(&id) {
-        Err(e) => e.into_response(),
-        Ok(id) => match s.agents.takeover(&id).await {
-            Ok(view) => Json(view).into_response(),
-            Err(e) => agent_error_response(&e),
-        },
-    }
-}
-
-async fn handback_task(
-    State(s): State<AppState>,
-    Path(id): Path<String>,
-    body: Option<Json<ResumeTaskRequest>>,
-) -> Response {
-    let tid = match parse_task_id(&id) {
-        Ok(v) => v,
-        Err(e) => return e.into_response(),
-    };
-    let req = body.map(|Json(v)| v).unwrap_or_default();
-    match s.agents.handback(&tid, req).await {
-        Ok(view) => Json(view).into_response(),
-        Err(e) => agent_error_response(&e),
-    }
-}
-
-#[derive(Debug, serde::Deserialize)]
-struct MessageBody {
-    text: String,
-}
-
-async fn message_task(
-    State(s): State<AppState>,
-    Path(id): Path<String>,
-    Json(body): Json<MessageBody>,
-) -> Response {
-    match parse_task_id(&id) {
-        Err(e) => e.into_response(),
-        Ok(id) => match s.agents.message_task(&id, &body.text).await {
-            Ok(view) => Json(view).into_response(),
-            Err(e) => agent_error_response(&e),
-        },
-    }
-}
-
-#[derive(Debug, serde::Deserialize)]
-struct ExtendBody {
-    extra_secs: Option<u64>,
-}
-
-async fn extend_task(
-    State(s): State<AppState>,
-    Path(id): Path<String>,
-    body: Option<Json<ExtendBody>>,
-) -> Response {
-    let tid = match parse_task_id(&id) {
-        Ok(v) => v,
-        Err(e) => return e.into_response(),
-    };
-    let extra = body.and_then(|Json(b)| b.extra_secs).unwrap_or(900);
-    match s.agents.extend_lease(&tid, extra).await {
-        Ok(view) => Json(view).into_response(),
-        Err(e) => agent_error_response(&e),
-    }
-}
-
-#[derive(Debug, serde::Deserialize)]
-struct AutoApproveBody {
-    enabled: Option<bool>,
-}
-
-async fn approve_task(State(s): State<AppState>, Path(id): Path<String>) -> Response {
-    match parse_task_id(&id) {
-        Err(e) => e.into_response(),
-        Ok(id) => match s.agents.approve(&id).await {
-            Ok(view) => Json(view).into_response(),
-            Err(e) => agent_error_response(&e),
-        },
-    }
-}
-
-async fn auto_approve_task(
-    State(s): State<AppState>,
-    Path(id): Path<String>,
-    body: Option<Json<AutoApproveBody>>,
-) -> Response {
-    let tid = match parse_task_id(&id) {
-        Ok(v) => v,
-        Err(e) => return e.into_response(),
-    };
-    let enabled = body.and_then(|Json(b)| b.enabled).unwrap_or(true);
-    match s.agents.set_auto_approve(&tid, enabled).await {
-        Ok(view) => Json(view).into_response(),
-        Err(e) => agent_error_response(&e),
-    }
-}
-
-#[derive(Debug, serde::Deserialize)]
-struct SetMaxStepsBody {
-    max_steps: u32,
-}
-
-async fn set_task_max_steps(
-    State(s): State<AppState>,
-    Path(id): Path<String>,
-    Json(body): Json<SetMaxStepsBody>,
-) -> Response {
-    let tid = match parse_task_id(&id) {
-        Ok(v) => v,
-        Err(e) => return e.into_response(),
-    };
-    match s.agents.set_max_steps(&tid, body.max_steps).await {
-        Ok(view) => Json(view).into_response(),
-        Err(e) => agent_error_response(&e),
-    }
-}
-
-async fn skip_task(State(s): State<AppState>, Path(id): Path<String>) -> Response {
-    match parse_task_id(&id) {
-        Err(e) => e.into_response(),
-        Ok(id) => match s.agents.skip_approval(&id).await {
-            Ok(view) => Json(view).into_response(),
-            Err(e) => agent_error_response(&e),
-        },
-    }
-}
-
-#[derive(Debug, serde::Deserialize)]
-struct ContinueBody {
-    extra_steps: Option<u32>,
-}
-
-async fn continue_task_run(
-    State(s): State<AppState>,
-    Path(id): Path<String>,
-    body: Option<Json<ContinueBody>>,
-) -> Response {
-    let tid = match parse_task_id(&id) {
-        Ok(v) => v,
-        Err(e) => return e.into_response(),
-    };
-    let extra = body.and_then(|Json(b)| b.extra_steps);
-    match s.agents.continue_task(&tid, extra).await {
-        Ok(view) => (StatusCode::CREATED, Json(view)).into_response(),
-        Err(e) => agent_error_response(&e),
-    }
-}
-
-async fn task_prompt(State(s): State<AppState>, Path(id): Path<String>) -> Response {
-    match parse_task_id(&id) {
-        Err(e) => e.into_response(),
-        Ok(id) => match s.agents.step_prompt(&id, 0).await {
-            Ok(prompt) => Json(serde_json::json!({ "prompt": prompt })).into_response(),
-            Err(e) => agent_error_response(&e),
-        },
-    }
-}
-
-async fn task_artifact(
-    State(s): State<AppState>,
-    Path((id, name)): Path<(String, String)>,
-) -> Response {
-    if name.is_empty()
-        || name.contains('/')
-        || name.contains(char::from(b'\\'))
-        || name.contains("..")
-        || name.starts_with('.')
-    {
-        return ApiError::BadRequest("invalid artifact name".into()).into_response();
-    }
-    let tid = match parse_task_id(&id) {
-        Ok(v) => v,
-        Err(e) => return e.into_response(),
-    };
-    let path = s.agents.artifact_dir(&tid).join(&name);
-    match std::fs::read(&path) {
-        Ok(mut bytes) => {
-            let mime = if name.ends_with(".jpg") || name.ends_with(".jpeg") {
-                "image/jpeg"
-            } else if name.ends_with(".png") {
-                "image/png"
-            } else if name.ends_with(".txt") {
-                "text/plain; charset=utf-8"
-            } else {
-                "application/octet-stream"
-            };
-            if name.ends_with(".txt") {
-                if let Ok(text) = std::str::from_utf8(&bytes) {
-                    let scrubbed = s.agents.scrub_text(text).await;
-                    bytes = scrubbed.into_bytes();
-                }
-            }
-            (
-                StatusCode::OK,
-                [(axum::http::header::CONTENT_TYPE, mime)],
-                bytes,
-            )
-                .into_response()
-        }
-        Err(_) => ApiError::NotFound(format!("artifact {name}")).into_response(),
-    }
-}
-
 async fn open_profile_window(State(s): State<AppState>, Path(id): Path<String>) -> Response {
     let id = match parse_id(&id) {
         Ok(id) => id,
@@ -2609,104 +1932,6 @@ async fn open_profile_window(State(s): State<AppState>, Path(id): Path<String>) 
         Ok(view) => Json(view).into_response(),
         Err(e) => launch_error_response(&e),
     }
-}
-
-async fn list_activity(
-    State(s): State<AppState>,
-    Query(q): Query<HashMap<String, String>>,
-) -> Response {
-    let limit = q.get("limit").and_then(|s| s.parse().ok()).unwrap_or(100);
-    let source = q.get("source").map(String::as_str);
-    let profile_id = q.get("profile_id").map(String::as_str);
-    match s.service.list_activity(limit, source, profile_id).await {
-        Ok(v) => Json(v).into_response(),
-        Err(e) => e.into_response(),
-    }
-}
-
-async fn list_provider_models(
-    State(s): State<AppState>,
-    Query(q): Query<HashMap<String, String>>,
-) -> Response {
-    let full_cfg =
-        crate::harness::HarnessConfig::load_sealed(s.agents.data_root(), s.service.secret_box());
-    let base = q
-        .get("base_url")
-        .cloned()
-        .unwrap_or_else(|| full_cfg.base_url.clone());
-    let base = base.trim().trim_end_matches('/');
-    if base.is_empty() {
-        return ApiError::BadRequest("no model endpoint configured".into()).into_response();
-    }
-    let url = format!("{base}/models");
-    let mut builder = reqwest::Client::builder().timeout(Duration::from_secs(8));
-    if crate::harness::is_local_or_tailscale_url(base) {
-        builder = builder.no_proxy();
-    }
-    let client = match builder.build() {
-        Ok(c) => c,
-        Err(e) => return ApiError::Internal(e.to_string()).into_response(),
-    };
-    let mut req = client.get(&url);
-    if let Some(key) = q.get("api_key").map(|s| s.trim()).filter(|s| !s.is_empty()) {
-        req = req.bearer_auth(key);
-    } else if base == full_cfg.base_url.trim().trim_end_matches('/') {
-        if let Some(key) = full_cfg
-            .api_key
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            req = req.bearer_auth(key);
-        }
-    }
-    match req.send().await {
-        Ok(resp) => {
-            let status = resp.status();
-            let body = resp.text().await.unwrap_or_default();
-            let parsed: serde_json::Value =
-                serde_json::from_str(&body).unwrap_or_else(|_| serde_json::json!({ "raw": body }));
-            (
-                StatusCode::from_u16(status.as_u16()).unwrap_or(StatusCode::BAD_GATEWAY),
-                Json(parsed),
-            )
-                .into_response()
-        }
-        Err(e) => Json(serde_json::json!({
-            "error": format!("could not list models: {e}"),
-            "models": [],
-        }))
-        .into_response(),
-    }
-}
-
-async fn detect_providers() -> Response {
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .timeout(Duration::from_secs(1))
-        .build();
-    let Ok(client) = client else {
-        return Json(serde_json::json!({ "ollama": false, "lm_studio": false })).into_response();
-    };
-    let ollama = client
-        .get("http://127.0.0.1:11434/api/tags")
-        .send()
-        .await
-        .map(|r| r.status().is_success())
-        .unwrap_or(false);
-    let lm_studio = client
-        .get("http://127.0.0.1:1234/v1/models")
-        .send()
-        .await
-        .map(|r| r.status().is_success())
-        .unwrap_or(false);
-    Json(serde_json::json!({
-        "ollama": ollama,
-        "lm_studio": lm_studio,
-        "ollama_url": "http://127.0.0.1:11434/v1",
-        "lm_studio_url": "http://127.0.0.1:1234/v1",
-    }))
-    .into_response()
 }
 
 fn session_error_response(e: &SessionError) -> Response {
@@ -2788,10 +2013,7 @@ async fn create_vault_secret(
     Json(input): Json<VaultSecretInput>,
 ) -> Response {
     match s.service.create_vault_secret(input).await {
-        Ok(v) => {
-            sync_launcher_vault_aliases(&s.service, &s.launcher).await;
-            (StatusCode::CREATED, Json(v)).into_response()
-        }
+        Ok(v) => (StatusCode::CREATED, Json(v)).into_response(),
         Err(e) => e.into_response(),
     }
 }
@@ -2802,20 +2024,14 @@ async fn update_vault_secret(
     Json(input): Json<VaultSecretInput>,
 ) -> Response {
     match s.service.update_vault_secret(&id, input).await {
-        Ok(v) => {
-            sync_launcher_vault_aliases(&s.service, &s.launcher).await;
-            Json(v).into_response()
-        }
+        Ok(v) => Json(v).into_response(),
         Err(e) => e.into_response(),
     }
 }
 
 async fn delete_vault_secret(State(s): State<AppState>, Path(id): Path<String>) -> Response {
     match s.service.delete_vault_secret(&id).await {
-        Ok(()) => {
-            sync_launcher_vault_aliases(&s.service, &s.launcher).await;
-            StatusCode::NO_CONTENT.into_response()
-        }
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => e.into_response(),
     }
 }
@@ -2852,12 +2068,7 @@ async fn import_vault_secrets_csv_http(
         },
     };
     match crate::vault_csv::import_vault_secrets_csv(&s.service, &csv, mode).await {
-        Ok(result) => {
-            if !result.created.is_empty() || !result.updated.is_empty() {
-                sync_launcher_vault_aliases(&s.service, &s.launcher).await;
-            }
-            (StatusCode::OK, Json(result)).into_response()
-        }
+        Ok(result) => (StatusCode::OK, Json(result)).into_response(),
         Err(e) => e.into_response(),
     }
 }
@@ -3058,37 +2269,7 @@ async fn approve_autofill_request(
     Json(body): Json<crate::autofill::ApproveFillBody>,
 ) -> Response {
     match s.autofill.approve_and_execute(&id, body).await {
-        Ok(res) => {
-            if let Some(ref tid_str) = res.receipt.task_id {
-                if let Ok(uuid) = tid_str.parse::<uuid::Uuid>() {
-                    let tid = crate::TaskId::from(uuid);
-                    let note = if res.post_card_click_frozen {
-                        format!(
-                            "Approved blind fill of saved card {} (fields: {}). Hard non-submit freeze is ACTIVE — do NOT click Pay/Submit; inform the user that checkout is ready for their manual review and submission.",
-                            res.receipt.preset_label,
-                            res.fields_filled.join(", ")
-                        )
-                    } else {
-                        format!(
-                            "Approved blind fill of preset {} (fields: {}). Filled values are redacted in subsequent observations; continue the task without requesting raw details.",
-                            res.receipt.preset_label,
-                            res.fields_filled.join(", ")
-                        )
-                    };
-                    let _ = s
-                        .agents
-                        .resume(
-                            &tid,
-                            crate::ResumeTaskRequest {
-                                operator_note: Some(note),
-                                ..Default::default()
-                            },
-                        )
-                        .await;
-                }
-            }
-            Json(res).into_response()
-        }
+        Ok(res) => Json(res).into_response(),
         Err(e) => e.into_response(),
     }
 }
@@ -3099,27 +2280,7 @@ async fn reject_autofill_request(
     Json(body): Json<crate::autofill::RejectFillBody>,
 ) -> Response {
     match s.autofill.reject(&id, body).await {
-        Ok(receipt) => {
-            if let Some(ref tid_str) = receipt.task_id {
-                if let Ok(uuid) = tid_str.parse::<uuid::Uuid>() {
-                    let tid = crate::TaskId::from(uuid);
-                    let _ = s
-                        .agents
-                        .resume(
-                            &tid,
-                            crate::ResumeTaskRequest {
-                                operator_note: Some(format!(
-                                    "User rejected the requested autofill fill for {}. Do not retry filling it unless instructed.",
-                                    receipt.preset_label
-                                )),
-                                ..Default::default()
-                            },
-                        )
-                        .await;
-                }
-            }
-            Json(receipt).into_response()
-        }
+        Ok(receipt) => Json(receipt).into_response(),
         Err(e) => e.into_response(),
     }
 }
@@ -3228,13 +2389,6 @@ async fn reset_card_cooldown_http(
     }
 }
 
-async fn sync_launcher_vault_aliases(service: &Service, launcher: &Launcher) {
-    if let Ok(secrets) = service.list_vault_secrets().await {
-        let aliases = secrets.into_iter().map(|s| s.alias).collect();
-        launcher.set_vault_aliases(aliases).await;
-    }
-}
-
 // ---- imperative sessions (Tier 1) ----
 
 async fn open_session(
@@ -3247,18 +2401,18 @@ async fn open_session(
         Err(e) => return e.into_response(),
     };
     let spec = body.map(|Json(v)| v).unwrap_or_default();
-    match s.agents.sessions().open(pid, spec).await {
+    match s.runtime.sessions().open(pid, spec).await {
         Ok(view) => (StatusCode::CREATED, Json(view)).into_response(),
         Err(e) => session_error_response(&e),
     }
 }
 
 async fn list_sessions(State(s): State<AppState>) -> Response {
-    Json(s.agents.sessions().list().await).into_response()
+    Json(s.runtime.sessions().list().await).into_response()
 }
 
 async fn get_session(State(s): State<AppState>, Path(sid): Path<String>) -> Response {
-    match s.agents.sessions().get(&sid).await {
+    match s.runtime.sessions().get(&sid).await {
         Ok(view) => Json(view).into_response(),
         Err(e) => session_error_response(&e),
     }
@@ -3278,7 +2432,7 @@ async fn close_session(
 ) -> Response {
     let lease = extract_lease_header(&headers);
     match s
-        .agents
+        .runtime
         .sessions()
         .close_with_lease(&sid, q.stop_browser, lease)
         .await
@@ -3297,7 +2451,7 @@ async fn session_observe(
     let req = body.map(|Json(v)| v).unwrap_or_default();
     let lease = extract_lease_header(&headers);
     match s
-        .agents
+        .runtime
         .sessions()
         .observe_with_lease(&sid, req, lease)
         .await
@@ -3315,7 +2469,7 @@ async fn session_act(
 ) -> Response {
     let lease = extract_lease_header(&headers);
     match s
-        .agents
+        .runtime
         .sessions()
         .act_with_lease(&sid, action, lease)
         .await
@@ -3326,21 +2480,21 @@ async fn session_act(
 }
 
 async fn session_journal_http(State(s): State<AppState>, Path(sid): Path<String>) -> Response {
-    match s.agents.sessions().journal(&sid).await {
+    match s.runtime.sessions().journal(&sid).await {
         Ok(entries) => Json(entries).into_response(),
         Err(e) => session_error_response(&e),
     }
 }
 
 async fn session_rotate_lease_http(State(s): State<AppState>, Path(sid): Path<String>) -> Response {
-    match s.agents.sessions().rotate_lease(&sid).await {
+    match s.runtime.sessions().rotate_lease(&sid).await {
         Ok(lease_id) => Json(serde_json::json!({ "lease_id": lease_id })).into_response(),
         Err(e) => session_error_response(&e),
     }
 }
 
 async fn session_tabs(State(s): State<AppState>, Path(sid): Path<String>) -> Response {
-    match s.agents.sessions().tabs(&sid).await {
+    match s.runtime.sessions().tabs(&sid).await {
         Ok(tabs) => Json(tabs).into_response(),
         Err(e) => session_error_response(&e),
     }
@@ -3351,7 +2505,7 @@ async fn session_watch_network(
     Path(sid): Path<String>,
     Json(cfg): Json<SessionNetworkConfigRequest>,
 ) -> Response {
-    match s.agents.sessions().configure_network(&sid, cfg).await {
+    match s.runtime.sessions().configure_network(&sid, cfg).await {
         Ok(view) => Json(view).into_response(),
         Err(e) => session_error_response(&e),
     }
@@ -3373,7 +2527,7 @@ async fn session_read_network(
     Query(q): Query<ReadNetworkQuery>,
 ) -> Response {
     match s
-        .agents
+        .runtime
         .sessions()
         .read_network_filtered(&sid, q.clear, q.url_contains.as_deref(), q.json_only)
         .await
@@ -3384,14 +2538,14 @@ async fn session_read_network(
 }
 
 async fn session_downloads_http(State(s): State<AppState>, Path(sid): Path<String>) -> Response {
-    match s.agents.sessions().list_downloads(&sid).await {
+    match s.runtime.sessions().list_downloads(&sid).await {
         Ok(files) => Json(files).into_response(),
         Err(e) => session_error_response(&e),
     }
 }
 
 async fn session_record_start(State(s): State<AppState>, Path(sid): Path<String>) -> Response {
-    match s.agents.sessions().start_recording(&sid).await {
+    match s.runtime.sessions().start_recording(&sid).await {
         Ok(view) => Json(view).into_response(),
         Err(e) => session_error_response(&e),
     }
@@ -3402,7 +2556,7 @@ async fn session_record_stop(
     Path(sid): Path<String>,
     Json(req): Json<StopRecordingRequest>,
 ) -> Response {
-    match s.agents.sessions().stop_recording(&sid, req).await {
+    match s.runtime.sessions().stop_recording(&sid, req).await {
         Ok(pb) => (StatusCode::CREATED, Json(pb)).into_response(),
         Err(e) => session_error_response(&e),
     }
@@ -3515,16 +2669,7 @@ async fn run_playbook_http(
         Err(e) => return e.into_response(),
     };
     let req = body.map(|Json(v)| v).unwrap_or_default();
-    match crate::playbooks::execute_playbook(
-        &s.service,
-        &s.launcher,
-        s.agents.harness(),
-        profile_id,
-        &pid,
-        req,
-    )
-    .await
-    {
+    match crate::playbooks::execute_playbook(&s.service, &s.launcher, profile_id, &pid, req).await {
         Ok(res) => Json(res).into_response(),
         Err(e) => e.into_response(),
     }
@@ -3537,7 +2682,7 @@ struct RecordPlaybookBody {
     #[serde(default)]
     name: String,
     #[serde(default)]
-    steps: Vec<hollow_gateway::RecordedBrowserStep>,
+    steps: Vec<crate::playbooks::RecordedBrowserStep>,
 }
 
 async fn list_profile_tabs(State(s): State<AppState>, Path(id): Path<String>) -> Response {
@@ -3791,13 +2936,7 @@ async fn build_node_info_view(
         .unwrap_or_else(|e| e.into_inner())
         .clone();
     let running_profiles = s.launcher.running_ports().await.len();
-    let active_tasks = s
-        .agents
-        .list()
-        .await
-        .into_iter()
-        .filter(|t| t.state.is_live())
-        .count();
+    let active_tasks = 0usize;
     let (mbx_ready, tenant_id) = s.cloud_sync.mailbox_summary();
     let granted_scopes = match scoped {
         Some(rec) => {
@@ -3938,8 +3077,7 @@ async fn get_companion_snapshot(
             node_info,
             &s.service,
             &s.launcher,
-            &s.agents,
-            &s.schedule_coordinator,
+            &s.runtime,
             &s.autofill,
             scoped.as_ref(),
         )
@@ -3995,7 +3133,7 @@ async fn drain_companion_queue(
             req.actions,
             &s.service,
             &s.launcher,
-            &s.agents,
+            &s.runtime,
             scoped.as_ref(),
         )
         .await;
@@ -4215,81 +3353,6 @@ async fn record_profile_playbook(
     }
 }
 
-async fn yield_task(
-    State(s): State<AppState>,
-    Path(id): Path<String>,
-    body: Option<Json<YieldTaskRequest>>,
-) -> Response {
-    let tid = match parse_task_id(&id) {
-        Ok(v) => v,
-        Err(e) => return e.into_response(),
-    };
-    let req = body.map(|Json(v)| v).unwrap_or_default();
-    match s.agents.yield_task(&tid, req.reason).await {
-        Ok(view) => Json(view).into_response(),
-        Err(e) => agent_error_response(&e),
-    }
-}
-
-async fn nudge_task(
-    State(s): State<AppState>,
-    Path(id): Path<String>,
-    Json(req): Json<NudgeTaskRequest>,
-) -> Response {
-    let tid = match parse_task_id(&id) {
-        Ok(v) => v,
-        Err(e) => return e.into_response(),
-    };
-    match s.agents.nudge(&tid, req.message).await {
-        Ok(view) => Json(view).into_response(),
-        Err(e) => agent_error_response(&e),
-    }
-}
-
-async fn stream_all_agent_events(State(s): State<AppState>) -> Response {
-    let live_views: Vec<_> = s
-        .agents
-        .list()
-        .await
-        .into_iter()
-        .filter(|t| t.state.is_live())
-        .collect();
-    let rx = s.agents.subscribe_all();
-    let mut initial = std::collections::VecDeque::new();
-    // Standard SSE comment prelude forces reverse proxies & Cloudflare Edge to
-    // flush response headers and initial events immediately without buffering.
-    initial.push_back(SseEvent::default().comment(" ".repeat(2048)));
-    if let Ok(snap_json) = serde_json::to_string(&live_views) {
-        initial.push_back(SseEvent::default().event("active_tasks").data(snap_json));
-    }
-
-    let stream = futures_util::stream::unfold((initial, rx), |(mut pending, mut rx)| async move {
-        if let Some(ev) = pending.pop_front() {
-            return Some((Ok::<SseEvent, Infallible>(ev), (pending, rx)));
-        }
-        loop {
-            match rx.recv().await {
-                Ok(ev) => {
-                    let data = serde_json::to_string(&ev).unwrap_or_default();
-                    let sse = SseEvent::default()
-                        .id(ev.seq.to_string())
-                        .event(ev.kind)
-                        .data(data);
-                    return Some((Ok(sse), (pending, rx)));
-                }
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
-            }
-        }
-    });
-
-    sse_no_buffer(
-        Sse::new(stream)
-            .keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))
-            .into_response(),
-    )
-}
-
 /// Ensures reverse proxies and HTTPS tunnels (Cloudflare, Nginx, Tailscale)
 /// flush SSE chunks immediately rather than buffering or compressing the stream.
 fn sse_no_buffer(mut res: Response) -> Response {
@@ -4309,123 +3372,29 @@ fn sse_no_buffer(mut res: Response) -> Response {
     res
 }
 
-async fn resume_task(
-    State(s): State<AppState>,
-    Path(id): Path<String>,
-    body: Option<Json<ResumeTaskRequest>>,
-) -> Response {
-    let tid = match parse_task_id(&id) {
-        Ok(v) => v,
-        Err(e) => return e.into_response(),
-    };
-    let req = body.map(|Json(v)| v).unwrap_or_default();
-    match s.agents.resume(&tid, req).await {
-        Ok(view) => Json(view).into_response(),
-        Err(e) => agent_error_response(&e),
-    }
-}
-
-async fn stream_task_events(
-    State(s): State<AppState>,
-    headers: HeaderMap,
-    Path(id): Path<String>,
-) -> Response {
-    let tid = match parse_task_id(&id) {
-        Ok(v) => v,
-        Err(e) => return e.into_response(),
-    };
-    let last_event_id: u64 = headers
-        .get("last-event-id")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.parse::<u64>().ok())
-        .unwrap_or(0);
-
-    let (view, rx) = match s.agents.subscribe(&tid).await {
-        Ok(pair) => pair,
-        Err(e) => return agent_error_response(&e),
-    };
-
-    let mut initial_events: Vec<SseEvent> = vec![SseEvent::default().comment(" ".repeat(2048))];
-    for step in &view.steps {
-        let step_seq = u64::from(step.index) + 1;
-        if step_seq > last_event_id {
-            if let Ok(payload) = serde_json::to_string(step) {
-                initial_events.push(
-                    SseEvent::default()
-                        .id(step_seq.to_string())
-                        .event("step_replay")
-                        .data(payload),
-                );
-            }
-        }
-    }
-    if let Ok(snap_json) = serde_json::to_string(&view) {
-        initial_events.push(SseEvent::default().event("task_snapshot").data(snap_json));
-    }
-
-    let stream = futures_util::stream::unfold(
-        (std::collections::VecDeque::from(initial_events), rx),
-        |(mut pending, mut rx_opt)| async move {
-            if let Some(ev) = pending.pop_front() {
-                return Some((Ok::<SseEvent, Infallible>(ev), (pending, rx_opt)));
-            }
-            let rx = rx_opt.as_mut()?;
-            loop {
-                match rx.recv().await {
-                    Ok(ev) => {
-                        let is_terminal = !ev.state.is_live();
-                        let data = serde_json::to_string(&ev).unwrap_or_default();
-                        let sse = SseEvent::default()
-                            .id(ev.seq.to_string())
-                            .event(ev.kind.clone())
-                            .data(data);
-                        if is_terminal {
-                            return Some((Ok(sse), (pending, None)));
-                        }
-                        return Some((Ok(sse), (pending, rx_opt)));
-                    }
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
-                }
-            }
-        },
-    );
-
-    sse_no_buffer(
-        Sse::new(stream)
-            .keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))
-            .into_response(),
-    )
-}
-
 async fn list_batches(State(s): State<AppState>) -> Response {
-    match s.agents.batches().list().await {
+    match s.runtime.batches().list().await {
         Ok(v) => Json(v).into_response(),
         Err(e) => e.into_response(),
     }
 }
 
 async fn start_batch(State(s): State<AppState>, Json(spec): Json<BatchSpec>) -> Response {
-    match s
-        .agents
-        .batches()
-        .start(s.agents.harness().clone(), spec)
-        .await
-    {
+    match s.runtime.batches().start(spec).await {
         Ok(v) => (StatusCode::CREATED, Json(v)).into_response(),
         Err(e) => e.into_response(),
     }
 }
 
 async fn get_batch(State(s): State<AppState>, Path(id): Path<String>) -> Response {
-    match s.agents.batches().get(&id).await {
+    match s.runtime.batches().get(&id).await {
         Ok(v) => Json(v).into_response(),
         Err(e) => e.into_response(),
     }
 }
 
 async fn cancel_batch(State(s): State<AppState>, Path(id): Path<String>) -> Response {
-    match s.agents.batches().cancel(&id).await {
+    match s.runtime.batches().cancel(&id).await {
         Ok(v) => Json(v).into_response(),
         Err(e) => e.into_response(),
     }
@@ -4443,7 +3412,7 @@ async fn export_batch_http(
     Query(q): Query<ExportBatchQuery>,
 ) -> Response {
     let fmt = q.format.as_deref().unwrap_or("jsonl");
-    match s.agents.batches().export(&id, fmt).await {
+    match s.runtime.batches().export(&id, fmt).await {
         Ok((content_type, body)) => (
             StatusCode::OK,
             [(axum::http::header::CONTENT_TYPE, content_type)],
@@ -4454,79 +3423,12 @@ async fn export_batch_http(
     }
 }
 
-#[derive(Debug, Default, serde::Deserialize)]
-struct ProfileAgentNotesBody {
-    notes: String,
-}
-
-async fn get_profile_agent_notes_http(
-    State(s): State<AppState>,
-    Path(id): Path<String>,
-) -> Response {
-    let pid = match parse_id(&id) {
-        Ok(pid) => pid,
-        Err(e) => return e.into_response(),
-    };
-    if let Err(e) = s.service.get_profile(&pid).await {
-        return e.into_response();
-    }
-    let notes = crate::harness::read_profile_agent_notes(s.agents.data_root(), pid);
-    Json(serde_json::json!({ "profile_id": pid, "notes": notes })).into_response()
-}
-
-async fn put_profile_agent_notes_http(
-    State(s): State<AppState>,
-    Path(id): Path<String>,
-    Json(body): Json<ProfileAgentNotesBody>,
-) -> Response {
-    let pid = match parse_id(&id) {
-        Ok(pid) => pid,
-        Err(e) => return e.into_response(),
-    };
-    if let Err(e) = s.service.get_profile(&pid).await {
-        return e.into_response();
-    }
-    match crate::harness::write_profile_agent_notes(s.agents.data_root(), pid, &body.notes) {
-        Ok(saved) => Json(serde_json::json!({ "profile_id": pid, "notes": saved })).into_response(),
-        Err(e) => ApiError::Internal(e.to_string()).into_response(),
-    }
-}
-
-async fn pin_element_task_http(
-    State(s): State<AppState>,
-    Path(id): Path<String>,
-    Json(req): Json<crate::harness::PinElementSteerRequest>,
-) -> Response {
-    match parse_task_id(&id) {
-        Err(e) => e.into_response(),
-        Ok(tid) => match s.agents.pin_element_steer(&tid, req).await {
-            Ok(view) => Json(view).into_response(),
-            Err(e) => agent_error_response(&e),
-        },
-    }
-}
-
-async fn compile_task_playbook_http(
-    State(s): State<AppState>,
-    Path(id): Path<String>,
-    body: Option<Json<crate::harness::CompilePlaybookRequest>>,
-) -> Response {
-    let req = body.map(|Json(v)| v).unwrap_or_default();
-    match parse_task_id(&id) {
-        Err(e) => e.into_response(),
-        Ok(tid) => match s.agents.compile_task_playbook(&tid, req).await {
-            Ok(pb) => (StatusCode::CREATED, Json(pb)).into_response(),
-            Err(e) => agent_error_response(&e),
-        },
-    }
-}
-
 async fn stream_batch_events(State(s): State<AppState>, Path(id): Path<String>) -> Response {
-    let view = match s.agents.batches().get(&id).await {
+    let view = match s.runtime.batches().get(&id).await {
         Ok(v) => v,
         Err(e) => return e.into_response(),
     };
-    let rx = match s.agents.batches().subscribe(&id).await {
+    let rx = match s.runtime.batches().subscribe(&id).await {
         Ok(r) => r,
         Err(e) => return e.into_response(),
     };
@@ -4565,12 +3467,6 @@ async fn stream_batch_events(State(s): State<AppState>, Path(id): Path<String>) 
     )
 }
 
-fn parse_task_id(s: &str) -> Result<TaskId, ApiError> {
-    uuid::Uuid::parse_str(s)
-        .map(TaskId::from)
-        .map_err(|_| ApiError::BadRequest(format!("{s:?} is not a task id")))
-}
-
 async fn get_cloud_sync_status(State(s): State<AppState>) -> Response {
     Json(s.cloud_sync.status().await).into_response()
 }
@@ -4605,10 +3501,7 @@ async fn push_cloud_sync(State(s): State<AppState>) -> Response {
 
 async fn pull_cloud_sync(State(s): State<AppState>) -> Response {
     match s.cloud_sync.pull().await {
-        Ok(v) => {
-            sync_launcher_vault_aliases(&s.service, &s.launcher).await;
-            Json(v).into_response()
-        }
+        Ok(v) => Json(v).into_response(),
         Err(e) => e.into_response(),
     }
 }
@@ -4661,7 +3554,7 @@ async fn drain_cloud_mailbox(State(s): State<AppState>) -> Response {
             &meta.node_name,
             &s.companion_sync,
             &s.launcher,
-            &s.agents,
+            &s.runtime,
         )
         .await
     {
@@ -4679,14 +3572,6 @@ async fn get_cloud_mailbox_receipt(
         Ok(None) => ApiError::NotFound(format!("mailbox receipt {action_id}")).into_response(),
         Err(e) => e.into_response(),
     }
-}
-
-#[derive(Debug, Default, serde::Deserialize)]
-struct SidepanelPresenceBody {
-    #[serde(default)]
-    open: bool,
-    #[serde(default)]
-    agent_presence: Option<hollow_core::AgentPresenceMode>,
 }
 
 async fn list_profile_trust(State(s): State<AppState>, Path(id): Path<String>) -> Response {
@@ -4749,47 +3634,6 @@ async fn reset_profile_trust(
     }
 }
 
-async fn post_sidepanel_presence(
-    State(s): State<AppState>,
-    Path(id): Path<String>,
-    body: Option<Json<SidepanelPresenceBody>>,
-) -> Response {
-    let pid = match parse_id(&id) {
-        Ok(id) => id,
-        Err(e) => return e.into_response(),
-    };
-    let (open, next_mode) = body
-        .map(|Json(b)| (b.open, b.agent_presence))
-        .unwrap_or((false, None));
-    if let Some(mode) = next_mode {
-        if let Ok(existing) = s.service.get_profile(&pid).await {
-            let mut settings = existing.settings.clone();
-            settings.agent_presence = mode;
-            let spec = ProfileSpec {
-                name: existing.name,
-                color: None,
-                geometry: None,
-                settings: Some(settings),
-                proxy_id: None,
-                identity_id: None,
-                proxy_required: Some(existing.proxy_required),
-                engine: None,
-                ..Default::default()
-            };
-            let _ = s.service.update_profile(&pid, spec).await;
-        }
-    }
-    let mut payload = serde_json::json!({
-        "type": "presence",
-        "sidepanel_open": open,
-    });
-    if let Some(mode) = next_mode {
-        payload["presence"] = serde_json::Value::String(mode.as_str().to_string());
-    }
-    s.launcher.push_copilot_to_profile(&pid, &payload).await;
-    StatusCode::NO_CONTENT.into_response()
-}
-
 /// The body of `POST /profiles/{id}/launch`.
 ///
 /// One field, and it is optional, because a launch with no body is a valid
@@ -4819,22 +3663,7 @@ fn parse_id(s: &str) -> Result<ProfileId, ApiError> {
         .map_err(|_| ApiError::BadRequest(format!("{s:?} is not a profile id")))
 }
 
-async fn get_profile_agent_mirror(State(s): State<AppState>, Path(id): Path<String>) -> Response {
-    let pid = match parse_id(&id) {
-        Ok(p) => p,
-        Err(e) => return e.into_response(),
-    };
-    match s.agents.capture_profile_mirror(&pid).await {
-        Ok(view) => Json(view).into_response(),
-        Err(crate::agent::AgentError::NoSuchProfile) => {
-            ApiError::NotFound(format!("profile {id}")).into_response()
-        }
-        Err(e) => ApiError::BadRequest(e.to_string()).into_response(),
-    }
-}
-
-/// Path to the live loopback socket discovery file (`<data_root>/api.addr`)
-/// read by `hollow-mcp` to share one unified session & task bus when `hollow-api` is running.
+/// Path to the live loopback socket discovery file (`<data_root>/api.addr`).
 pub fn api_addr_path(data_root: &std::path::Path) -> std::path::PathBuf {
     data_root.join("api.addr")
 }
@@ -4897,14 +3726,14 @@ pub async fn serve(
     data_root: &std::path::Path,
     port: u16,
     launcher: Arc<Launcher>,
-    agents: Arc<AgentRunner>,
+    runtime: Arc<Runtime>,
 ) -> Result<ServerHandle, ServeError> {
     serve_with_role(
         service,
         data_root,
         port,
         launcher,
-        agents,
+        runtime,
         crate::node::NodeRole::Desktop,
     )
     .await
@@ -4917,7 +3746,7 @@ pub async fn serve_with_role(
     data_root: &std::path::Path,
     port: u16,
     launcher: Arc<Launcher>,
-    agents: Arc<AgentRunner>,
+    runtime: Arc<Runtime>,
     default_role: crate::node::NodeRole,
 ) -> Result<ServerHandle, ServeError> {
     // Resolve the token before binding. A failure here should not leave a
@@ -4945,91 +3774,19 @@ pub async fn serve_with_role(
         .filter(|s| !s.is_empty())
         .collect();
     let auth = Arc::new(Auth::new(token, local_addr.port()).with_companion_hosts(companion_hosts));
-    let schedules = Arc::new(crate::schedule::ScheduleCoordinator::new(
-        service.clone(),
-        agents.harness().clone(),
-    ));
     let initial_node_meta = crate::node::NodeMetadata::load_or_init(data_root, default_role);
     let companion_sync = crate::companion_sync::CompanionSyncCoordinator::new(data_root);
     let (ticker_tx, ticker_rx) = tokio::sync::watch::channel(false);
-    schedules.spawn_ticker_with_shutdown(15, ticker_rx.clone());
-    agents.cloud_sync().spawn_mailbox_poller(
+    runtime.cloud_sync().spawn_mailbox_poller(
         initial_node_meta.node_id.clone(),
         initial_node_meta.node_name.clone(),
         companion_sync.clone(),
         launcher.clone(),
-        agents.clone(),
+        runtime.clone(),
         20,
         ticker_rx,
     );
     let node_meta = Arc::new(std::sync::Mutex::new(initial_node_meta));
-    // Wire the launcher's overlay-run sender to a receiver and start draining it.
-    let mut overlay_rx = None;
-    crate::schedule::wire_overlay(&launcher, agents.harness(), &mut overlay_rx).await;
-    if let Some(rx) = overlay_rx.take() {
-        crate::schedule::serve_overlay(agents.harness(), rx);
-    }
-
-    // Wire the isolated-world browser Co-Pilot (`⌘K`, `⌥Click`, `⌘⇧E`, Yield/Approve, Recorder)
-    // and Chrome Side Panel MV3 companion (`⌘⇧A` with a least-privilege scoped token).
-    sync_launcher_vault_aliases(&service, &launcher).await;
-    let (copilot_tx, copilot_rx) = tokio::sync::mpsc::unbounded_channel();
-    launcher.set_copilot_sender(copilot_tx).await;
-    agents.clone().serve_copilot_events(copilot_rx);
-
-    if let Ok(existing_tokens) = service.list_scoped_tokens().await {
-        for t in existing_tokens {
-            if t.name == "hollow-sidepanel-companion" || t.name == "hollow-harness-worker" {
-                let _ = service.revoke_scoped_token(&t.id).await;
-            }
-        }
-    }
-    if let Ok(worker_minted) = service
-        .mint_scoped_token(ScopedTokenInput {
-            name: "hollow-harness-worker".into(),
-            capabilities: crate::vault::ScopedTokenCapabilitiesInput {
-                observe: true,
-                session_act: true,
-                run_tasks: false,
-                run_playbooks: true,
-                fingerprint: true,
-                ..Default::default()
-            },
-            allowed_profiles: Vec::new(),
-            rate_limit_per_min: Some(600),
-            ttl_seconds: Some(86_400 * 7),
-        })
-        .await
-    {
-        agents
-            .bind_worker_endpoint(format!("http://{local_addr}"), worker_minted.token)
-            .await;
-    }
-    if let Ok(minted) = service
-        .mint_scoped_token(ScopedTokenInput {
-            name: "hollow-sidepanel-companion".into(),
-            capabilities: crate::vault::ScopedTokenCapabilitiesInput {
-                observe: true,
-                run_tasks: true,
-                run_playbooks: true,
-                ..Default::default()
-            },
-            allowed_profiles: Vec::new(),
-            rate_limit_per_min: Some(240),
-            ttl_seconds: Some(86_400 * 7),
-        })
-        .await
-    {
-        let sp_cfg = crate::sidepanel_extension::SidepanelRuntimeConfig {
-            api_origin: format!("http://{local_addr}"),
-            bearer_token: minted.token,
-            default_profile_id: None,
-            default_profile_name: None,
-            default_presence: None,
-        };
-        let _ = crate::sidepanel_extension::write_sidepanel_extension(data_root, &sp_cfg);
-        launcher.set_sidepanel_runtime(sp_cfg).await;
-    }
 
     let tunnel = Arc::new(crate::tunnel::TunnelCoordinator::new(
         local_addr.port(),
@@ -5040,12 +3797,11 @@ pub async fn serve_with_role(
         .unwrap_or_else(|e| e.into_inner())
         .node_id
         .clone();
-    let app = router_with_schedules(
+    let app = router_with_companions(
         service.clone(),
         auth,
         launcher,
-        agents.clone(),
-        schedules,
+        runtime.clone(),
         tunnel.clone(),
         node_meta,
         companion_sync,
@@ -5054,7 +3810,7 @@ pub async fn serve_with_role(
         data_root.to_path_buf(),
         worker_node_id,
         service.clone(),
-        agents.cloud_sync().clone(),
+        runtime.cloud_sync().clone(),
         app.clone(),
     )
     .spawn(ticker_tx.subscribe());
@@ -5091,8 +3847,6 @@ pub enum ServeError {
     Io(#[from] std::io::Error),
 }
 
-#[cfg(test)]
-mod agent_route_tests;
 #[cfg(test)]
 mod archive_route_tests;
 #[cfg(test)]

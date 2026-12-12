@@ -1,7 +1,7 @@
 import SwiftUI
 
 enum AppTab: Hashable {
-    case workspace, profiles, agents, library, settings
+    case workspace, profiles, library, settings
 }
 
 struct ContentView: View {
@@ -31,7 +31,7 @@ struct ContentView: View {
         }
         .onAppear { if !tourSeen { showTour = true } }
         .onChange(of: store.openTaskRequest) { _, request in
-            if request != nil, store.hasWorkspace { tab = .agents }
+            if request != nil, store.hasWorkspace { tab = .workspace }
         }
         .fullScreenCover(isPresented: $showTour) {
             FirstRunTourView { tourSeen = true; showTour = false }
@@ -47,10 +47,6 @@ struct ContentView: View {
                 ProfilesView()
             }
             .badge(store.liveCount)
-            Tab("Agents", systemImage: "sparkles", value: AppTab.agents) {
-                AgentsView()
-            }
-            .badge(store.liveTaskCount)
             Tab("Library", systemImage: "books.vertical.fill", value: AppTab.library) {
                 LibraryView()
             }

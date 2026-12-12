@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Local HTTP API and MCP server for Hollow"
+description = "Local HTTP API for Hollow"
 
 [dependencies]
 hollow-core.workspace = true
@@ -31,7 +31,6 @@ futures-util = { version = "0.3", default-features = false, features = ["std"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "signal", "fs", "io-util", "process", "time"] }
 tower = "0.5"
 tower-http = { version = "0.6", features = ["trace"] }
-rmcp = { version = "3", default-features = false, features = ["server", "transport-io", "macros"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 subtle = "2.6"
 zeroize.workspace = true
@@ -41,7 +40,3 @@ pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
-
-[features]
-# Opens the agent runner's scripted-decider constructor, for the e2e tier.
-test-support = []

@@ -3091,7 +3091,7 @@
           <span>Proxies</span>
           <span class="nav-link-meta" id="nav-proxies-count"></span>
         </button>
-        <button type="button" class="nav-link" data-view="agents" id="nav-agents">
+        <button type="button" class="nav-link is-hidden" data-view="agents" id="nav-agents" hidden>
           <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
             <path d="M8 2.2l1.6 3.7 3.9 1.6-3.9 1.6L8 12.8 6.4 9.1 2.5 7.5l3.9-1.6L8 2.2z" stroke-linejoin="round" />
           </svg>
@@ -3205,7 +3205,7 @@
           </div>
 
           <!-- Shown ONLY when agent is awaiting human intervention -->
-          <div class="human-banner is-hidden" id="human-banner">
+          <div class="human-banner is-hidden" id="human-banner" hidden>
             <div class="human-banner-left">
               <span class="dot warn"></span>
               <span id="human-banner-text">Agent paused for your input</span>
@@ -3218,7 +3218,7 @@
         </div>
 
         <!-- Focal Point 3: Single Clean Command Input -->
-        <form id="new-task-form" class="composer">
+        <form id="new-task-form" class="composer" hidden>
           <textarea id="task-prompt" rows="2" aria-label="Ask the agent to do something" placeholder="Ask the agent to do something… (or pick a Recipe below)"></textarea>
 
           <!-- Zero-mode inline `{placeholder}` quick-fill strip (auto-appears only when `{word}` tokens exist) -->
