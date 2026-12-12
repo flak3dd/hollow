@@ -8,13 +8,13 @@
 //! order, that a failure halfway through has to unwind the earlier steps, or
 //! that a profile id is the thing that ties them together. That ordering is the
 //! gateway's job, and putting it here rather than in a handler means the HTTP
-//! route and the MCP tool are the same operation.
+//! route and a scripted session are the same operation.
 //!
 //! # A session is stateful, and that is the point
 //!
 //! Each live profile owns a [`Session`]: a connected [`CdpClient`], a
-//! [`RefTable`] of the refs handed to a model, a [`DialogWatcher`], and a
-//! remaining action budget. A model observes once and then acts on opaque refs
+//! [`RefTable`] of the refs handed to a caller, a [`DialogWatcher`], and a
+//! remaining action budget. A caller observes once and then acts on opaque refs
 //! from that observation, so those refs have to live somewhere that outlives the
 //! request that created them. That is the whole reason this is a struct in a map
 //! rather than a helper called per request.
@@ -30,38 +30,30 @@
 //!
 //! # Bounded on purpose
 //!
-//! An agent driving a browser is an unbounded loop unless something stops it.
+//! A script driving a browser is an unbounded loop unless something stops it.
 //! Three bounds apply to every session, all set at construction and all
 //! reported back to the caller rather than enforced silently:
 //!
-//! * an **action budget** - a cap on CDP actions, so a model that loops on
+//! * an **action budget** - a cap on CDP actions, so a script that loops on
 //!   `fill` cannot spin forever;
 //! * a **response cap** - the serialised size of a single reply, because a
-//!   model that asks to observe a page full of text gets a truncated result and
+//!   caller that asks to observe a page full of text gets a truncated result and
 //!   a reason, not an unhandled allocation;
 //! * a **session TTL** - a session that has been idle is torn down, so a
 //!   forgotten browser does not outlive the task that wanted it.
 
 mod budget;
-pub mod copilot;
-mod overlay;
 mod overrides;
 mod session;
 
 pub use budget::{ActionBudget, BudgetError};
-pub use copilot::{
-    CopilotCommand, CopilotConfig, CopilotEnvelope, CopilotTap, CopilotVisionClip,
-    RecordedBrowserStep, StagedFieldDiff,
-};
 pub use hollow_core::FingerprintAppliedBy;
-pub use overlay::{DispatchError, Overlay, OverlayRun, OverlayTap};
 pub use overrides::{
     apply_overrides, apply_overrides_tolerant, apply_overrides_tolerant_with_mode,
     apply_overrides_with_mode, build_footprint_script, check_native_readback, derive_platform,
     derive_user_agent_metadata, fit_browser_windows_to_host_screen, has_any,
     needs_footprint_script, supervise, supervise_overrides, supervise_overrides_with_mode,
-    supervise_with_copilot, supervise_with_copilot_and_mode, supervise_with_mode, verify_native,
-    NativeReadback, OverrideError, OverrideMode, OverrideWatch,
+    supervise_with_mode, verify_native, NativeReadback, OverrideError, OverrideMode, OverrideWatch,
 };
 pub use session::{Session, SessionId, SessionManager, SessionManagerError, SessionStatus};
 

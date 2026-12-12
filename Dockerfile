@@ -15,7 +15,7 @@ WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
 
-RUN cargo build --release -p hollow-api --bin hollow-node --bin hollow-mcp
+RUN cargo build --release -p hollow-api --bin hollow-node
 
 FROM debian:bookworm-slim AS runtime
 
@@ -34,7 +34,6 @@ RUN groupadd --gid 10001 hollow \
     && chown -R hollow:hollow /data /home/hollow
 
 COPY --from=builder /src/target/release/hollow-node /usr/local/bin/hollow-node
-COPY --from=builder /src/target/release/hollow-mcp /usr/local/bin/hollow-mcp
 
 # Chromium is on PATH at /usr/bin/chromium. The engine probes that path
 # directly; there is no CHROME_BIN setting.

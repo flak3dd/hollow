@@ -70,7 +70,7 @@ export const INDEXABLE_PATHS = [
 
 const HOME_TITLE = "Hollow — Isolated Browser Profiles for macOS";
 const HOME_DESCRIPTION =
-  "Run isolated Mac browser profiles with Chrome 146 presets, a 53-check audit, proxies, native Grok Build agents, a 4-tier harness, and 76 MCP tools.";
+  "Run isolated Mac browser profiles with Chrome 146 presets, a 53-check audit, proxies, saved playbooks, and a local API.";
 
 export const homepageJsonLd = {
   "@context": "https://schema.org",
@@ -111,26 +111,23 @@ const HOME_FALLBACK = `<main class="fallback">
         <p>
           Hollow gives your Mac separate browser profiles—each with its own
           Chrome 146 device preset, optional Hollow Engine build, proxy, and
-          encrypted cookies—plus native Grok Build (Grok 4.6 and 4.5 over ACP),
-          a four-tier AI harness, and 76 MCP tools. A 7-day trial needs no card.
+          encrypted cookies, saved playbooks, and a local API. A 7-day trial needs no card.
           A Windows client and an iOS companion are in preview.
         </p>
         <nav>
           <a href="#inside">Inside Hollow</a> ·
-          <a href="#grok-build">Grok Build</a> ·
+          <a href="/automation">Automation</a> ·
           <a href="/automation">Automation</a> ·
           <a href="/integrations">Integrations</a> ·
           <a href="/self-host">Self-host</a> ·
           <a href="/pricing">Pricing</a> ·
           <a href="/download">Download</a>
         </nav>
-        <section id="grok-build">
-          <h2>Native Grok Build integration (Tier 1 ACP)</h2>
+        <section id="automation">
+          <h2>Scripted sessions and playbooks</h2>
           <p>
-            Run xAI Grok Build (grok agent stdio) inside a macOS Seatbelt
-            sandbox (hollow-grok.sb) per profile, with xAI OAuth sign-in for
-            Grok 4.6 and Grok 4.5, persistent GROK.md memory, read-only SKILL.md
-            playbooks, Plan Mode step approval, and a 14-tool worker MCP fence.
+            Drive a profile from the local API, or replay a saved playbook.
+            Scripts stay on your Mac.
           </p>
         </section>
         <section id="inside">
@@ -157,19 +154,14 @@ const HOME_FALLBACK = `<main class="fallback">
           </p>
         </section>
         <section id="automation">
-          <h2>Built-in AI agents, MCP &amp; local API</h2>
+          <h2>Local API and playbooks</h2>
           <img
             src="/manus-storage/screen-profile-agent.webp"
-            alt="Hollow macOS Profile Agent running live"
+            alt="Hollow on macOS showing profile device settings"
           />
           <p>
-            Run multi-step tasks inside any profile. Hollow tries a recorded
-            playbook, then native Tier 1 Grok Build (Grok 4.6 and 4.5 over ACP
-            in a Seatbelt-fenced grok_workspace), then Claude, Codex, or
-            OpenCode, then your own model (Ollama, vLLM, LM Studio, OpenRouter,
-            or OpenAI). Connect Claude Desktop, Cursor, or Codex with 76 MCP
-            tools (hollow-mcp), or script everything over the local API
-            (127.0.0.1:8787).
+            Drive a profile from the local API at 127.0.0.1:8787, or replay a
+            saved playbook. Scripts stay on your Mac.
           </p>
         </section>
         <section id="availability">
@@ -290,7 +282,7 @@ const NOTFOUND_FALLBACK = `<main class="fallback">
 
 const MAC_TITLE = "Anti-detect browser for Mac | Hollow";
 const MAC_DESCRIPTION =
-  "Hollow is a Mac anti-detect browser for Apple silicon (macOS 14+): unlimited separate profiles on your disk, a 53-check coherence audit, a four-tier AI harness, and 76 MCP tools. 7-day trial, then US$9.99 a month.";
+  "Hollow is a Mac anti-detect browser for Apple silicon (macOS 14+): unlimited separate profiles on your disk, a 53-check coherence audit, and a local API. 7-day trial, then US$9.99 a month.";
 
 const MAC_FALLBACK = `<main class="fallback">
         <p><a href="/">Hollow</a></p>
@@ -298,8 +290,8 @@ const MAC_FALLBACK = `<main class="fallback">
         <p>
           Hollow is an anti-detect browser made for Apple silicon Macs:
           unlimited separate profiles with device and proxy controls, an
-          optional Hollow Engine build, a four-tier AI harness, and 76 MCP
-          tools. Start a 7-day trial with no card, then US$9.99 a month.
+          optional Hollow Engine build, saved playbooks, and a local API.
+          Start a 7-day trial with no card, then US$9.99 a month.
         </p>
         <p><a href="/downloads/Hollow-macOS.dmg">Download for macOS</a></p>
         <p><a href="/">Back to Hollow</a></p>
@@ -932,8 +924,7 @@ function macJsonLd() {
           "4-pillar, 10-gate coherence audit with 1-click auto-fix",
           "Cookie Studio",
           "Proxy route locks and geo identities",
-          "Native Grok Build (Grok 4.6/4.5) over ACP with Seatbelt-fenced workspaces and 4-tier harness",
-          "76 native stdio MCP tools",
+          "Saved playbooks and scripted browser sessions",
           "Loopback API at 127.0.0.1:8787",
         ],
       },

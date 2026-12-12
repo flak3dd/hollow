@@ -447,28 +447,6 @@ impl SessionHub {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) async fn seed_test_session(
-        &self,
-        session_id: impl Into<String>,
-        lease_id: impl Into<String>,
-        entries: Vec<ActionJournalEntry>,
-    ) {
-        self.test_journals
-            .lock()
-            .await
-            .insert(session_id.into(), (lease_id.into(), entries));
-    }
-
-    #[cfg(test)]
-    pub(crate) async fn current_test_lease(&self, session_id: &str) -> Option<String> {
-        self.test_journals
-            .lock()
-            .await
-            .get(session_id)
-            .map(|(l, _)| l.clone())
-    }
-
     /// Reaps expired session leases according to each session's [`SessionExpirePolicy`].
     pub async fn reap_expired(&self) {
         let expired: Vec<Arc<LiveSession>> = {

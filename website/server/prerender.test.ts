@@ -251,14 +251,12 @@ describe("prerendered route HTML", () => {
     expect(new Set(titles).size).toBe(titles.length);
   });
 
-  it("prerenders Grok Build architecture details across /, /automation, /integrations, and /antidetect-browser-for-mac", () => {
+  it("prerenders local automation copy across /, /automation, and /integrations", () => {
     const homeDoc = applyDocumentShell(SHELL, "/", home);
-    expect(homeDoc).toContain('id="grok-build"');
-    expect(homeDoc).toContain("Grok Build");
-    expect(homeDoc).toContain("Grok 4.6");
-    expect(homeDoc).toContain("hollow-grok.sb");
-    expect(homeDoc).toContain("GROK.md");
-    expect(homeDoc).toContain("SKILL.md");
+    expect(homeDoc).toContain('id="automation-api"');
+    expect(homeDoc).toContain("No model in the loop.");
+    expect(homeDoc).not.toContain("Grok Build");
+    expect(homeDoc).not.toContain("hollow-mcp");
 
     const automationMarkup = renderRouteMarkup("/automation");
     const automationDoc = applyDocumentShell(
@@ -266,14 +264,9 @@ describe("prerendered route HTML", () => {
       "/automation",
       automationMarkup
     );
-    expect(automationDoc).toContain('id="grok-build"');
-    expect(automationDoc).toContain(
-      "Native Grok Build integration (Tier 1 ACP)"
-    );
-    expect(automationDoc).toContain("hollow-harness.json");
-    expect(automationDoc).toContain("hollow-grok.sb");
-    expect(automationDoc).toContain("GROK.md");
-    expect(automationDoc).toContain("SKILL.md");
+    expect(automationDoc).toContain('id="sessions"');
+    expect(automationDoc).toContain("Browser sessions");
+    expect(automationDoc).not.toContain("Grok");
 
     const integrationsMarkup = renderRouteMarkup("/integrations");
     const integrationsDoc = applyDocumentShell(
@@ -281,9 +274,8 @@ describe("prerendered route HTML", () => {
       "/integrations",
       integrationsMarkup
     );
-    expect(integrationsDoc).toContain("Grok Build (Grok 4.6 / 4.5)");
-    expect(integrationsDoc).toContain("grok agent stdio");
-    expect(integrationsDoc).toContain("14-tool worker MCP");
+    expect(integrationsDoc).toContain("Local HTTP API, control panel, and CLI");
+    expect(integrationsDoc).not.toContain("MCP");
 
     const macMarkup = renderRouteMarkup("/antidetect-browser-for-mac");
     const macDoc = applyDocumentShell(
@@ -291,9 +283,9 @@ describe("prerendered route HTML", () => {
       "/antidetect-browser-for-mac",
       macMarkup
     );
-    expect(macDoc).toContain("Grok Build");
-    expect(macDoc).toContain("grok_workspace");
-    expect(macDoc).toContain("GROK.md");
+    expect(macDoc).toContain("127.0.0.1:8787");
+    expect(macDoc).not.toContain("Grok Build");
+    expect(macDoc).not.toContain("hollow-mcp");
   });
 });
 

@@ -672,10 +672,8 @@ pub fn check(observed: &Egress, expectations: &Expectations) -> Result<(), Proxy
 fn split_url(url: &str) -> Option<(bool, String, Option<String>)> {
     let (is_https, rest) = if let Some(r) = url.strip_prefix("https://") {
         (true, r)
-    } else if let Some(r) = url.strip_prefix("http://") {
-        (false, r)
     } else {
-        return None;
+        (false, url.strip_prefix("http://")?)
     };
     let (hostport, path) = match rest.find('/') {
         Some(i) => (&rest[..i], Some(rest[i..].to_string())),

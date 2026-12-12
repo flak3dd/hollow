@@ -4,10 +4,6 @@
  * fails the website tests until the copy is updated.
  */
 export const PRODUCT_FACTS = {
-  /** `#[tool]` registrations in `crates/api/src/mcp/mod.rs` (what `hollow-mcp` exposes). */
-  mcpTools: 76,
-  /** Restricted worker view in `crates/api/src/mcp/worker.rs` (10 names shared with the operator server). */
-  mcpWorkerTools: 14,
   /** Distinct `Finding::new` check ids in `crates/validator/src`. */
   validatorChecks: 53,
   /** Chrome 146 hardware blueprints in the catalog. */

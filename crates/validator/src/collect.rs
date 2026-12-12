@@ -79,7 +79,7 @@ async fn evaluate_json(client: &CdpClient, expression: &str) -> Result<Value, Co
         // a log line.
         snippet: format!(
             "{e}; first 80 chars: {:?}",
-            &raw.chars().take(80).collect::<String>()
+            raw.chars().take(80).collect::<String>()
         ),
     })
 }

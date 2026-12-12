@@ -31,22 +31,9 @@
 //! land *before* the target's first navigation rather than racing it, and are
 //! released (`Runtime.runIfWaitingForDebugger`) once they have.
 //!
-//! # The watcher carries the in-page bar too
-//!
-//! `waitForDebuggerOnStart` is the one moment a page is guaranteed to be
-//! paused before its own scripts run, which is exactly when an injected
-//! control has to be registered to be there for the first paint. So the same
-//! attach that applies a profile's overrides also installs the agent bar
-//! ([`super::overlay`]) and listens for the calls it makes. Two watchers on
-//! one browser would be two auto-attach clients on the same targets, each
-//! waiting for the other's release; this is one.
-
-use hollow_cdp::{CdpClient, CdpEvent, EventHandler};
+use hollow_cdp::CdpClient;
 use hollow_core::PostLaunchOverrides;
 use serde_json::json;
-
-use crate::copilot::{self, CopilotTap};
-use crate::overlay::{self, OverlayTap};
 
 /// A CDP command failed while applying overrides.
 #[derive(Debug, thiserror::Error)]
@@ -1010,15 +997,7 @@ impl Drop for OverrideWatch {
     }
 }
 
-/// Everything a browser-level attach has to do for one launch.
-enum WatchEvent {
-    /// A target was attached, and is waiting for the debugger.
-    Attached(CdpEvent),
-    /// A page called the bar's binding.
-    Binding(CdpEvent),
-}
-
-/// [`supervise`] with no bar: overrides and nothing else.
+/// [`supervise`] with no extra page script: fingerprint overrides only.
 ///
 /// Its own entry point rather than `None` at the gateway session's call site,
 /// because that path has no task registry to hand a task to and the absence is
@@ -1036,7 +1015,7 @@ pub async fn supervise_overrides_with_mode(
     overrides: &PostLaunchOverrides,
     mode: OverrideMode,
 ) -> Result<OverrideWatch, OverrideError> {
-    supervise_with_mode(port, overrides, None, mode).await
+    supervise_with_mode(port, overrides, mode).await
 }
 
 /// Watches a browser for targets that appear later, and prepares each one.
@@ -1056,48 +1035,20 @@ pub async fn supervise_overrides_with_mode(
 /// Existing targets are attached too, the moment auto-attach is turned on, so
 /// the browser is consistent from this call rather than from its next tab.
 ///
-/// `tap` additionally puts the agent bar on every page and forwards what is
-/// typed into it; the tap is held for the life of the watch, because the
-/// bar's identity is part of what each new tab is given.
 pub async fn supervise(
     port: u16,
     overrides: &PostLaunchOverrides,
-    tap: Option<&OverlayTap>,
 ) -> Result<OverrideWatch, OverrideError> {
-    supervise_with_mode(port, overrides, tap, OverrideMode::Injected).await
+    supervise_with_mode(port, overrides, OverrideMode::Injected).await
 }
 
 /// Mode-aware counterpart to [`supervise`].
+///
+/// In [`OverrideMode::Native`], skips injected identity overrides and footprint
+/// scripts on attached targets.
 pub async fn supervise_with_mode(
     port: u16,
     overrides: &PostLaunchOverrides,
-    tap: Option<&OverlayTap>,
-    mode: OverrideMode,
-) -> Result<OverrideWatch, OverrideError> {
-    supervise_with_copilot_and_mode(port, overrides, tap, None, mode).await
-}
-
-/// Like [`supervise`], additionally installing the isolated-world Co-Pilot UI
-/// (`Page.createIsolatedWorld` + scoped `Runtime.addBinding`) on every page target.
-pub async fn supervise_with_copilot(
-    port: u16,
-    overrides: &PostLaunchOverrides,
-    tap: Option<&OverlayTap>,
-    copilot: Option<&CopilotTap>,
-) -> Result<OverrideWatch, OverrideError> {
-    supervise_with_copilot_and_mode(port, overrides, tap, copilot, OverrideMode::Injected).await
-}
-
-/// Mode-aware counterpart to [`supervise_with_copilot`].
-///
-/// In [`OverrideMode::Native`], skips all CDP identity overrides and footprint
-/// scripts on attached targets while keeping overlay and isolated-world
-/// Co-Pilot taps working unchanged.
-pub async fn supervise_with_copilot_and_mode(
-    port: u16,
-    overrides: &PostLaunchOverrides,
-    tap: Option<&OverlayTap>,
-    copilot: Option<&CopilotTap>,
     mode: OverrideMode,
 ) -> Result<OverrideWatch, OverrideError> {
     let info = hollow_cdp::browser_endpoint(port)
@@ -1118,13 +1069,6 @@ pub async fn supervise_with_copilot_and_mode(
     // work. Subscribing afterwards would race them, and a tab opened in the
     // gap would run unoverridden.
     let mut events = client.subscribe("Target.attachedToTarget").await;
-    // The bar's channel rides the same connection: a page's
-    // `Runtime.bindingCalled` is tagged with the session that added the
-    // binding, so one watcher serves every tab.
-    let mut bindings = match tap.is_some() || copilot.is_some() {
-        true => Some(client.subscribe("Runtime.bindingCalled").await),
-        false => None,
-    };
 
     // Count existing attachable non-WebUI `page`/`iframe` targets before enabling
     // `Target.setAutoAttach` so we can wait up to 500 ms for their initial
@@ -1166,65 +1110,21 @@ pub async fn supervise_with_copilot_and_mode(
 
     let (stop, mut stop_rx) = tokio::sync::watch::channel(false);
     let supervised = overrides.clone();
-    let supervised_tap = tap.cloned();
-    let supervised_copilot = copilot.cloned();
     let task_client = client.clone();
     let task_initial_sync = initial_sync.clone();
     let task_handle = tokio::spawn(async move {
         loop {
             let ev = tokio::select! {
-                ev = events.recv() => match ev {
-                    Some(e) => WatchEvent::Attached(e),
-                    // The connection is gone; nothing left to watch.
-                    None => break,
-                },
-                ev = next_binding(&mut bindings) => match ev {
-                    Some(e) => WatchEvent::Binding(e),
-                    None => break,
-                },
+                ev = events.recv() => ev,
                 _ = stop_rx.changed() => break,
             };
-            match ev {
-                WatchEvent::Attached(ev) => {
-                    let c = task_client.clone();
-                    let ov = supervised.clone();
-                    let t = supervised_tap.clone();
-                    let cp = supervised_copilot.clone();
-                    let sync = task_initial_sync.clone();
-                    tokio::spawn(async move {
-                        apply_to_attached(
-                            &c,
-                            &ov,
-                            mode,
-                            t.as_ref(),
-                            cp.as_ref(),
-                            ev.params,
-                            Some(&sync),
-                        )
-                        .await;
-                    });
-                }
-                WatchEvent::Binding(ev) => {
-                    let name = ev.params.get("name").and_then(|n| n.as_str());
-                    if name == Some(copilot::COPILOT_BINDING) {
-                        if let Some(cp) = supervised_copilot.as_ref() {
-                            let payload = ev
-                                .params
-                                .get("payload")
-                                .and_then(|p| p.as_str())
-                                .unwrap_or_default();
-                            if let Err(reason) = cp.dispatch_raw(payload) {
-                                tracing::debug!(
-                                    reason,
-                                    "dropped malformed isolated-world copilot event"
-                                );
-                            }
-                        }
-                    } else if let Some(tap) = supervised_tap.as_ref() {
-                        handle_binding(&task_client, tap, ev).await;
-                    }
-                }
-            }
+            let Some(ev) = ev else { break };
+            let c = task_client.clone();
+            let ov = supervised.clone();
+            let sync = task_initial_sync.clone();
+            tokio::spawn(async move {
+                apply_to_attached(&c, &ov, mode, ev.params, Some(&sync)).await;
+            });
         }
         // Closing rather than merely dropping: the reader task holds the socket
         // half open until the remote closes, and a browser that outlives the
@@ -1252,67 +1152,11 @@ pub async fn supervise_with_copilot_and_mode(
     })
 }
 
-/// Waits for the next binding call, or forever when there is no bar.
-async fn next_binding(rx: &mut Option<EventHandler>) -> Option<CdpEvent> {
-    match rx {
-        Some(rx) => rx.recv().await,
-        None => std::future::pending().await,
-    }
-}
-
-/// Forwards one binding call to the task registry, then answers the page.
-///
-/// The answer is awaited in its own task so a slow start - a profile whose
-/// browser has to come up, a database write - does not hold the watcher's
-/// loop, and with it every other tab's attach.
-async fn handle_binding(client: &CdpClient, tap: &OverlayTap, ev: CdpEvent) {
-    if ev.params.get("name").and_then(|n| n.as_str()) != Some(overlay::BINDING) {
-        return;
-    }
-    let Some(session) = ev.session_id.clone() else {
-        // A call without a session did not come from a page this watcher
-        // attached, so there is no page to answer.
-        return;
-    };
-    let payload = ev
-        .params
-        .get("payload")
-        .and_then(|p| p.as_str())
-        .unwrap_or_default()
-        .to_string();
-
-    let answer = match tap.dispatch(&payload) {
-        Ok(answer) => answer,
-        Err(e) => {
-            overlay::report(client, &session, false, e.message()).await;
-            return;
-        }
-    };
-
-    let client = client.clone();
-    tokio::spawn(async move {
-        let (ok, message) = match answer.await {
-            Ok(Ok(message)) => (true, message),
-            Ok(Err(message)) => (false, message),
-            // The registry dropped its half without replying, which means it
-            // went away mid-start.
-            Err(_) => (
-                false,
-                "Hollow dropped the task before it started.".to_string(),
-            ),
-        };
-        overlay::report(&client, &session, ok, &message).await;
-    });
-}
-
-/// Overrides one newly attached target, installs the bar if it is a page, and
-/// then releases it.
+/// Overrides one newly attached target, then releases it.
 async fn apply_to_attached(
     client: &CdpClient,
     overrides: &PostLaunchOverrides,
     mode: OverrideMode,
-    tap: Option<&OverlayTap>,
-    copilot: Option<&CopilotTap>,
     params: serde_json::Value,
     initial_sync: Option<&std::sync::Arc<(std::sync::atomic::AtomicUsize, tokio::sync::Notify)>>,
 ) {
@@ -1347,12 +1191,13 @@ async fn apply_to_attached(
     impl Drop for InitialSyncGuard<'_> {
         fn drop(&mut self) {
             if let Some(sync) = self.0 {
-                if sync.0.fetch_update(
+                #[allow(deprecated)]
+                let last = sync.0.fetch_update(
                     std::sync::atomic::Ordering::AcqRel,
                     std::sync::atomic::Ordering::Acquire,
                     |n| n.checked_sub(1),
-                ) == Ok(1)
-                {
+                ) == Ok(1);
+                if last {
                     sync.1.notify_one();
                 }
             }
@@ -1597,21 +1442,6 @@ async fn apply_to_attached(
         }
     }
 
-    // The bar goes on pages only. An iframe is part of the page above it, and
-    // a bar per frame would be a bar per ad slot.
-    if kind == "page" {
-        if let Some(tap) = tap {
-            if let Err(e) = overlay::install(client, session, tap.overlay()).await {
-                tracing::warn!(session, error = %e, "could not install the agent bar on a new tab");
-            }
-        }
-        if let Some(cp) = copilot {
-            if let Err(e) = copilot::install_isolated(client, session, cp.config()).await {
-                tracing::debug!(session, error = %e, "could not install isolated copilot on a new tab");
-            }
-        }
-    }
-
     // A target attached with `waitForDebuggerOnStart` is paused until this
     // lands. It goes to every attached target, not only pages: a service
     // worker left waiting would stall the page that asked for it, and any
@@ -1691,28 +1521,6 @@ async fn apply_to_attached(
                 ),
             )
             .await;
-        }
-        if kind == "page" {
-            if let Some(tap) = tap {
-                if let Err(e) = overlay::evaluate_current(client, session, tap.overlay()).await {
-                    tracing::debug!(
-                        session,
-                        error = %e,
-                        "could not evaluate agent bar in current document"
-                    );
-                }
-            }
-            if let Some(cp) = copilot {
-                if let Err(e) =
-                    copilot::evaluate_current_isolated(client, session, cp.config()).await
-                {
-                    tracing::debug!(
-                        session,
-                        error = %e,
-                        "could not evaluate isolated copilot in current document"
-                    );
-                }
-            }
         }
         let is_http = url.starts_with("http://") || url.starts_with("https://");
         let should_reload_page = kind == "page"
@@ -5333,8 +5141,6 @@ const vm = require('node:vm');
             &client,
             &mobile_ov,
             OverrideMode::Injected,
-            None,
-            None,
             iframe_attach,
             None,
         )
@@ -5381,8 +5187,6 @@ const vm = require('node:vm');
             &client,
             &mobile_ov,
             OverrideMode::Injected,
-            None,
-            None,
             page_attach,
             None,
         )
@@ -5414,8 +5218,6 @@ const vm = require('node:vm');
                 &client,
                 &mobile_ov,
                 OverrideMode::Injected,
-                None,
-                None,
                 worker_attach,
                 None,
             )

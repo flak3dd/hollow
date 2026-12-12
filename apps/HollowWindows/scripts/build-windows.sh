@@ -27,7 +27,7 @@ mkdir -p "$BUNDLE_DIR/bin"
 cp -R "$PUBLISH_DIR/"* "$BUNDLE_DIR/bin/"
 
 # Copy Windows Rust binaries if already present alongside release output
-for bin in hollow-api.exe hollow-mcp.exe hollow.exe; do
+for bin in hollow-api.exe hollow.exe; do
   if [[ -f "$ROOT/../../target/release/$bin" ]]; then
     cp "$ROOT/../../target/release/$bin" "$BUNDLE_DIR/bin/$bin"
   elif [[ -f "$ROOT/../../target/x86_64-pc-windows-msvc/release/$bin" ]]; then

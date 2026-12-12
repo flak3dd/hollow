@@ -93,7 +93,9 @@ impl Quad {
     pub fn is_offscreen(&self, viewport_w: f64, viewport_h: f64) -> bool {
         let p = &self.points;
         let inside = p
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .any(|c| c[0] >= 0.0 && c[0] <= viewport_w && c[1] >= 0.0 && c[1] <= viewport_h);
         !inside
     }

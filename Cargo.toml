@@ -11,7 +11,6 @@ members = [
     "crates/validator",
     "crates/gateway",
     "crates/e2e",
-    "crates/spark",
 ]
 
 [workspace.package]
@@ -32,13 +31,10 @@ hollow-api = { path = "crates/api" }
 hollow-validator = { path = "crates/validator" }
 hollow-gateway = { path = "crates/gateway" }
 hollow-e2e = { path = "crates/e2e" }
-hollow-spark = { path = "crates/spark" }
 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-# Pinned to the same major that rmcp re-exports, so the derive a type picks
-# up here is the same trait rmcp's tool schemas are generated from. Two
-# versions in the tree would mean every cross-crate JsonSchema bound is unsatisfied.
+# JSON Schema derives on HTTP request and response types.
 schemars = "1.2"
 thiserror = "2"
 uuid = { version = "1", features = ["v4", "serde"] }

@@ -113,7 +113,7 @@ export function SiteFooter() {
                 hollow<span className="brand-dot">.</span>
               </span>
             </Link>
-            <p>Separate browser profiles and AI tools, on your own machine.</p>
+            <p>Separate browser profiles, on your own machine.</p>
             {EARLY_ACCESS_FORM_ENABLED ? (
               <EarlyAccessForm source="footer" />
             ) : null}

@@ -12,7 +12,7 @@ Write-Host "==> Running Hollow.Core.Tests"
 dotnet run --project (Join-Path $Root "tests\Hollow.Core.Tests\Hollow.Core.Tests.csproj")
 
 if ($IncludeRustBinaries) {
-    Write-Host "==> Building Rust Windows binaries (hollow-api.exe, hollow-mcp.exe, hollow.exe)"
+    Write-Host "==> Building Rust Windows binaries (hollow-api.exe, hollow.exe)"
     Push-Location $RepoRoot
     try {
         cargo build --release -p hollow-api --bins
@@ -39,7 +39,7 @@ New-Item -ItemType Directory -Path (Join-Path $BundleDir "bin") | Out-Null
 
 Copy-Item -Recurse -Force (Join-Path $PublishDir "*") (Join-Path $BundleDir "bin")
 
-foreach ($bin in @("hollow-api.exe", "hollow-mcp.exe", "hollow.exe")) {
+foreach ($bin in @("hollow-api.exe", "hollow.exe")) {
     $src = Join-Path $RepoRoot "target\release\$bin"
     if (Test-Path $src) {
         Copy-Item -Force $src (Join-Path $BundleDir "bin\$bin")

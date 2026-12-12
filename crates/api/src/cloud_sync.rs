@@ -1264,7 +1264,7 @@ impl CloudSyncCoordinator {
         node_name: &str,
         sync_coord: &crate::companion_sync::CompanionSyncCoordinator,
         launcher: &Arc<crate::launch::Launcher>,
-        agents: &Arc<crate::agent::AgentRunner>,
+        agents: &Arc<crate::runtime::Runtime>,
     ) -> Result<crate::companion_sync::DrainQueueResponse, ApiError> {
         let cfg = {
             let _g = self.lock.lock().await;
@@ -1419,7 +1419,7 @@ impl CloudSyncCoordinator {
         node_name: String,
         sync_coord: Arc<crate::companion_sync::CompanionSyncCoordinator>,
         launcher: Arc<crate::launch::Launcher>,
-        agents: Arc<crate::agent::AgentRunner>,
+        agents: Arc<crate::runtime::Runtime>,
         interval_secs: u64,
         mut shutdown: tokio::sync::watch::Receiver<bool>,
     ) {
@@ -2358,7 +2358,7 @@ mod tests {
             .unwrap();
 
         let launcher = Arc::new(crate::launch::Launcher::new(&root_node));
-        let agents = Arc::new(crate::agent::AgentRunner::new(
+        let agents = Arc::new(crate::runtime::Runtime::new(
             launcher.clone(),
             svc_node.clone(),
             &root_node,

@@ -12,9 +12,9 @@ pub mod proxy;
 pub mod skin;
 
 pub use browser::{
-    resolve_post_launch_overrides, resolve_post_launch_overrides_with_geo, AgentPresenceMode,
-    BrowserSettings, FingerprintAppliedBy, FingerprintSpec, GeolocationOverride,
-    PostLaunchOverrides, FINGERPRINT_SPEC_VERSION,
+    resolve_post_launch_overrides, resolve_post_launch_overrides_with_geo, BrowserSettings,
+    FingerprintAppliedBy, FingerprintSpec, GeolocationOverride, PostLaunchOverrides,
+    FINGERPRINT_SPEC_VERSION,
 };
 pub use browser_theme::{theme_manifest, Rgb, ThemeColors};
 pub use cookie::{Cookie, CookieFormat, CookieParse, SameSite};
@@ -30,9 +30,8 @@ pub use geo_locale::{
 };
 pub use identity::{ClaimedOs, GeoIdentity, IdentityId};
 pub use profile::{
-    normalize_folder, normalize_tags, ExternalAcpPreset, Profile, ProfileEngine, ProfileHarness,
-    ProfileId, ProfileLifecycleState, ProfileSummary, WindowColor, WindowGeometry,
-    MAX_FOLDER_CHARS, MAX_TAGS, MAX_TAG_CHARS,
+    normalize_folder, normalize_tags, Profile, ProfileEngine, ProfileId, ProfileLifecycleState,
+    ProfileSummary, WindowColor, WindowGeometry, MAX_FOLDER_CHARS, MAX_TAGS, MAX_TAG_CHARS,
 };
 pub use proxy::{ProxyConfig, ProxyCredentials, ProxyId, ProxyKind};
 pub use skin::{Accent, Density, Radius, Skin, Theme};
@@ -125,9 +124,6 @@ pub enum DomainError {
 
     #[error("screen dimension must be between {min} and {max} pixels (got {got})")]
     InvalidScreenDimension { min: u32, max: u32, got: u32 },
-
-    #[error("default max steps must be between 1 and {max} (got {got})")]
-    InvalidDefaultMaxSteps { max: u32, got: u32 },
 
     #[error("tag is invalid: {reason}")]
     InvalidTag { reason: String },

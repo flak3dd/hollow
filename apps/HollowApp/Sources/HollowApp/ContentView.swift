@@ -1018,22 +1018,6 @@ struct CalmProfileSidebar: View {
                     action: { onSelectNav(.proxies) }
                 )
 
-                let waitingCount = model.awaitingHumanTasks.count + model.pendingFillApprovals.filter { fill in
-                    guard let tid = fill.taskId else { return true }
-                    return !model.awaitingHumanTasks.contains(where: { $0.id == tid })
-                }.count
-                let liveCount = model.agentTasks.filter { $0.isLive && !$0.isAwaitingHuman }.count
-                    + model.fleetBatches.filter(\.isLive).count
-
-                CalmSidebarFooterItem(
-                    title: "Agents",
-                    icon: "sparkles",
-                    isSelected: nav == .agents,
-                    badge: waitingCount > 0 ? "\(waitingCount)" : (liveCount > 0 ? "\(liveCount)" : nil),
-                    badgeTint: waitingCount > 0 ? Palette.starting : Palette.live,
-                    action: { onSelectNav(.agents) }
-                )
-
                 CalmSidebarFooterItem(
                     title: "Vault",
                     icon: "lock.shield",

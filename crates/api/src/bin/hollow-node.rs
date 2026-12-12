@@ -516,7 +516,7 @@ async fn cmd_run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let service = open_service(&data_root)?;
     let _ = service.scrub_task_history_once().await;
     let launcher = Arc::new(launch::Launcher::new(&data_root));
-    let agents = Arc::new(hollow_api::AgentRunner::new(
+    let runtime = Arc::new(hollow_api::Runtime::new(
         launcher.clone(),
         service.clone(),
         &data_root,
@@ -527,7 +527,7 @@ async fn cmd_run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         &data_root,
         port,
         launcher,
-        agents,
+        runtime,
         NodeRole::Headless,
     )
     .await?;

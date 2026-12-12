@@ -33,120 +33,56 @@ export interface ProductPageCopy {
   sections: ProductSection[];
 }
 
-export const MCP_CONFIG_SNIPPET = `{
-  "mcpServers": {
-    "hollow": {
-      "command": "/Applications/Hollow.app/Contents/Resources/hollow-mcp",
-      "env": { "HOLLOW_API_URL": "http://${F.loopbackApi}" }
-    }
-  }
-}`;
+export const API_SNIPPET = `curl -s http://${F.loopbackApi}/healthz \\
+  -H "Authorization: Bearer $(cat "$HOLLOW_DATA_DIR/api.token")"`;
 
 export const DOCKER_SNIPPET = `git clone ${GITHUB_REPO_URL}.git && cd hollow
 docker build -t hollow-node:latest .
 docker compose up -d
 docker exec -it hollow-node hollow-node pair --name "My iPhone" --scopes full`;
 
-export const GROK_SANDBOX_SNIPPET = `# profiles/<id>/grok_workspace/.grok/requirements.toml
-[permissions]
-disallowed_tools = [
-  "run_terminal_command", "write", "search_replace", "web_search",
-  "scheduler_create", "scheduler_delete", "image_gen", "image_edit"
-]
-
-;; profiles/<id>/grok_workspace/hollow-grok.sb (macOS Seatbelt v1)
-(version 1)
-(allow default)
-(deny file-read* file-write*
-  (literal "<data>/api.token")   (literal "<data>/hollow.db")
-  (literal "<data>/master.key")  (subpath "<data>/grok-auth")
-  (subpath "~/.ssh")             (subpath "~/Library/Keychains")
-  (subpath "<data>/profiles"))
-(allow file-read* file-write*
-  (subpath "<data>/profiles/<id>/grok_workspace"))`;
-
 export const AUTOMATION_PAGE: ProductPageCopy = {
   kind: "automation",
   path: "/automation",
   navLabel: "Automation",
-  eyebrow: "GROK BUILD, AGENTS & AUTOMATION",
-  title: "Browser agents & Grok Build you can audit — Hollow",
+  eyebrow: "SESSIONS, PLAYBOOKS & BATCHES",
+  title: "Scripted browser sessions and playbooks — Hollow",
   description:
-    "Run Grok Build (Grok 4.6) and 4-tier browser agents in Seatbelt-fenced Hollow profiles with GROK.md memory, live steering, batches, and approval gates.",
-  h1: "Agents you can steer, pause, and audit.",
+    "Drive Hollow profiles with the local session API, save those steps as playbooks, and run one playbook across a batch of profiles. No model calls.",
+  h1: "Automation you can read back as steps.",
   lead: [
-    "Hollow runs browser tasks inside the same isolated profiles you use by hand—led by native Tier 1 Grok Build (`grok agent stdio` with Grok 4.6 and Grok 4.5) inside a per-profile macOS Seatbelt workspace. Every step is recorded with the model's decision and its result, and you can step in at any point.",
-    `Tasks start only from the app, the authenticated local API, or MCP. Web pages you visit can't start a task, read its prompt, or step outside the profile's ${F.mcpWorkerTools}-tool worker lease.`,
+    "Hollow can launch the same isolated profiles you use by hand and drive them with explicit browser steps: navigate, click, type, wait, and screenshot.",
+    "Those steps live in playbooks and batches on the local API. A web page you visit cannot start them.",
   ],
   actions: "download",
   sections: [
     {
-      id: "grok-build",
-      heading: "Native Grok Build integration (Tier 1 ACP)",
+      id: "sessions",
+      heading: "Browser sessions",
+      bullets: [
+        "Open a leased session on a profile and attach to its tabs.",
+        "Observe the page, then act with typed commands: click, fill, press, scroll, and wait.",
+        "Capture network entries and downloads for that session.",
+        "Close the session when the script is done. The profile's cookies stay in its own folder.",
+      ],
+    },
+    {
+      id: "playbooks",
+      heading: "Saved playbooks",
+      bullets: [
+        "A playbook is an ordered list of browser steps with typed parameters.",
+        "Vault secrets are referenced by alias. The step receives the value only at fill time.",
+        "If a selector misses, a suggested replacement waits for you to promote it.",
+        "Run the same playbook on one profile or as a batch across many profiles.",
+      ],
+    },
+    {
+      id: "api",
+      heading: "Where a script calls it",
       paragraphs: [
-        "Grok Build (`grok-build`) is Hollow's primary Tier 1 agent harness over the Agent Client Protocol (`grok agent stdio`), combining xAI's reasoning models with strict per-profile OS and MCP boundaries:",
+        `The local API is on \`${F.loopbackApi}\`, loopback only, with a bearer token from the data directory.`,
       ],
-      code: {
-        label: "grok_workspace/.grok/requirements.toml + hollow-grok.sb",
-        text: GROK_SANDBOX_SNIPPET,
-      },
-      bullets: [
-        "Bundled or 1-click pinned `grok-build` binary verified before launch by compiled Mach-O/ELF header check (`#!` script shims rejected), SHA-256 digest in `hollow-harness.json`, and an ACP schema v1 canary handshake.",
-        "Native Sign in with Grok (auto-refreshing PKCE / device-code xAI OAuth for `Grok 4.6` and `Grok 4.5`) or bring-your-own encrypted API key—plus per-profile `grok_strict` mode when you want zero fallback to other providers.",
-        `Per-profile \`grok_workspace/\` confined by macOS Seatbelt (\`hollow-grok.sb\`) and \`.grok/requirements.toml\`: host shell (\`run_terminal_command\`), file-write, search-replace, and web-search tools are disabled; \`api.token\`, \`hollow.db\`, \`master.key\`, sibling profiles, \`~/.ssh\`, and Keychain are denied; actions route exclusively through the ${F.mcpWorkerTools}-tool \`hollow-mcp --mode=worker\` lease.`,
-        "Persistent per-profile `GROK.md` site memory (never shared across profiles), pre-seeded browser perception skills (Set-of-Marks vision, delta DOM observation, redacted JSON network capture), Plan Mode step review/editing before execution, and compiled playbooks exported to read-only (`0444`) `skills/<slug>/SKILL.md` bundles.",
-      ],
-    },
-    {
-      id: "harness",
-      heading: "A four-tier harness",
-      paragraphs: [
-        "Each task goes to the cheapest tier that can do it, and drops to the next one only if that tier can't (unless pinned to `grok_strict`).",
-      ],
-      steps: [
-        "Recorded playbook: replay a saved trace with no model call (`0` tokens).",
-        "Tier 1 — Grok Build (`grok agent stdio`) over the Agent Client Protocol, signed in with xAI OAuth for Grok 4.6 and Grok 4.5 or an encrypted key.",
-        "Tier 2 — Claude, Codex, or OpenCode over ACP in the same Seatbelt workspace.",
-        "Tier 3 — Your own OpenAI-compatible model: Ollama, LM Studio, or vLLM on your machine, or OpenRouter and OpenAI.",
-      ],
-      bullets: [
-        "If a reply doesn't match the expected result, Hollow asks once for a repair, then stops instead of guessing.",
-        "Set a token or dollar limit before a task starts. Loop protection stops an agent that keeps repeating itself.",
-      ],
-    },
-    {
-      id: "steering",
-      heading: "Steer a live run",
-      bullets: [
-        "Send a message or a nudge mid-run, extend the step budget, or change max steps.",
-        "Pause and resume, take over the browser and hand it back, or let the agent yield, skip, or continue.",
-        "Approve a gated step yourself, or turn on auto-approve for a run you trust.",
-        "Steps stream live over SSE. The full prompt is readable, and artifacts download from the task.",
-        "Runs keep going when you close the agent view. They stop when you cancel them or quit the app.",
-      ],
-    },
-    {
-      id: "scale",
-      heading: "Team runs, batches, playbooks, and schedules",
-      bullets: [
-        "Multi-agent team runs, coordinated by the harness, with steering on every member.",
-        "Fleet batches run one task across many profiles, with sharded inputs (`{{shard.<key>}}`) per profile.",
-        "Record a task once, or compile a finished task into a playbook. Suggested selector fixes wait for your review before they're kept.",
-        "Schedules and budgets under `/agent/*`. On a headless node, the schedule ticker and watchers keep running.",
-        "Completion webhooks post the final task JSON to your URL.",
-        "Downloads land in an isolated folder, listed with sizes and SHA-256 checksums.",
-      ],
-    },
-    {
-      id: "gates",
-      heading: "Approval and payment gates",
-      bullets: [
-        "Cards and addresses stay encrypted on your machine (XChaCha20-Poly1305). Agents only see a card's nickname and last four digits.",
-        "Every card or address fill needs your approval.",
-        "Hollow refuses a fill when the card is on cooldown, attempts are too fast, or the billing country doesn't match the profile.",
-        "Hollow never presses Pay. You submit the payment yourself.",
-        "Saved logins and 2FA secrets fill into matching sites and are never sent to a model.",
-      ],
+      code: { label: "shell", text: API_SNIPPET },
     },
   ],
 };
@@ -155,74 +91,42 @@ export const INTEGRATIONS_PAGE: ProductPageCopy = {
   kind: "integrations",
   path: "/integrations",
   navLabel: "Integrations",
-  eyebrow: "GROK BUILD, MCP, API & MODELS",
-  title: `Hollow integrations: ${F.mcpTools} MCP tools, API, CLI, models`,
-  description: `Run Grok Build (Grok 4.6/4.5) over ACP, connect Claude, Cursor, or Codex with ${F.mcpTools} MCP tools (${F.mcpWorkerTools}-tool worker fence), or script the local API and CLI.`,
-  h1: "One local service. Every tool you already use.",
+  eyebrow: "API, CLI, PANEL & COMPANIONS",
+  title: "Hollow integrations: local API, CLI, and companions",
+  description:
+    "The Mac app, the control panel, the CLI, hollow-node, and the iOS companion all use the same loopback service.",
+  h1: "One local service. The tools you already script.",
   lead: [
-    "The Mac app, the Windows preview, the iOS companion, the CLI, the MCP server, and the control panel all drive the same local service. Anything you can do in the app, you can do from a script or an agent.",
+    "The Mac app, the Windows preview, the iOS companion, the CLI, and the control panel drive the same local service.",
   ],
   actions: "download",
   sections: [
-    {
-      id: "mcp",
-      heading: `${F.mcpTools} MCP tools`,
-      paragraphs: [
-        `\`hollow-mcp\` exposes ${F.mcpTools} tools over stdio: profiles, proxies, geo identities, cookies and archives, launch and fingerprint checks, coherence audits and fixes, sessions (observe, act, tabs, network, downloads), playbooks, fleet batches, tasks, vault handles, and the card ledger.`,
-        "The app can add Hollow to Claude Desktop, Cursor, or Codex for you, or you can paste this config into any MCP client:",
-      ],
-      code: { label: "mcp_config.json", text: MCP_CONFIG_SNIPPET },
-      bullets: [
-        `Unattended workers get a restricted ${F.mcpWorkerTools}-tool view (\`hollow-mcp --mode=worker\`), scoped to one profile, session, and lease.`,
-        "The live tool list is at `GET /mcp/tools`.",
-      ],
-    },
     {
       id: "api",
       heading: "Local HTTP API, control panel, and CLI",
       bullets: [
         `HTTP API on \`${F.loopbackApi}\`, loopback only, with a bearer token.`,
         "Scoped `hlw_tok_` tokens for companions and scripts. The root token never leaves the machine.",
-        "Route families for profiles, cookies, identities, archives, tasks, harnesses, batches, vault, companion pairing, and tunnels.",
+        "Route families for profiles, cookies, identities, archives, sessions, playbooks, batches, vault, companion pairing, and tunnels.",
         "A built-in HTML control panel on the same port.",
         "`hollow`, a thin CLI over the same API.",
       ],
+      code: { label: "shell", text: API_SNIPPET },
     },
     {
-      id: "models",
-      heading: "Agents and models",
-      paragraphs: [
-        `Grok Build (\`grok-build\`) leads Hollow's agent stack as a verified Tier 1 stdio ACP harness, paired with External ACP CLIs and OpenAI-compatible local or cloud endpoints:`,
+      id: "companions",
+      heading: "Companions and nodes",
+      bullets: [
+        "Pair an iOS companion with a QR code and a scoped token.",
+        "An optional HTTPS tunnel keeps the API bound to loopback while the phone connects.",
+        "`hollow-node` runs the same service without a desktop window.",
       ],
-      table: {
-        caption: "Which agents and model providers Hollow can use",
-        columns: ["Integration", "How it connects"],
-        rows: [
-          [
-            "Grok Build (Grok 4.6 / 4.5)",
-            `Tier 1 stdio ACP (\`grok agent stdio\`); 1-click SHA-256 verified install, native xAI OAuth sign-in or API key, \`grok_strict\` pinning, Seatbelt-fenced \`grok_workspace\`, \`GROK.md\` memory, read-only \`SKILL.md\` playbooks & ${F.mcpWorkerTools}-tool worker MCP`,
-          ],
-          [
-            "Claude, Codex, OpenCode",
-            "Tier 2 Agent Client Protocol (`stdio`); detected or configured from the app inside the same Seatbelt workspace",
-          ],
-          [
-            "Ollama, LM Studio, vLLM",
-            "Tier 3 OpenAI-compatible endpoint on your machine (`$0` local inference)",
-          ],
-          [
-            "OpenRouter, OpenAI",
-            "Tier 3 OpenAI-compatible endpoint with an encrypted API key and per-task spend limits",
-          ],
-          ["Browser Use Cloud", "Configured from the Agents hub"],
-        ],
-      },
     },
     {
       id: "network",
       heading: "Proxies, tunnels, and cookies",
       bullets: [
-        "HTTP and SOCKS5 proxies per profile, with exit-IP checks, route locks, and WebRTC leak blocking.",
+        "HTTP and SOCKS5 proxies per profile, with exit-IP checks and route locks.",
         "HTTPS tunnel for the iOS companion: Cloudflare Quick or Named Tunnel, Tailscale Serve or Funnel, or your own reverse proxy.",
         "Cookie import and export in Netscape and JSON formats.",
       ],
@@ -240,7 +144,7 @@ export const SELF_HOST_PAGE: ProductPageCopy = {
     "hollow-node runs Hollow headless on a Mac mini, Linux box, NAS, or VPS with schedules, watchers, an HTTPS tunnel, and iOS pairing. Build the Docker image.",
   h1: "An always-on Hollow node.",
   lead: [
-    "`hollow-node` runs the same service as the desktop app (local API, control panel, and MCP) with no window, plus the extras an always-on machine needs.",
+    "`hollow-node` runs the same service as the desktop app (local API and control panel) with no window, plus the extras an always-on machine needs.",
     "There is no published image yet. You build the node or the Docker image from the public repository.",
   ],
   actions: "download",
@@ -249,7 +153,7 @@ export const SELF_HOST_PAGE: ProductPageCopy = {
       id: "node",
       heading: "What the node adds",
       bullets: [
-        "The schedule ticker and proactive watchers.",
+        "The same profile, proxy, cookie, and session API as the desktop app.",
         "An Xvfb supervisor on Linux (`--display auto`).",
         "The HTTPS tunnel for the iOS companion.",
         "The encrypted-mailbox worker.",
@@ -282,7 +186,7 @@ export const SELF_HOST_PAGE: ProductPageCopy = {
       id: "docker",
       heading: "Docker",
       paragraphs: [
-        "The repository's Dockerfile builds `hollow-node` and `hollow-mcp` in two stages. `docker-compose.yml` runs it with a restart policy and a health check.",
+        "The repository's Dockerfile builds `hollow-node`. `docker-compose.yml` runs it with a restart policy and a health check.",
       ],
       code: { label: "Build, start, and pair", text: DOCKER_SNIPPET },
     },
@@ -340,9 +244,9 @@ export const DOWNLOAD_PAGE: ProductPageCopy = {
             "Build `hollow-node` or the Docker image from the repository. See Self-host.",
           ],
           [
-            "`hollow` CLI and `hollow-mcp`",
+            "`hollow` CLI",
             "Included",
-            "`hollow-mcp` ships inside Hollow.app. Both build from the repository with Cargo.",
+            "The CLI builds from the repository with Cargo and calls the local API.",
           ],
         ],
       },
@@ -407,7 +311,7 @@ export const PRICING_PAGE: ProductPageCopy = {
           ["Seats", "No per-seat fees"],
           [
             "Includes",
-            `The macOS app, ${F.mcpTools} MCP tools, local API, CLI, and the agent harness`,
+            `The macOS app, local API, CLI, control panel, and scripted playbooks`,
           ],
           ["Sign-in", "Billing email and Access Key"],
           ["Cancel", "Anytime in the Stripe Billing Portal"],

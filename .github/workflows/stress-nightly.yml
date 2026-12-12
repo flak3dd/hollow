@@ -39,8 +39,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: Build hollow-api and hollow-mcp (release)
-        run: cargo build --release -p hollow-api --bin hollow-api --bin hollow-mcp
+      - name: Build hollow-api (release)
+        run: cargo build --release -p hollow-api --bin hollow-api
       - name: Run stub tier and diff against the baseline
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/target
